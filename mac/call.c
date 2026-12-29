@@ -46,5 +46,7 @@ static yes_no yes(void *self, void *cmd) { return 1; }
 void *bl_yes_address(void) { return (void *)yes; }
 _Bool bl_takes_key(void *self, void *cmd, void *event);
 void *bl_takes_key_address(void) { return (void *)bl_takes_key; }
+_Bool bl_field_key(void *self, void *cmd, void *field, void *view, void *what);
+void *bl_field_key_address(void) { return (void *)bl_field_key; }
 void bl_pressed(void *self, void *cmd, void *event);
 void *bl_pressed_address(void) { return (void *)bl_pressed; }

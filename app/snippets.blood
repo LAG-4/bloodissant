@@ -1,0 +1,85 @@
+/// The person's text snippets: their settings page and the list that inserts one.
+namespace app
+
+const LIST: str = "textSnippets"
+const DING: str = "snippetSoundEnabled"
+fn all_snippets() -> Vec<core.snippets.Snippet> needs { mac.Mac } { core.snippets.read(mac.stored_data(LIST)) }
+/// Those a trigger can call for.
+fn typed_snippets() -> Vec<core.snippets.Snippet> needs { mac.Mac } {
+    let out: Vec<core.snippets.Snippet> = []
+    if core.settings.on(core.settings.SNIPPETS) { for s in all_snippets() { if s.enabled && s.trigger != "" { out.push(s.clone()) } } }
+    out
+}
+fn ding() needs { mac.Mac } { if core.settings.on(DING) { mac.play_alert(sound_name()) } }
+fn sound_name() -> str needs { mac.Mac } { core.settings.Store.text("snippetSoundName") ?? "Tink" }
+
+fn plain_name(s: core.snippets.Snippet) -> str { if s.name != "" { s.name.clone() } else if s.replacement != "" { core.history.brief(s.replacement) } else { "Empty" } }
+fn fill_snippets(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    add_row(mut p, a, core.settings.Toggle { key: core.settings.SNIPPETS, title: "Replace triggers as I type" })
+    if core.settings.on(core.settings.SNIPPETS) {
+        let items: Vec<(str, str, bool)> = []
+        let now = sound_name()
+        for n in mac.alert_sounds() { items.push((n.clone(), "set|snippetSoundName|$n", n == now)) }
+        p.row("Play a sound", if core.settings.on(DING) { [mac.popup(t, items, 130.0), mac.switch_(t, "toggle|$DING", true, "Play a sound")] } else { [mac.switch_(t, "toggle|$DING", false, "Play a sound")] }, true)
+    }
+    p.heading("Snippets")
+    for s in all_snippets() {
+        if s.id != a.editing {
+            p.row(if s.trigger == "" { plain_name(s) } else { "${s.trigger}   ${plain_name(s)}" }, [mac.button(t, "snip|edit|${s.id}", "Edit"), mac.switch_(t, "snip|enabled|${s.id}", s.enabled, plain_name(s))], false)
+            continue
+        }
+        p.row("Trigger", [mac.entry(t, "snip|trigger|${s.id}", s.trigger, ";mail", 220.0)], false)
+        p.row("Name", [mac.entry(t, "snip|name|${s.id}", s.name, "Work address", 220.0)], false)
+        p.wide(mac.editor(t, "snip|text|${s.id}", s.replacement), 110.0)
+        p.row("Replace", [mac.popup(t, [("Right away", "snip|expansion|${s.id}|immediate", s.expansion == "immediate"), ("After a space, Tab or Return", "snip|expansion|${s.id}|afterDelimiter", s.expansion != "immediate")], 220.0)], false)
+        p.row("Ignore upper and lower case", [mac.switch_(t, "snip|case|${s.id}", s.ignores_case, "Ignore upper and lower case")], false)
+        p.row("Folder", [mac.entry(t, "snip|folder|${s.id}", s.folder, "None", 220.0)], false)
+        p.row("Show in the list that opens by shortcut", [mac.switch_(t, "snip|library|${s.id}", s.shows_in_library, "Show in the list that opens by shortcut")], false)
+        p.row("", [mac.button(t, "snip|delete|${s.id}", "Delete…"), mac.button(t, "snip|edit|", "Done")], false)
+    }
+    p.row("", [mac.button(t, "snip|new", "New snippet")], false)
+    p.note("{{date}}, {{time}} and {{clipboard}} are filled in, and {{date:d MMMM yyyy}} takes a format of its own.")
+}
+/// `snip|what|id|value`. The value may hold bars.
+fn snippet_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    let id = if f.len() > 2 { f[2].clone() } else { "" }
+    let value = if f.len() > 3 { f[3].clone() } else { "" }
+    for i in 4..f.len() {
+        value.push("|")
+        value.push(f[i])
+    }
+    if f[1] == "edit" {
+        a.editing = id
+        return
+    }
+    let list = all_snippets()
+    if f[1] == "new" {
+        id = mac.new_id()
+        a.editing = id.clone()
+        list.push(core.snippets.Snippet { id: id.clone(), name: "", trigger: "", replacement: "", expansion: "immediate", enabled: true })
+    }
+    let kept: Vec<core.snippets.Snippet> = []
+    for s in list {
+        if s.id != id {
+            kept.push(s.clone())
+            continue
+        }
+        let n = s.clone()
+        match f[1] {
+            "delete" => { continue }
+            "enabled" => { n.enabled = !s.enabled }
+            "case" => { n.ignores_case = !s.ignores_case }
+            "library" => { n.shows_in_library = !s.shows_in_library }
+            "trigger" => { n.trigger = core.snippets.clean_trigger(value) }
+            "name" => { n.name = value.trim() }
+            "folder" => { n.folder = value.trim() }
+            "expansion" => { n.expansion = value.clone() }
+            "text" => { n.replacement = value.clone() }
+            _ => {}
+        }
+        kept.push(n)
+    }
+    mac.save_data(LIST, core.snippets.write(kept))
+    sync_input(mut a)
+}

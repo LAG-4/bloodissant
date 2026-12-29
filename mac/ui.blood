@@ -14,6 +14,7 @@ pub extern service Draw {
     fn size(r: Obj, s: Sel, w: f64, h: f64) -> () = "objc_msgSend";
     fn sized(r: Obj, s: Sel, w: f64, h: f64) -> Obj = "objc_msgSend";
     fn round(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, a: f64, b: f64) -> Obj = "objc_msgSend";
+    fn reveal(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> bool = "objc_msgSend";
     fn paint(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";
     fn font(r: Obj, s: Sel, size: f64, weight: f64, scale: i64) -> Obj = "objc_msgSend";
     fn set_action(r: Obj, s: Sel, a: Sel) -> () = "objc_msgSend";
@@ -259,12 +260,12 @@ pub fn is_field(v: Obj) -> bool needs { Rt } { Rt.b_o(v, Rt.sel(c"isKindOfClass:
 pub fn editor(target: Obj, command: str, value: str) -> Obj needs { Rt, Win, Draw } {
     let scroll = Rt.o(Win.framed(alloc(Rt.cls(c"NSScrollView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, 300.0, 100.0), Rt.sel(c"autorelease"))
     Rt.v_b(scroll, Rt.sel(c"setHasVerticalScroller:"), true)
-    Rt.v_b(scroll, Rt.sel(c"setDrawsBackground:"), false)
+    Rt.v_i(scroll, Rt.sel(c"setBorderType:"), 1)
     let t = Rt.o(Win.framed(alloc(Rt.cls(c"NSTextView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, 300.0, 100.0), Rt.sel(c"autorelease"))
     Rt.v_i(t, Rt.sel(c"setAutoresizingMask:"), 2)
     Rt.v_b(t, Rt.sel(c"setRichText:"), false)
     Rt.v_b(t, Rt.sel(c"setAllowsUndo:"), true)
-    for s in [c"setAutomaticQuoteSubstitutionEnabled:", c"setAutomaticDashSubstitutionEnabled:", c"setAutomaticTextReplacementEnabled:", c"setDrawsBackground:"] { Rt.v_b(t, Rt.sel(s), false) }
+    for s in [c"setAutomaticQuoteSubstitutionEnabled:", c"setAutomaticDashSubstitutionEnabled:", c"setAutomaticTextReplacementEnabled:"] { Rt.v_b(t, Rt.sel(s), false) }
     Rt.v_o(t, Rt.sel(c"setFont:"), font(13.0, false))
     Rt.v_o(t, Rt.sel(c"setString:"), ns(value))
     Rt.v_o(t, Rt.sel(c"setIdentifier:"), ns(command))
@@ -394,3 +395,5 @@ pub fn at_login() -> bool needs { Rt, Dl } { Rt.i(login_item(), Rt.sel(c"status"
 pub fn set_at_login(on: bool) -> bool needs { Rt, Dl } { Rt.b_i(login_item(), if on { Rt.sel(c"registerAndReturnError:") } else { Rt.sel(c"unregisterAndReturnError:") }, 0) }
 /// Whether this control is a line being typed in, which filling the page again would interrupt.
 pub fn is_typing(v: Obj) -> bool needs { Rt } { v.ok() && is_field(v) }
+/// What a notification is about.
+pub fn notification_object(n: Obj) -> Obj needs { Rt } { Rt.o(n, Rt.sel(c"object")) }

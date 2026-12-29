@@ -42,6 +42,10 @@ pub struct HandPrefs {
     pub closes: bool = false
     /// Milliseconds the pointer rests before its window gets the focus; 0 is off.
     pub hover_ms: i64 = 0
+    /// The key that types V, for text that has to be pasted.
+    pub v_code: i64 = 9
+    /// The Accessibility Keyboard's process. Clicking its keys is typing.
+    pub assist: i64 = 0
     pub to: Obj = NIL
 }
 fn HandPrefs.guards(p: HandPrefs) -> bool { p.quit.on || p.close.on }
@@ -156,6 +160,9 @@ linear struct Hands {
     drag: core.buttons.Drag = core.buttons.Drag.start(0.0, 0.0)
     press: Press = Press {}
     skip: core.apps.Skips
+    snippets: Vec<core.snippets.Snippet> = []
+    typed: core.snippets.Typed = core.snippets.Typed {}
+    loan: Loan = Loan {}
     buttons: core.touch.Buttons = core.touch.Buttons {}
     /// Side buttons whose press was kept, one bit each.
     kept: u64 = 0
@@ -191,8 +198,36 @@ fn settle_guard(h: Hands, a: core.guard.Act, was: bool) -> bool needs { Rt } {
     a == .Pass
 }
 
+/// Watches typing for a snippet's trigger. Returns whether to deliver the key.
+fn on_type(mut h: Hands, e: Obj, to: i64) -> bool needs { Rt, Ev, Ax, Typist } {
+    if to == h.me || Typist.secure() {
+        h.typed.forget()
+        return true
+    }
+    let code = Ev.get_i(e, F_KEY)
+    let turn = h.typed.key(to, code, Ev.flags(e), typed_text(e), h.snippets)
+    if turn is .Expand { m, after } {
+        // This thread has no pool of its own.
+        let pool = Rt.pool()
+        let s = h.snippets[m.index].replacement.clone()
+        let words = provide { Calendar } { core.snippets.fill(s, if core.snippets.wants_clipboard(s) { board_text(clipboard()) } else { "" }) }
+        if core.snippets.pasted(words) {
+            let end = if after { typed_text(e).replace("\r", "\n") } else { "" }
+            paste_text(mut h.loan, h.p.to, to, m.delete, m.typed, "$words$end", h.p.v_code)
+        } else {
+            for _ in 0..trigger_deletes(to, m.delete, m.typed) { tap_key(51, 0) }
+            type_text(words)
+            if after { tap_key(code, Ev.flags(e)) }
+        }
+        tell(h, c"side:", "ding")
+        Rt.drain(pool)
+        return false
+    }
+    true
+}
+
 /// Returns whether to deliver the event.
-fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Win } {
+fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Win, Typist } {
     let source = Ev.get_i(e, F_SOURCE_PID)
     let to = Ev.get_i(e, F_TARGET_PID)
     let now = clock(h.base)
@@ -203,6 +238,7 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Wi
     match kind {
         KEY_DOWN | KEY_UP => {
             if kind == KEY_DOWN && to == h.p.finder && to > 0 && on_finder(h, e, to) { return false }
+            if kind == KEY_DOWN && !h.snippets.is_empty() && !on_type(mut h, e, to) { return false }
             if !h.p.guards() { return true }
             let code = Ev.get_i(e, F_KEY)
             let which: Option<core.guard.Which> = if code == h.p.quit_code { .Some(.Quit) } else if code == h.p.close_code { .Some(.Close) } else { .None }
@@ -232,6 +268,8 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Wi
             false
         }
         _ => {
+            // A click moves the caret away from what was typed.
+            if (kind == LEFT_DOWN || kind == RIGHT_DOWN) && to != h.p.assist { h.typed.forget() }
             if on_press(mut h, kind, e, to) is .Some(pass) { return pass }
             on_button(mut h, kind, e, source, to, now)
         }
@@ -410,7 +448,7 @@ fn let_go(mut h: Hands, now: u64) needs { Ev, Hand } { if h.buttons.reset(now) {
 
 @c_fn("bl_hands")
 pub fn hands_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
-    provide { Rt, Ev, Hand, Ax, Win } {
+    provide { Rt, Ev, Hand, Ax, Win, Typist } {
         let h = std.hot.box_take<Hands>(user)
         let keep = true
         if kind == OFF_TIMEOUT || kind == OFF_USER {
@@ -453,6 +491,7 @@ fn end_hands(id: u64) needs { Rt, Ev, Dl, Hand } {
     if core.guard.waiting(h.guard) { tell(h, c"notice:", "") }
     // The box the trackpad thread uses stays, as a last frame may still be on its way.
     pads_stop(h.pads)
+    if h.loan.items.ok() { Ev.release(h.loan.items) }
     let Hands { f, .. } = move h
     free_fingers(move f)
 }
@@ -465,15 +504,15 @@ const MOVE_MASK: u64 = 0x80000E0
 fn set_hands(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Rt, Ev, Dl, Hand } {
     if id != 0 { end_hands(id) }
     let p = c.hands
-    if !p.wanted() && !c.buttons.wanted() { return 0 }
-    let made: u64 = match std.hot.try_box_new<Hands>(Hands { p, map: c.buttons.clone(), skip: c.skip.clone(), f: fingers(), base: timebase(), me: Ev.getpid().to_i64() }) { .Ok(n) => n, .Err(h) => {
+    if !p.wanted() && !c.buttons.wanted() && c.snippets.is_empty() { return 0 }
+    let made: u64 = match std.hot.try_box_new<Hands>(Hands { p, map: c.buttons.clone(), skip: c.skip.clone(), snippets: c.snippets.clone(), f: fingers(), base: timebase(), me: Ev.getpid().to_i64() }) { .Ok(n) => n, .Err(h) => {
         let Hands { f, .. } = move h
         free_fingers(move f)
         return 0
     } }
     let tap = NIL
-    if p.acts() || c.buttons.wanted() {
-        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.sides || c.buttons.wanted() { SIDE_MASK } else { 0 }) | (if p.clicks() { LEFT_MASK } else { 0 }) | (if p.finder != 0 { 1 << KEY_DOWN.to_u64() } else { 0 }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
+    if p.acts() || c.buttons.wanted() || !c.snippets.is_empty() {
+        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.sides || c.buttons.wanted() { SIDE_MASK } else { 0 }) | (if p.clicks() { LEFT_MASK } else { 0 }) | (if p.finder != 0 || !c.snippets.is_empty() { 1 << KEY_DOWN.to_u64() } else { 0 }) | (if c.snippets.is_empty() { 0 } else { 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
         tap = Ev.tap_create(STAGE_ANNOTATED, 0, 0, mask, Hand.hands_tap(), made)
         if !tap.ok() {
             end_hands(made)

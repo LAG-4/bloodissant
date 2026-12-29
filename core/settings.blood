@@ -131,6 +131,7 @@ pub fn buttons() -> core.buttons.Map needs { Store } {
 pub const AUTO_QUIT: str = "autoQuitEnabled"
 pub const ORDER: str = "spacesOrderEnabled"
 pub const LEVEL: str = "mouseAccelerationDisabled"
+pub const SNIPPETS: str = "textSnippetsEnabled"
 pub const GREEN: str = "windowMaximizeEnabled"
 /// Working on files in the Finder.
 pub fn finder_toggles() -> Vec<Toggle> {

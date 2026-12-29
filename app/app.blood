@@ -38,6 +38,15 @@ linear struct App {
     settings: mac.Settings = mac.Settings {}
     /// The settings page on show.
     tab: u64 = 0
+    /// The snippet whose fields are open there.
+    editing: str = ""
+    /// The search panel: which list is open, what it offers and which one is marked.
+    picker: mac.Picker = mac.Picker {}
+    picking: str = ""
+    offers: Vec<mac.Offer> = []
+    picked: u64 = 0
+    /// Installed apps, looked up when the panel opens.
+    apps: Vec<mac.Offer> = []
     /// Counts notices, so an old timer doesn't hide a newer one.
     notices: i64 = 0
     placed: Vec<Placed> = []
@@ -110,6 +119,10 @@ fn hands(target: mac.Obj) -> mac.HandPrefs needs { mac.Mac } {
         p.copy_code = mac.key_code(99) ?? 8
         p.paste_code = mac.key_code(118) ?? 9
     }
+    if core.settings.on(core.settings.SNIPPETS) {
+        p.v_code = mac.key_code(118) ?? 9
+        p.assist = mac.pid_of("com.apple.AssistiveControl")
+    }
     p.closes = core.settings.on(core.settings.AUTO_QUIT)
     p.green = core.settings.on(core.settings.GREEN)
     if core.settings.dock().on() { p.dock = mac.pid_of("com.apple.dock") }
@@ -126,6 +139,7 @@ fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
     mac.Config {
         hands: hands(target), buttons: core.settings.buttons()
         wheel: core.settings.wheel(), glide: core.settings.feel()
+        snippets: typed_snippets()
         click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip
     }
 }
@@ -242,6 +256,15 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             mac.on_main(this, c"done:", mac.ns(work(mac.text(arg))))
             return
         }
+        // The app reads the clipboard some time after the keys arrive.
+        if name == "lent:" {
+            mac.later_with(this, c"restore:", arg, 0.5)
+            return
+        }
+        if name == "restore:" {
+            mac.end_loan(arg)
+            return
+        }
         // An open menu runs the event loop, which needs the state.
         if name == "show:" {
             mac.menu_open(arg, mac.argument(1) != "--show")
@@ -258,6 +281,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             if mac.confirm("Empty the Trash?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { mac.in_background(this, c"work:", mac.ns("trash")) }
             return
         }
+        if command.starts_with("snip|delete") && !mac.confirm("Delete this snippet?", "You can't undo this.", "Delete") { return }
         let id = mac.state_of(this)
         let a = std.hot.box_take<App>(id)
         match name {
@@ -266,6 +290,13 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 // Once the switch has finished moving.
                 if a.settings.shown() && !mac.is_typing(arg) { mac.later(this, c"refill:", 0.25) }
             }
+            "textDidChange:" => {
+                let t = mac.notification_object(arg)
+                act(mut a, "${mac.control_command(t)}|${mac.editor_text(t)}")
+            }
+            "controlTextDidChange:" => picker_key(mut a, "typed")
+            "pick:" => picker_key(mut a, mac.text(arg))
+            "pick-away:" => if mac.notification_object(arg) == a.picker.window { a.picker.close() }
             "refill:" => if a.settings.shown() { fill_settings(a, true) }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)
@@ -422,7 +453,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
@@ -450,6 +481,8 @@ pub fn main() {
             mac.on_main(t, c"notice:", mac.ns(core.guard.ask(.Quit, core.guard.Rule {})))
         } else if mac.argument(1) == "--settings" {
             mac.on_main(t, c"command:", mac.ns("settings|${mac.argument(2)}"))
+        } else if mac.argument(1) == "--pick" {
+            mac.on_main(t, c"command:", mac.ns("open|${mac.argument(2)}"))
         } else if mac.argument(1) == "--show" {
             let title = mac.argument(2)
             let shown = if title == "" { menu } else { mac.menu(title) }

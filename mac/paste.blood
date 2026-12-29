@@ -107,12 +107,10 @@ pub fn paste_plain(code: i64) needs { Rt, Ax, Ev } {
     let before = copies(b)
     let old = snapshot(b)
     if copies(b) != before { return }
-    copy_text(words)
+    copy_private(b, words)
     let ours = copies(b)
     let _ = press_paste(code)
     // The app reads the clipboard some time after the keys arrive.
     let _ = Ev.usleep(500000)
-    if copies(b) != ours { return }
-    let _ = Rt.i(b, Rt.sel(c"clearContents"))
-    if !old.is_empty() { let _ = Rt.b_o(b, Rt.sel(c"writeObjects:"), array(old)) }
+    give_clipboard_back(b, ours, old)
 }

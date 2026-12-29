@@ -51,3 +51,20 @@ pub fn regular_apps() -> Vec<App> needs { Rt } {
     }
     out
 }
+
+/// Installed apps by name, from the usual folders and the folders inside those.
+pub fn installed() -> Vec<(str, str)> needs { Rt } {
+    let out: Vec<(str, str)> = [("Finder", "/System/Library/CoreServices/Finder.app")]
+    let home = text(Rt.o(ns("~/Applications"), Rt.sel(c"stringByExpandingTildeInPath")))
+    for root in ["/Applications", "/System/Applications", home] { add_apps(mut out, root, 1) }
+    out
+}
+fn add_apps(mut out: Vec<(str, str)>, folder: str, deeper: u64) needs { Rt } {
+    let m = Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager"))
+    for n in texts(Rt.o_oe(m, Rt.sel(c"contentsOfDirectoryAtPath:error:"), ns(folder), 0)) {
+        if n.starts_with(".") { continue }
+        let path = "$folder/$n"
+        if n.ends_with(".app") { out.push((app_name(path), path)) } else if deeper > 0 { add_apps(mut out, path, deeper - 1) }
+    }
+}
+pub fn open_app(path: str) needs { Rt } { let _ = Rt.b_o(workspace(), Rt.sel(c"openURL:"), file_url(path)) }

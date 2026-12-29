@@ -16,8 +16,6 @@ const AWAKE: str = "Keep awake"
 const SYSTEM: str = "System"
 const DEVICES: str = "USB devices"
 const CLIPBOARD: str = "Clipboard"
-/// The same list, opened at the pointer by its shortcut. Choosing pastes.
-const PASTE: str = "Paste from history"
 const SCREEN: str = "Screen"
 const SOUND: str = "Sound"
 const TOGGLES: str = "Quick toggles"
@@ -66,15 +64,15 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
             if list.is_empty() { mac.menu_note(m, "Nothing connected") }
             for d in list { mac.menu_note(m, "${if d.name == "" { "USB device" } else { d.name }}${if d.vendor == "" { "" } else { " — ${d.vendor}" }}") }
         }
-        x if x == CLIPBOARD || x == PASTE => {
-            if x == CLIPBOARD {
-                let _ = mac.menu_item(m, "Paste without formatting", t, "paste", false)
-                if !core.settings.on(HISTORY_ON) { return }
-                mac.menu_line(m)
-            }
+        x if x == CLIPBOARD => {
+            let _ = mac.menu_item(m, "Paste without formatting", t, "paste", false)
+            let _ = mac.menu_item(m, "Insert a snippet…", t, "snippets", false)
+            if !core.settings.on(HISTORY_ON) { return }
+            let _ = mac.menu_item(m, "Search copied text…", t, "history", false)
+            mac.menu_line(m)
             if a.history.is_empty() { mac.menu_note(m, "Nothing copied yet") }
-            for i in 0..std.num.min(a.history.len(), 30) { let _ = mac.menu_item(m, core.history.brief(a.history[i]), t, "clip|$i|${if x == PASTE { "paste" } else { "copy" }}", false) }
-            if !a.history.is_empty() && x == CLIPBOARD {
+            for i in 0..std.num.min(a.history.len(), 30) { let _ = mac.menu_item(m, core.history.brief(a.history[i]), t, "clip|$i|copy", false) }
+            if !a.history.is_empty() {
                 mac.menu_line(m)
                 let _ = mac.menu_item(m, "Forget all of it", t, "forget", false)
             }

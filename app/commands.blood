@@ -16,6 +16,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             fill_settings(a, false)
         }
         "keys" => new_keys(mut a, f)
+        "snip" => snippet_command(mut a, f)
         "login" => if !mac.set_at_login(!mac.at_login()) { a.note = "macOS didn't change the login item" }
         "trust" => { let _ = mac.ask_trust() }
         "toggle" => {
@@ -51,12 +52,13 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             // Looked up here, as macOS only tells the main thread.
             send(a, "paste|${mac.key_code(118) ?? 9}")
         }
-        "history" => {
-            let m = mac.menu(PASTE)
-            mac.menu_delegate(m, a.target)
-            mac.menu_note(m, "…")
-            mac.on_main(a.target, c"show:", m)
-        }
+        "history" => open_picker(mut a, "clips")
+        "snippets" => open_picker(mut a, "snippets")
+        "tools" => open_picker(mut a, "tools")
+        "bar" => open_picker(mut a, "bar")
+        "pick" => choose_offer(mut a, number(f[1]).to_u64())
+        "insert" => for s in all_snippets() { if s.id == f[1] { send(a, "insert|${mac.key_code(118) ?? 9}|${s.replacement}") } }
+        "launch" => mac.open_app(f[1])
         "clip" => {
             let i = std.num.parse_u64(f[1]) ?? 0
             if i >= a.history.len() { return }
@@ -68,7 +70,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "scan" | "shot" => send(a, command)
         "layout" => arrange(mut a, f[1])
         "color" => mac.pick_color(a.target, c"color:")
-        "open" => mac.open_url(f[1])
+        "open" => match f[1] { "clips" | "snippets" | "tools" | "bar" => open_picker(mut a, f[1]), _ => mac.open_url(f[1]) }
         "copy" => mac.copy_text(f[1])
         "dark" => if mac.dark() is .Some(d) { mac.set_dark(!d) }
         "lock" => mac.lock_screen()
@@ -155,6 +157,16 @@ fn done(mut a: App, result: str) needs { mac.Mac } {
     if finder_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
+    if result.starts_with("apps|") {
+        let f = result.split("|")
+        a.apps = []
+        let i: u64 = 1
+        while i + 1 < f.len() {
+            a.apps.push(mac.Offer { title: f[i].clone(), path: f[i + 1].clone(), section: "Apps", command: "launch|${f[i + 1]}" })
+            i += 2
+        }
+        if a.picker.shown() && a.picking == "bar" { refresh_picker(mut a) }
+    }
     if result.starts_with("say|") { say(mut a, result[4..result.len()].clone()) }
     if result.starts_with("copied|") {
         let n = result.split("|")[1].clone()

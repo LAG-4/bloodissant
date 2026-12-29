@@ -28,6 +28,10 @@ swiftc -O oracle/buttons/main.swift build/oracle/buttons.swift "$src"/MouseButto
 buttons=$!
 swiftc -O oracle/windows/main.swift build/oracle/windows.swift -o build/oracle/windows &
 windows=$!
+swiftc -O oracle/snippets/main.swift build/oracle/snippets.swift -o build/oracle/snippets &
+snippets=$!
+swiftc -O oracle/search/main.swift build/oracle/search.swift -o build/oracle/search &
+search=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -38,9 +42,11 @@ wait $layout
 wait $text
 wait $buttons
 wait $windows
+wait $snippets
+wait $search
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

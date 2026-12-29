@@ -24,3 +24,11 @@ mkdir -p build/oracle
     sed -n '/^enum AutoQuitWindowEvent/,$p' "$src"/AutoQuit/AutoQuitSupport.swift
     sed -n '/^enum SpacesRearrangeSetting/,/^}/p;/^enum SpacesOrderSupport/,/^}/p' "$src"/SpacesOrder/SpacesOrderHold.swift
 } > build/oracle/windows.swift
+{
+    # Dates come out as marks that name their pattern and zone, so both sides can be compared at any moment.
+    sed -e 's/result += formatter.string(from: date)$/result += "<\\(match.pattern)|\\(match.timeZoneIdentifier ?? "")>"/' -e 's/dateFormatter.string(from: date)/"D"/;s/timeFormatter.string(from: date)/"T"/' -e 's/Defaults.defaultSnippetSoundName/"Tink"/' "$src"/Snippets/TextSnippetSupport.swift
+} > build/oracle/snippets.swift
+{
+    echo "import Foundation"
+    sed -n '/^struct CommandBarCandidate/,/^}/p;/^enum CommandBarSearch/,/^}/p' "$src"/CommandBar/CommandBarSupport.swift
+} > build/oracle/search.swift

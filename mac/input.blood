@@ -13,10 +13,12 @@ pub struct Config {
     pub skip: core.apps.Skips = core.apps.Skips {}
     pub hands: HandPrefs = HandPrefs {}
     pub buttons: core.buttons.Map = core.buttons.Map {}
+    /// Snippets that typing can call for; none turns that off.
+    pub snippets: Vec<core.snippets.Snippet> = []
 }
 pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 || c.buttons.tilts() }
 pub fn Config.filters(c: Config) -> bool { c.click_ms != 0 || c.key_ms.is_some() }
-pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() }
+pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() || !c.snippets.is_empty() }
 
 /// State of the two scroll taps and the glide they feed.
 linear struct Scroll {

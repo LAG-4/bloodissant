@@ -12,7 +12,9 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         if a.len() == 2 && a[0] == "text" { return if text(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "buttons" { return if buttons(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "windows" { return if windows(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
-        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce|links|hands|layout|text|buttons|windows FILE")
+        if a.len() == 2 && a[0] == "snippets" { return if snippets(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
+        if a.len() == 2 && a[0] == "search" { return if search(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
+        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce|links|hands|layout|text|buttons|windows|snippets|search FILE")
         2
     }
 }

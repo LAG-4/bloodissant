@@ -84,6 +84,26 @@ fn finder_work(f: Vec<str>) -> Option<str> needs { mac.Mac } {
                 .Some("")
             }
         }
+        "insert" => {
+            // The text may hold bars of its own.
+            let words = f[2].clone()
+            for i in 3..f.len() {
+                words.push("|")
+                words.push(f[i])
+            }
+            mac.insert_text(words, number(f[1]))
+            ding()
+            .Some("")
+        }
+        "apps" => {
+            let out = "apps"
+            for (name, path) in mac.installed() { out.push("|$name|$path") }
+            .Some(out)
+        }
+        "ding" => {
+            ding()
+            .Some("")
+        }
         "space" => {
             mac.press_system(number(f[1]).to_i32())
             .Some("")

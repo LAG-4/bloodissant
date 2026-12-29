@@ -1,0 +1,187 @@
+/// A panel with a search field and rows under it, for anything chosen from a list. The app in front stays in front, so what
+/// is chosen can be typed or pasted into it.
+namespace mac
+
+pub extern service Pick {
+    fn field_key() -> std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Sel) -> bool> = "bl_field_key_address";
+    fn add_field_key(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Sel) -> bool>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn class_of(o: Obj) -> Obj = "object_getClass";
+}
+
+/// One thing to choose. Its picture is `path`'s icon, or a symbol on a coloured tile.
+pub struct Offer { pub title: str, pub detail: str = "", pub symbol: str = "", pub tint: str = "gray", pub path: str = "", pub section: str = "", pub command: str }
+
+@derive(Copy)
+pub struct Picker { pub window: Obj = NIL, field: Obj = NIL, scroll: Obj = NIL }
+const PICK_W: f64 = 620.0
+const FIELD_H: f64 = 56.0
+const PICK_ROW: f64 = 40.0
+const PICK_HEAD: f64 = 28.0
+const PICK_MOST: f64 = 400.0
+const TILE_H: f64 = 96.0
+
+/// Keys the search field passes on: they arrive as `pick:` with the method's name.
+@c_fn("bl_field_key")
+pub fn field_key(this: Obj, _cmd: Sel, field: Obj, _view: Obj, what: Sel) -> bool {
+    provide { Rt } {
+        let name = selector(what)
+        let ours = match name { "moveUp:" | "moveDown:" | "insertNewline:" | "cancelOperation:" | "insertTab:" => true, "moveLeft:" | "moveRight:" => control_text(field) == "", _ => false }
+        if ours { on_main(this, c"pick:", ns(name)) }
+        ours
+    }
+}
+fn panel_class() -> Obj needs { Rt, Draw } {
+    let c = Rt.cls(c"BLPanel")
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSPanel"), c"BLPanel", 0)
+    let _ = Draw.add_yes(c, Rt.sel(c"canBecomeKeyWindow"), Draw.flipped(), c"c@:")
+    Rt.register_class(c)
+    c
+}
+/// A rounded see-through panel without a frame, over every space and full screen apps. `keys` lets it be typed in.
+fn glass_panel(w: f64, h: f64, keys: bool) -> (Obj, Obj) needs { Rt, Draw, Win } {
+    let p = Win.panel(alloc(if keys { panel_class() } else { Rt.cls(c"NSPanel") }), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, w, h, 128, 2, false)
+    Rt.v_i(p, Rt.sel(c"setLevel:"), 25)
+    Rt.v_b(p, Rt.sel(c"setOpaque:"), false)
+    Rt.v_b(p, Rt.sel(c"setHidesOnDeactivate:"), false)
+    Rt.v_b(p, Rt.sel(c"setReleasedWhenClosed:"), false)
+    Rt.v_o(p, Rt.sel(c"setBackgroundColor:"), color("clear"))
+    Rt.v_i(p, Rt.sel(c"setCollectionBehavior:"), 1 | 256)
+    let glass = Rt.o(Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, w, h), Rt.sel(c"autorelease"))
+    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 6)
+    Rt.v_i(glass, Rt.sel(c"setState:"), 1)
+    Rt.v_b(glass, Rt.sel(c"setWantsLayer:"), true)
+    let layer = Rt.o(glass, Rt.sel(c"layer"))
+    Rt.v_f(layer, Rt.sel(c"setCornerRadius:"), 16.0)
+    Rt.v_b(layer, Rt.sel(c"setMasksToBounds:"), true)
+    Rt.v_o(p, Rt.sel(c"setContentView:"), glass)
+    (p, glass)
+}
+/// The usable part of the screen the pointer is on.
+pub fn pointer_screen() -> core.layout.Rect needs { Rt, Win } {
+    let all = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    let p = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    for i in 0..count(all) {
+        let f = Win.rect(at(all, i), Rt.sel(c"frame"))
+        if p.x >= f.x && p.x < f.x + f.w && p.y >= f.y && p.y <= f.y + f.h { return Win.rect(at(all, i), Rt.sel(c"visibleFrame")) }
+    }
+    Win.rect(Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"mainScreen")), Rt.sel(c"visibleFrame"))
+}
+
+/// Shows the panel, empty and ready to type in.
+pub fn Picker.open(mut p: Picker, target: Obj, hint: str) needs { Rt, Draw, Win, Pick } {
+    if !p.window.ok() {
+        let (w, glass) = glass_panel(PICK_W, FIELD_H, true)
+        let f = Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"textFieldWithString:"), ns(""))
+        for s in [c"setBordered:", c"setDrawsBackground:"] { Rt.v_b(f, Rt.sel(s), false) }
+        Rt.v_i(f, Rt.sel(c"setFocusRingType:"), 1)
+        Rt.v_o(f, Rt.sel(c"setFont:"), font(20.0, false))
+        Rt.v_o(f, Rt.sel(c"setDelegate:"), target)
+        let _ = Pick.add_field_key(Pick.class_of(target), Rt.sel(c"control:textView:doCommandBySelector:"), Pick.field_key(), c"c@:@@:")
+        Rt.v_o(glass, Rt.sel(c"addSubview:"), f)
+        let s = scroller(0.0, PICK_W, 10.0, 0)
+        Rt.v_o(glass, Rt.sel(c"addSubview:"), s)
+        p.window = w
+        p.field = f
+        p.scroll = s
+        on_app("NSWindowDidResignKeyNotification", target, c"pick-away:")
+    }
+    Rt.v_o(p.field, Rt.sel(c"setStringValue:"), ns(""))
+    Rt.v_o(p.field, Rt.sel(c"setPlaceholderString:"), ns(hint))
+}
+pub fn Picker.shown(p: Picker) -> bool needs { Rt } { p.window.ok() && Rt.b(p.window, Rt.sel(c"isVisible")) }
+pub fn Picker.close(p: Picker) needs { Rt } { if p.window.ok() { Rt.v_o(p.window, Rt.sel(c"orderOut:"), NIL) } }
+pub fn Picker.typed(p: Picker) -> str needs { Rt } { if p.field.ok() { control_text(p.field) } else { "" } }
+pub fn Picker.clear(p: Picker) needs { Rt } { Rt.v_o(p.field, Rt.sel(c"setStringValue:"), ns("")) }
+
+fn icon_of(o: Offer, side: f64) -> Obj needs { Rt, Draw, Win } {
+    if o.path == "" { return tile(o.symbol, o.tint, side) }
+    let i = Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(o.path))
+    Draw.size(i, Rt.sel(c"setSize:"), side, side)
+    i
+}
+fn picture_view(o: Offer, side: f64) -> Obj needs { Rt, Draw, Win } { Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), icon_of(o, side)) }
+fn marker(tint: str) -> Obj needs { Rt } {
+    let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
+    Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
+    Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
+    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 9.0)
+    Rt.v_o(b, Rt.sel(c"setFillColor:"), color(tint))
+    b
+}
+/// An invisible button over a row, which sends `pick|N`.
+fn cover(page: Page, i: u64, says: str, x: f64, y: f64, w: f64, h: f64) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_b(v, Rt.sel(c"setTransparent:"), true)
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(v, page.target, "pick|$i")
+    place(page, v, x, y, w, h)
+}
+/// Shows the offers, with `at` marked. More than one column makes tiles.
+pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns: u64, empty: str) needs { Rt, Draw, Win } {
+    let list = page(PICK_W, target)
+    list.y = 6.0
+    let mark: (f64, f64) = (0.0, 0.0)
+    let section = ""
+    let step = (PICK_W - 20.0) / columns.to_f64()
+    for i in 0..offers.len() {
+        let o = offers[i]
+        let strong = if i == at { "white" } else { "" }
+        let soft = if i == at { "white" } else { "dim" }
+        if columns > 1 {
+            let x = 10.0 + (i % columns).to_f64() * step
+            let y = list.y + (i / columns).to_f64() * TILE_H
+            if i == at {
+                place(list, marker("accent"), x + 3.0, y + 2.0, step - 6.0, TILE_H - 4.0)
+                mark = (y, y + TILE_H)
+            }
+            place(list, picture_view(o, 36.0), x + (step - 36.0) / 2.0, y + 14.0, 36.0, 36.0)
+            let l = label(o.title, 12.0, false, strong)
+            Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
+            Rt.v_i(l, Rt.sel(c"setMaximumNumberOfLines:"), 2)
+            Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 0)
+            place(list, l, x + 8.0, y + 56.0, step - 16.0, 32.0)
+            cover(list, i, o.title, x, y, step, TILE_H)
+            continue
+        }
+        if o.section != section {
+            section = o.section.clone()
+            place(list, label(section, 11.0, true, "dim"), 20.0, list.y + 8.0, PICK_W - 40.0, 15.0)
+            list.y += PICK_HEAD
+        }
+        if i == at {
+            place(list, marker("accent"), 10.0, list.y, PICK_W - 20.0, PICK_ROW)
+            mark = (list.y, list.y + PICK_ROW)
+        }
+        place(list, picture_view(o, 24.0), 20.0, list.y + 8.0, 24.0, 24.0)
+        let d = label(o.detail, 12.0, false, soft)
+        let dw = std.f64.min(Win.size(d, Rt.sel(c"intrinsicContentSize")).x + 4.0, 260.0)
+        if o.detail != "" { place(list, d, PICK_W - 20.0 - dw, list.y + 12.0, dw, 16.0) } else { dw = 0.0 }
+        place(list, label(o.title, 14.0, false, strong), 54.0, list.y + 10.0, PICK_W - 54.0 - 30.0 - dw, 20.0)
+        cover(list, i, o.title, 10.0, list.y, PICK_W - 20.0, PICK_ROW)
+        list.y += PICK_ROW
+    }
+    if columns > 1 { list.y += ((offers.len() + columns - 1) / columns).to_f64() * TILE_H }
+    if offers.is_empty() && empty != "" {
+        place(list, label(empty, 13.0, false, "dim"), 20.0, list.y + 10.0, PICK_W - 40.0, 18.0)
+        list.y += PICK_ROW
+    }
+    if offers.is_empty() && empty == "" { list.y = 0.0 } else { list.y += 8.0 }
+    let h = std.f64.min(list.y, PICK_MOST)
+    // The panel grows down from where its top is.
+    let shown = p.shown()
+    let screen = pointer_screen()
+    let was = Win.rect(p.window, Rt.sel(c"frame"))
+    let x = if shown { was.x } else { screen.x + (screen.w - PICK_W) / 2.0 }
+    let top = if shown { was.y + was.h } else { screen.y + screen.h * 0.78 }
+    Win.v_rect(p.window, Rt.sel(c"setFrame:display:"), x, top - FIELD_H - h, PICK_W, FIELD_H + h, true)
+    Draw.frame(p.field, Rt.sel(c"setFrame:"), 18.0, h + 15.0, PICK_W - 36.0, 26.0)
+    Draw.frame(p.scroll, Rt.sel(c"setFrame:"), 0.0, 0.0, PICK_W, h)
+    fill(p.scroll, list, true)
+    if mark.1 > 0.0 { let _ = Draw.reveal(list.view, Rt.sel(c"scrollRectToVisible:"), 0.0, mark.0 - 6.0, PICK_W, mark.1 - mark.0 + 12.0) }
+    if !shown {
+        Rt.v_o(p.window, Rt.sel(c"makeKeyAndOrderFront:"), NIL)
+        let _ = Rt.b_o(p.window, Rt.sel(c"makeFirstResponder:"), p.field)
+    }
+}
