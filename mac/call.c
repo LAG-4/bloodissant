@@ -1,0 +1,19 @@
+// Calls a function found with dlsym, which Blood can't do itself. Every argument is a plain integer or pointer.
+typedef unsigned long word;
+word bl_call(word (*f)(word, word, word, word, word, word), word a, word b, word c, word d, word e, word g) { return f(a, b, c, d, e, g); }
+
+// CoreAudio wants a pointer to the value; Blood passes the value.
+struct address { unsigned selector, scope, element; };
+int AudioObjectSetPropertyData(unsigned object, const struct address *at, unsigned qualifier_size, const void *qualifier, unsigned size, const void *data);
+int bl_set_word(unsigned object, const struct address *at, unsigned qualifier_size, const void *qualifier, unsigned size, unsigned v) { return AudioObjectSetPropertyData(object, at, qualifier_size, qualifier, size, &v); }
+int bl_set_level(unsigned object, const struct address *at, unsigned qualifier_size, const void *qualifier, unsigned size, float v) { return AudioObjectSetPropertyData(object, at, qualifier_size, qualifier, size, &v); }
+
+// A block that hands its argument to `method` of `target` on the main thread.
+void *_Block_copy(const void *);
+void bl_forward(void *target, void *method, void *value);
+void *bl_block(void *target, void *method) { return _Block_copy((const void *)^(void *value) { bl_forward(target, method, value); }); }
+void *sel_registerName(const char *);
+void objc_msgSend(void);
+void bl_forward(void *target, void *method, void *value) {
+    ((void (*)(void *, void *, void *, void *, signed char))objc_msgSend)(target, sel_registerName("performSelectorOnMainThread:withObject:waitUntilDone:"), method, value, 0);
+}

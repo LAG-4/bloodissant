@@ -1,0 +1,100 @@
+/// Listening ports and ending processes, asked of the kernel directly. Vorssaint runs `lsof` for the list.
+namespace mac
+
+pub extern service Proc {
+    fn list(kind: u32, info: u32, @ptr mut out: [i32], bytes: i32) -> i32 = "proc_listpids";
+    fn list_size(kind: u32, info: u32, out: u64, bytes: i32) -> i32 = "proc_listpids";
+    fn info(pid: i32, flavor: i32, arg: u64, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidinfo";
+    fn info_size(pid: i32, flavor: i32, arg: u64, out: u64, bytes: i32) -> i32 = "proc_pidinfo";
+    fn file(pid: i32, fd: i32, flavor: i32, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidfdinfo";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+}
+
+fn i32_at(b: Vec<u8>, i: u64) -> i32 { (b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24).to_i32() }
+
+fn pids() -> Vec<i32> needs { Proc } {
+    let bytes = Proc.list_size(1, 0, 0, 0)
+    if bytes <= 0 { return [] }
+    let n = (bytes / 4).to_u64() + 32
+    let out: Vec<i32> = Vec.filled(n, 0)
+    let got = Proc.list(1, 0, mut out, (n * 4).to_i32())
+    if got <= 0 { [] } else { out[0..(got / 4).to_u64()].to_vec() }
+}
+
+/// When a process started, in microseconds, which with its id tells it from a later one that got the same id.
+pub fn started(pid: i32) -> u64 needs { Proc } {
+    let b: Vec<u8> = Vec.filled(136, 0)
+    if Proc.info(pid, 3, 0, mut b, 136) != 136 { 0 } else { u64_at(b, 120) * 1000000 + u64_at(b, 128) }
+}
+fn proc_name(b: Vec<u8>) -> str {
+    let long = ascii(b[64..96])
+    if long != "" { long } else { ascii(b[48..64]) }
+}
+
+/// Every TCP listener and unconnected UDP socket this user can see, by port and then name.
+pub fn ports() -> Vec<core.ports.Port> needs { Proc } {
+    let out: Vec<core.ports.Port> = []
+    let info: Vec<u8> = Vec.filled(136, 0)
+    let files: Vec<u8> = Vec.filled(4096, 0)
+    let s: Vec<u8> = Vec.filled(792, 0)
+    for pid in pids() {
+        if pid <= 0 { continue }
+        let need = Proc.info_size(pid, 1, 0, 0, 0)
+        if need <= 0 { continue }
+        if need.to_u64() > files.len() { files = Vec.filled(need.to_u64() + 512, 0) }
+        let room = files.len().to_i32()
+        let got = Proc.info(pid, 1, 0, mut files, room)
+        let name = ""
+        let start: u64 = 0
+        let i: u64 = 0
+        while got > 0 && i + 8 <= got.to_u64() {
+            let fd = i32_at(files, i)
+            let kind = i32_at(files, i + 4)
+            i += 8
+            if kind != 2 || Proc.file(pid, fd, 3, mut s, 792) < 792 { continue }
+            let protocol = i32_at(s, 180)
+            let tcp = protocol == 6
+            if (!tcp && protocol != 17) || (tcp && i32_at(s, 344) != 1) { continue }
+            // Ports are kept in network order in the low half of an int.
+            let port = s[268].to_u32() << 8 | s[269].to_u32()
+            let peer = s[264].to_u32() << 8 | s[265].to_u32()
+            if port == 0 || peer != 0 { continue }
+            let a: [u8; 16] = [0; 16]
+            for k in 0..16 { a[k] = s[312 + k] }
+            let host = "*"
+            for x in a { if x != 0 { host = if s[288] & 1 != 0 { core.ports.ipv4(a) } else { "[${core.ports.ipv6(a)}]" } } }
+            if name == "" && Proc.info(pid, 3, 0, mut info, 136) == 136 {
+                name = proc_name(info)
+                start = u64_at(info, 120) * 1000000 + u64_at(info, 128)
+            }
+            let address = "$host:$port"
+            let known = false
+            for p in out { if p.pid == pid && p.port == port && p.tcp == tcp && p.address == address { known = true } }
+            if !known { out.push(core.ports.Port { port, tcp, address, pid, name: name.clone(), started: start }) }
+        }
+    }
+    out.sort_by({ a, b => if a.port != b.port { a.port.cmp(b.port) } else { a.name.cmp(b.name) } })
+    out
+}
+
+pub struct Running { pub pid: i32, pub parent: i32, pub name: str, pub memory: u64, pub started: u64 }
+/// This user's processes, largest first.
+pub fn processes() -> Vec<Running> needs { Proc } {
+    let out: Vec<Running> = []
+    let b: Vec<u8> = Vec.filled(136, 0)
+    let t: Vec<u8> = Vec.filled(96, 0)
+    for pid in pids() {
+        if pid <= 1 || Proc.info(pid, 3, 0, mut b, 136) != 136 || Proc.info(pid, 4, 0, mut t, 96) != 96 { continue }
+        out.push(Running { pid, parent: i32_at(b, 16), name: proc_name(b), memory: u64_at(t, 8), started: u64_at(b, 120) * 1000000 + u64_at(b, 128) })
+    }
+    out.sort_by({ a, b => b.memory.cmp(a.memory) })
+    out
+}
+
+/// Ends a process if it is still the one that started at `start`. Apps with windows are asked the way the Dock does.
+pub fn end_process(pid: i32, start: u64, name: str, force: bool) -> bool needs { Rt, Proc, Ev } {
+    if core.ports.protected(pid, Ev.getpid(), name) || start == 0 || started(pid) != start { return false }
+    let app = Rt.o_i32(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationWithProcessIdentifier:"), pid)
+    if app.ok() && Rt.i(app, Rt.sel(c"activationPolicy")) == 0 { return Rt.b(app, Rt.sel(if force { c"forceTerminate" } else { c"terminate" })) }
+    Proc.kill(pid, if force { 9 } else { 15 }) == 0
+}

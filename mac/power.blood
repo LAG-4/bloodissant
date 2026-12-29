@@ -1,0 +1,116 @@
+/// Keeping the Mac awake, Bluetooth power and display sleep.
+namespace mac
+
+pub extern service Power {
+    fn assert_on(kind: Obj, level: u32, name: Obj, mut id: u32) -> i32 = "IOPMAssertionCreateWithName";
+    fn assert_off(id: u32) -> i32 = "IOPMAssertionRelease";
+    fn watch(cb: std.ffi.CFn<fn(u64) -> ()>, context: u64) -> Obj = "IOPSNotificationCreateRunLoopSource";
+    fn main_loop() -> Obj = "CFRunLoopGetMain";
+    fn loop_remove(l: Obj, source: Obj, mode: Obj) -> () = "CFRunLoopRemoveSource";
+    fn session() -> Obj = "CGSessionCopyCurrentDictionary";
+    fn displays(max: u32, @ptr mut ids: [u32], mut n: u32) -> i32 = "CGGetOnlineDisplayList";
+    fn builtin(id: u32) -> u32 = "CGDisplayIsBuiltin";
+    fn bounds(id: u32) -> Rect = "CGDisplayBounds";
+    fn mouse(source: Obj, kind: u32, move at: Point, button: u32) -> Obj = "CGEventCreateMouseEvent";
+}
+@derive(Copy) @repr(C)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// The two promises that keep a Mac awake. 0 means not held.
+@derive(Copy)
+pub struct Hold { system: u32 = 0, display: u32 = 0 }
+
+fn hold_one(id: u32, want: bool, kind: str, why: str) -> u32 needs { Rt, Power } {
+    if want == (id != 0) { return id }
+    if !want {
+        let _ = Power.assert_off(id)
+        return 0
+    }
+    let out: u32 = 0
+    if Power.assert_on(ns(kind), 255, ns(why), mut out) == 0 { out } else { 0 }
+}
+/// Takes or gives back the promises. Returns false when macOS refused one.
+pub fn Hold.set(mut h: Hold, awake: bool, display: bool) -> bool needs { Rt, Power } {
+    h.system = hold_one(h.system, awake, "PreventUserIdleSystemSleep", "Bloodissant: keep the Mac awake")
+    h.display = hold_one(h.display, awake && display, "PreventUserIdleDisplaySleep", "Bloodissant: keep the display on")
+    (h.system != 0) == awake && (h.display != 0) == (awake && display)
+}
+
+/// Whether a display other than the built-in one is connected. `.None` when the list can't be read.
+pub fn external_display() -> Option<bool> needs { Power } {
+    let ids: [u32; 16] = [0; 16]
+    let n: u32 = 0
+    if Power.displays(16, mut ids, mut n) != 0 || n == 0 { return .None }
+    for i in 0..n.to_u64() { if Power.builtin(ids[i]) == 0 { return .Some(true) } }
+    .Some(false)
+}
+fn session_flag(key: str) -> Option<bool> needs { Rt, Power, Ev } {
+    let d = Power.session()
+    if !d.ok() { return .None }
+    let v = number(field(d, key))
+    Ev.release(d)
+    if v is .Some(n) { .Some(n != 0) } else { .None }
+}
+pub fn screen_locked() -> bool needs { Rt, Power, Ev } { session_flag("CGSSessionScreenIsLocked") ?? false }
+
+/// Whether the Mac is on external power, and its charge. `.None` for a Mac without a battery.
+pub fn power_source() -> Option<(bool, i64)> needs { Rt, Sys, Ev } {
+    let info = Sys.sources()
+    if !info.ok() { return .None }
+    let list = Sys.source_list(info)
+    let out: Option<(bool, i64)> = .None
+    if list.ok() {
+        for i in 0..count(list) {
+            let d = Sys.source(info, at(list, i))
+            if text(field(d, "Type")) != "InternalBattery" { continue }
+            let max = number(field(d, "Max Capacity")) ?? 100
+            let now = number(field(d, "Current Capacity")) ?? max
+            let state = text(field(d, "Power Source State"))
+            if state != "" { out = .Some((state == "AC Power", if max > 0 { now * 100 / max } else { 100 })) }
+        }
+        Ev.release(list)
+    }
+    Ev.release(info)
+    out
+}
+/// Calls `cb` on the main thread when the power source changes. Returns the source for `unwatch_power`.
+pub fn watch_power(cb: std.ffi.CFn<fn(u64) -> ()>, state: u64) -> Obj needs { Rt, Power, Ev } {
+    let s = Power.watch(cb, state)
+    if s.ok() { Ev.loop_add(Power.main_loop(), s, ns("kCFRunLoopCommonModes")) }
+    s
+}
+pub fn unwatch_power(s: Obj) needs { Rt, Power, Ev } {
+    if !s.ok() { return }
+    Power.loop_remove(Power.main_loop(), s, ns("kCFRunLoopCommonModes"))
+    Ev.release(s)
+}
+
+/// Moves the pointer a step, and back shortly after unless it has moved since. Call it away from the main thread.
+pub fn jiggle() needs { Power, Ev } {
+    let e = Ev.create(NIL)
+    if !e.ok() { return }
+    let from = Ev.location(e)
+    Ev.release(e)
+    let id: u32 = 0
+    let n: u32 = 0
+    if Ev.displays_at(from, 1, mut id, mut n) != 0 || n == 0 { return }
+    let b = Power.bounds(id)
+    let (x, y) = core.awake.nudge(from.x, from.y, b.x, b.y, b.x + b.w, b.y + b.h)
+    move_to(Point { x, y })
+    let _ = Ev.usleep(80000)
+    let now = Ev.create(NIL)
+    if !now.ok() { return }
+    let at = Ev.location(now)
+    Ev.release(now)
+    if std.f64.abs(at.x - x) <= 2.0 && std.f64.abs(at.y - y) <= 2.0 { move_to(from) }
+}
+fn move_to(p: Point) needs { Power, Ev } {
+    let e = Power.mouse(NIL, 5, p, 0)
+    if !e.ok() { return }
+    Ev.post(STAGE_HID, e)
+    Ev.release(e)
+}
+
+const BLUETOOTH: std.ffi.CStr = c"/System/Library/Frameworks/IOBluetooth.framework/IOBluetooth"
+pub fn bluetooth_on() -> bool needs { Dl } { ((private_call(BLUETOOTH, c"IOBluetoothPreferenceGetControllerPowerState", 0, 0) ?? 0) & 0xffffffff) != 0 }
+pub fn bluetooth_set(on: bool) needs { Dl } { let _ = private_call(BLUETOOTH, c"IOBluetoothPreferenceSetControllerPowerState", if on { 1 } else { 0 }, 0) }

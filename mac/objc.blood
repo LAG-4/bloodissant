@@ -10,8 +10,13 @@ pub struct Sel { pub raw: u64 }
 pub const NIL: Obj = Obj { raw: 0 }
 pub fn Obj.ok(o: Obj) -> bool { o.raw != 0 }
 
+/// Returned in two registers, like NSRange.
+@derive(Copy) @repr(C)
+pub struct Range { pub at: u64, pub len: u64 }
+
 pub extern service Rt {
     fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName";
+    fn sel_name(s: Sel) -> std.ffi.CStr = "sel_getName";
     fn cls(name: std.ffi.CStr) -> Obj = "objc_getClass";
     fn alloc_class(sup: Obj, name: std.ffi.CStr, extra: u64) -> Obj = "objc_allocateClassPair";
     fn add_observer(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
@@ -44,6 +49,25 @@ pub extern service Rt {
     fn i_o(r: Obj, s: Sel, a: Obj) -> i64 = "objc_msgSend";
     fn b_i(r: Obj, s: Sel, a: i64) -> bool = "objc_msgSend";
     fn b_o(r: Obj, s: Sel, a: Obj) -> bool = "objc_msgSend";
+    fn b(r: Obj, s: Sel) -> bool = "objc_msgSend";
+    fn b_oo(r: Obj, s: Sel, a: Obj, b: Obj) -> bool = "objc_msgSend";
+    fn b_oe(r: Obj, s: Sel, a: Obj, err: u64) -> bool = "objc_msgSend";
+    fn o_ooo(r: Obj, s: Sel, a: Obj, b: Obj, c: Obj) -> Obj = "objc_msgSend";
+    fn o_ooe(r: Obj, s: Sel, a: Obj, b: Obj, err: u64) -> Obj = "objc_msgSend";
+    fn o_obe(r: Obj, s: Sel, a: Obj, b: bool, err: u64) -> Obj = "objc_msgSend";
+    fn o_oi(r: Obj, s: Sel, a: Obj, b: i64) -> Obj = "objc_msgSend";
+    fn o_oii(r: Obj, s: Sel, a: Obj, b: i64, c: i64) -> Obj = "objc_msgSend";
+    fn o_ff(r: Obj, s: Sel, a: f64, b: f64) -> Obj = "objc_msgSend";
+    fn o_i32(r: Obj, s: Sel, a: i32) -> Obj = "objc_msgSend";
+    /// `stringByReplacingOccurrencesOfString:withString:options:range:`; the range goes as its two words.
+    fn swap(r: Obj, s: Sel, a: Obj, b: Obj, options: u64, at: u64, len: u64) -> Obj = "objc_msgSend";
+    fn seek_all(r: Obj, s: Sel, a: Obj, options: u64, at: u64, len: u64) -> Obj = "objc_msgSend";
+    fn group(r: Obj, s: Sel, i: i64) -> Range = "objc_msgSend";
+    fn part(r: Obj, s: Sel, at: u64, len: u64) -> Obj = "objc_msgSend";
+    fn v_so(r: Obj, s: Sel, a: Sel, b: Obj) -> () = "objc_msgSend";
+    fn v_sob(r: Obj, s: Sel, a: Sel, b: Obj, c: bool) -> () = "objc_msgSend";
+    fn v_ooo(r: Obj, s: Sel, a: Obj, b: Obj, c: Obj) -> () = "objc_msgSend";
+    fn v_fso(r: Obj, s: Sel, a: Sel, b: Obj, c: f64) -> () = "objc_msgSend";
     fn cstr(r: Obj, s: Sel) -> std.ffi.CStr = "objc_msgSend";
     fn timer(r: Obj, s: Sel, t: f64, target: Obj, action: Sel, info: Obj, rep: bool) -> Obj = "objc_msgSend";
 }
@@ -55,7 +79,35 @@ pub fn ns(s: str) -> Obj needs { Rt } {
         Rt.o_cstr(Rt.cls(c"NSString"), Rt.sel(c"stringWithUTF8String:"), c)
     }
 }
+pub fn selector(s: Sel) -> str needs { Rt } { Rt.sel_name(s).to_str() ?? "" }
 pub fn text(o: Obj) -> str needs { Rt } {
     if !o.ok() { return "" }
     Rt.cstr(o, Rt.sel(c"UTF8String")).to_str() ?? ""
 }
+
+pub extern service Dl {
+    fn open(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen";
+    fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn call(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64) -> u64 = "bl_call";
+}
+/// Calls a function that Apple doesn't publish, loading its library the first time. `.None` when this macOS lacks it.
+fn private_call(path: std.ffi.CStr, name: std.ffi.CStr, a: u64, b: u64) -> Option<u64> needs { Dl } {
+    let lib = Dl.open(path, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, name) }
+    if f == 0 { .None } else { .Some(Dl.call(f, a, b, 0, 0, 0, 0)) }
+}
+/// Runs `method` on `target` away from the main thread.
+pub fn in_background(target: Obj, method: std.ffi.CStr, with: Obj) needs { Rt } { Rt.v_so(target, Rt.sel(c"performSelectorInBackground:withObject:"), Rt.sel(method), with) }
+/// Runs `method` on `target` on the main thread, soon. Safe from any thread.
+pub fn on_main(target: Obj, method: std.ffi.CStr, with: Obj) needs { Rt } { Rt.v_sob(target, Rt.sel(c"performSelectorOnMainThread:withObject:waitUntilDone:"), Rt.sel(method), with, false) }
+pub fn later(target: Obj, method: std.ffi.CStr, seconds: f64) needs { Rt } { Rt.v_fso(target, Rt.sel(c"performSelector:withObject:afterDelay:"), Rt.sel(method), NIL, seconds) }
+pub fn array(items: Vec<Obj>) -> Obj needs { Rt } {
+    let a = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
+    for o in items { Rt.v_o(a, Rt.sel(c"addObject:"), o) }
+    a
+}
+pub fn boxed(n: i64) -> Obj needs { Rt } { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithInteger:"), n) }
+pub fn unboxed(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"integerValue")) }
+
+/// Everything the app may ask of macOS.
+pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults }

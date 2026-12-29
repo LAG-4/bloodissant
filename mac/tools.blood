@@ -1,0 +1,166 @@
+/// Quick toggles, quitting apps, the color picker, USB devices and running small commands.
+namespace mac
+
+pub extern service Tool {
+    fn block(target: Obj, method: Sel) -> Obj = "bl_block";
+    fn app_value(key: Obj, app: Obj) -> Obj = "CFPreferencesCopyAppValue";
+    fn set_app_value(key: Obj, value: Obj, app: Obj) -> () = "CFPreferencesSetAppValue";
+    fn app_sync(app: Obj) -> bool = "CFPreferencesAppSynchronize";
+    fn entry_id(entry: u32, mut id: u64) -> i32 = "IORegistryEntryGetRegistryEntryID";
+}
+
+fn new(class: std.ffi.CStr) -> Obj needs { Rt } { Rt.o(Rt.o(Rt.o(Rt.cls(class), Rt.sel(c"alloc")), Rt.sel(c"init")), Rt.sel(c"autorelease")) }
+fn file_url(path: str) -> Obj needs { Rt } { Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"fileURLWithPath:"), ns(path)) }
+
+/// Runs a program and waits for it. -1 when it couldn't start.
+pub fn run(path: str, args: Vec<str>) -> i32 needs { Rt } {
+    let t = new(c"NSTask")
+    let list: Vec<Obj> = []
+    for a in args { list.push(ns(a)) }
+    Rt.v_o(t, Rt.sel(c"setExecutableURL:"), file_url(path))
+    Rt.v_o(t, Rt.sel(c"setArguments:"), array(list))
+    let none = Rt.o(Rt.cls(c"NSFileHandle"), Rt.sel(c"fileHandleWithNullDevice"))
+    Rt.v_o(t, Rt.sel(c"setStandardOutput:"), none)
+    Rt.v_o(t, Rt.sel(c"setStandardError:"), none)
+    if !Rt.b_i(t, Rt.sel(c"launchAndReturnError:"), 0) { return -1 }
+    Rt.v(t, Rt.sel(c"waitUntilExit"))
+    Rt.i32(t, Rt.sel(c"terminationStatus"))
+}
+fn script(source: str) -> bool needs { Rt } {
+    let s = Rt.o_o(Rt.o(Rt.cls(c"NSAppleScript"), Rt.sel(c"alloc")), Rt.sel(c"initWithSource:"), ns(source))
+    let ok = Rt.o_i(s, Rt.sel(c"executeAndReturnError:"), 0).ok()
+    Rt.v(s, Rt.sel(c"release"))
+    ok
+}
+pub fn open_url(s: str) needs { Rt } {
+    let u = Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns(s))
+    if u.ok() { let _ = Rt.b_o(workspace(), Rt.sel(c"openURL:"), u) }
+}
+
+const SKYLIGHT: std.ffi.CStr = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
+/// `.None` when this macOS has no such switch.
+pub fn dark() -> Option<bool> needs { Dl } { if private_call(SKYLIGHT, c"SLSGetAppearanceThemeLegacy", 0, 0) is .Some(v) { .Some(v & 255 != 0) } else { .None } }
+pub fn set_dark(on: bool) needs { Dl } { let _ = private_call(SKYLIGHT, c"SLSSetAppearanceThemeLegacy", if on { 1 } else { 0 }, 0) }
+pub fn screen_saver() needs { Rt } { let _ = Rt.b_o(workspace(), Rt.sel(c"openURL:"), file_url("/System/Library/CoreServices/ScreenSaverEngine.app")) }
+pub fn lock_screen() needs { Dl, Rt } {
+    if private_call(c"/System/Library/PrivateFrameworks/login.framework/login", c"SACLockScreenImmediate", 0, 0).is_none() { screen_saver() }
+}
+
+const FINDER: str = "com.apple.finder"
+/// A Finder preference, which may be stored as a flag or as text.
+pub fn finder_flag(key: str, default: bool) -> bool needs { Rt, Tool, Ev } {
+    let v = Tool.app_value(ns(key), ns(FINDER))
+    if !v.ok() { return default }
+    let n = number(v)
+    let on = if n is .Some(k) { k != 0 } else { match std.text.lower(text(v)) { "yes" | "true" | "1" => true, "no" | "false" | "0" => false, _ => default } }
+    Ev.release(v)
+    on
+}
+/// Changes a Finder preference and restarts the Finder, which reads it only at launch. Takes a moment.
+pub fn set_finder_flag(key: str, on: bool) -> bool needs { Rt, Tool } {
+    Tool.set_app_value(ns(key), Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithBool:"), if on { 1 } else { 0 }), ns(FINDER))
+    let _ = Tool.app_sync(ns(FINDER))
+    run("/usr/bin/killall", ["Finder"]) == 0
+}
+pub fn empty_trash() -> bool needs { Rt } { script("tell application \"Finder\" to empty trash") }
+
+/// Asks before something that can't be undone.
+pub fn confirm(title: str, detail: str, yes: str) -> bool needs { Rt } {
+    let a = new(c"NSAlert")
+    Rt.v_o(a, Rt.sel(c"setMessageText:"), ns(title))
+    Rt.v_o(a, Rt.sel(c"setInformativeText:"), ns(detail))
+    let _ = Rt.o_o(a, Rt.sel(c"addButtonWithTitle:"), ns(yes))
+    let _ = Rt.o_o(a, Rt.sel(c"addButtonWithTitle:"), ns("Cancel"))
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    Rt.i(a, Rt.sel(c"runModal")) == 1000
+}
+
+fn volume_flag(values: Obj, key: str, default: bool) -> bool needs { Rt } { if number(field(values, key)) is .Some(n) { n != 0 } else { default } }
+/// Mounted disks that can be ejected: local, not the startup disk, and external, removable or a disk image.
+fn ejectable() -> Vec<Obj> needs { Rt } {
+    let keys: Vec<Obj> = []
+    for k in ["NSURLVolumeIsInternalKey", "NSURLVolumeIsRemovableKey", "NSURLVolumeIsEjectableKey", "NSURLVolumeIsLocalKey", "NSURLVolumeIsRootFileSystemKey", "NSURLVolumeLocalizedNameKey", "NSURLVolumeUUIDStringKey"] { keys.push(ns(k)) }
+    let wanted = array(keys)
+    let urls = Rt.o_oi(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"mountedVolumeURLsIncludingResourceValuesForKeys:options:"), wanted, 2)
+    let kept: Vec<str> = []
+    for s in texts(Rt.o_o(prefs(), Rt.sel(c"stringArrayForKey:"), ns("diskEjectExcludedVolumes"))) { kept.push(std.text.lower(s)) }
+    let out: Vec<Obj> = []
+    if !urls.ok() { return out }
+    for i in 0..count(urls) {
+        let u = at(urls, i)
+        let v = Rt.o_oe(u, Rt.sel(c"resourceValuesForKeys:error:"), wanted, 0)
+        if !v.ok() { continue }
+        let path = text(Rt.o(u, Rt.sel(c"path")))
+        let away = !volume_flag(v, "NSURLVolumeIsInternalKey", false) || volume_flag(v, "NSURLVolumeIsRemovableKey", false) || volume_flag(v, "NSURLVolumeIsEjectableKey", false)
+        if !volume_flag(v, "NSURLVolumeIsLocalKey", false) || volume_flag(v, "NSURLVolumeIsRootFileSystemKey", path == "/") || !away { continue }
+        let names: [str; 4] = [text(field(v, "NSURLVolumeLocalizedNameKey")), text(field(v, "NSURLVolumeUUIDStringKey")), path, text(Rt.o(u, Rt.sel(c"lastPathComponent")))]
+        let skip = false
+        for n in names { if n != "" && kept.contains(std.text.lower(n)) { skip = true } }
+        if !skip { out.push(u) }
+    }
+    out
+}
+pub fn eject_count() -> u64 needs { Rt } { ejectable().len() }
+/// Returns how many are still mounted and refused.
+pub fn eject_all() -> u64 needs { Rt } {
+    let bad: u64 = 0
+    for u in ejectable() {
+        // A drive with several volumes leaves whole on the first one, so a later refusal counts only if it is still there.
+        if !Rt.b_oe(workspace(), Rt.sel(c"unmountAndEjectDeviceAtURL:error:"), u, 0) && Rt.b_oe(u, Rt.sel(c"checkResourceIsReachableAndReturnError:"), NIL, 0) { bad += 1 }
+    }
+    bad
+}
+
+/// Asks every app with a Dock icon to quit, apart from the Finder, the kept ones, this app and `spare`.
+pub fn quit_apps(kept: Vec<str>, spare: i64) needs { Rt, Ev } {
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    for i in 0..count(list) {
+        let app = at(list, i)
+        let id = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
+        let pid = Rt.i32(app, Rt.sel(c"processIdentifier"))
+        if Rt.i(app, Rt.sel(c"activationPolicy")) != 0 || id == "" || pid == Ev.getpid() || pid.to_i64() == spare { continue }
+        if id == FINDER || id == "com.apple.mobilephone" || kept.contains(id) { continue }
+        let _ = Rt.b(app, Rt.sel(c"terminate"))
+    }
+}
+pub fn front_app() -> i64 needs { Rt } { Rt.i32(Rt.o(workspace(), Rt.sel(c"frontmostApplication")), Rt.sel(c"processIdentifier")).to_i64() }
+
+/// Shows the system color picker; `method` of `target` gets the color, or nil if it was cancelled.
+pub fn pick_color(target: Obj, method: std.ffi.CStr) needs { Rt, Tool } {
+    // The sampler keeps itself alive until it is done.
+    let s = Rt.o(Rt.o(Rt.cls(c"NSColorSampler"), Rt.sel(c"alloc")), Rt.sel(c"init"))
+    Rt.v_o(s, Rt.sel(c"showSamplerWithSelectionHandler:"), Tool.block(target, Rt.sel(method)))
+}
+pub fn color_text(color: Obj, format: str, bare: bool) -> str needs { Rt } {
+    let c = Rt.o_o(color, Rt.sel(c"colorUsingColorSpace:"), Rt.o(Rt.cls(c"NSColorSpace"), Rt.sel(c"sRGBColorSpace")))
+    if !c.ok() { return "" }
+    core.color.format(Rt.f(c, Rt.sel(c"redComponent")), Rt.f(c, Rt.sel(c"greenComponent")), Rt.f(c, Rt.sel(c"blueComponent")), format, bare)
+}
+
+pub struct Usb { pub name: str, pub vendor: str, pub vendor_id: i64, pub product_id: i64 }
+fn first_text(e: u32, keys: [str]) -> str needs { Rt, Sys, Ev } {
+    for k in keys {
+        let v = Sys.property(e, ns(k), NIL, 0)
+        if !v.ok() { continue }
+        let s = text(v).trim()
+        Ev.release(v)
+        if s != "" { return s }
+    }
+    ""
+}
+/// Connected USB devices by name, without hubs, built-in parts, or the billboards that adapters add.
+pub fn usb() -> Vec<Usb> needs { Rt, Sys, Ev } {
+    let out: Vec<Usb> = []
+    for e in services(c"IOUSBHostDevice") {
+        let vendor_id = prop_number(e, "idVendor") ?? 0
+        let product_id = prop_number(e, "idProduct") ?? 0
+        let class = prop_number(e, "bDeviceClass") ?? 0
+        let inside = (prop_number(e, "Built-In") ?? 0) != 0 || (prop_number(e, "non-removable") ?? 0) != 0
+        if !inside && (vendor_id != 0 || product_id != 0) && class != 9 && class != 17 {
+            out.push(Usb { name: first_text(e, ["USB Product Name", "Product Name"]), vendor: first_text(e, ["USB Vendor Name", "Vendor Name"]), vendor_id, product_id })
+        }
+        let _ = Sys.free(e)
+    }
+    out.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    out
+}

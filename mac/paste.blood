@@ -1,0 +1,151 @@
+/// Paste without formatting.
+namespace mac
+
+pub extern service Ax {
+    fn app(pid: i32) -> Obj = "AXUIElementCreateApplication";
+    fn patience(e: Obj, seconds: f32) -> i32 = "AXUIElementSetMessagingTimeout";
+    fn value(e: Obj, name: Obj, mut out: Obj) -> i32 = "AXUIElementCopyAttributeValue";
+    fn values(e: Obj, names: Obj, options: u32, mut out: Obj) -> i32 = "AXUIElementCopyMultipleAttributeValues";
+    fn act(e: Obj, name: Obj) -> i32 = "AXUIElementPerformAction";
+    fn key(source: Obj, code: u16, down: bool) -> Obj = "CGEventCreateKeyboardEvent";
+    fn held(state: i32) -> u64 = "CGEventSourceFlagsState";
+}
+
+fn is_text(o: Obj) -> bool needs { Rt } { o.ok() && Rt.b_o(o, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) }
+fn is_list(o: Obj) -> bool needs { Rt } { o.ok() && Rt.b_o(o, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSArray")) }
+
+/// Presses the menu item bound to ⇧⌥⌘V, the app's own "match style" command. Each item is asked for everything in one
+/// message, where Vorssaint sends one per attribute.
+fn press_match_style(pid: i32) -> bool needs { Rt, Ax, Ev } {
+    let app = Ax.app(pid)
+    let _ = Ax.patience(app, 0.35)
+    let bar = NIL
+    let _ = Ax.value(app, ns("AXMenuBar"), mut bar)
+    if !bar.ok() {
+        Ev.release(app)
+        return false
+    }
+    let names = array([ns("AXMenuItemCmdChar"), ns("AXMenuItemCmdModifiers"), ns("AXEnabled"), ns("AXChildren")])
+    // The arrays each answer came in own the elements, so they are kept until the search is over.
+    let level: Vec<Obj> = [bar]
+    let hold: Vec<Obj> = [bar, app]
+    let hit = NIL
+    let seen: u64 = 0
+    for depth in 0u64..4 {
+        let below: Vec<Obj> = []
+        for e in level {
+            if hit.ok() || seen >= 600 { continue }
+            seen += 1
+            let got = NIL
+            let _ = Ax.patience(e, 0.35)
+            if Ax.values(e, names, 0, mut got) != 0 || !got.ok() { continue }
+            hold.push(got)
+            let char = at(got, 0)
+            let kids = at(got, 3)
+            if is_text(char) && std.text.lower(text(char)) == "v" && number(at(got, 1)) == .Some(3) && number(at(got, 2)) != .Some(0) { hit = e }
+            if depth < 3 && is_list(kids) { for i in 0..count(kids) { below.push(at(kids, i)) } }
+        }
+        level = below
+    }
+    let ok = hit.ok() && Ax.act(hit, ns("AXPress")) == 0
+    for o in hold { Ev.release(o) }
+    ok
+}
+
+/// The copy as plain text; `.None` when it is files or a picture, which paste as they are.
+fn plain(b: Obj) -> Option<str> needs { Rt } {
+    let media = false
+    let rich = false
+    for k in kinds(b) {
+        match k { "NSFilenamesPboardType" | "NSFileContentsPboardType" | "com.apple.NSFilePromiseItemMetaData" | "Apple files promise pasteboard type" | "com.apple.pasteboard.promised-file-url" => { return .None }, _ => {} }
+        let t = uttype(k)
+        if is_a(t, "public.file-url") { return .None }
+        if is_any(t, ["public.image", "public.audiovisual-content", "com.adobe.pdf"]) { media = true }
+        if is_any(t, ["public.rtf", "com.apple.rtfd", "com.apple.flat-rtfd"]) { rich = true }
+    }
+    let s = read_text(b, TEXT)
+    if media { return if s.ok() && text(s).trim() != "" && (rich || !names_media(text(s))) { .Some(text(s)) } else { .None } }
+    if s.ok() { return .Some(text(s)) }
+    for (kind, how) in [("public.rtf", c"initWithRTF:documentAttributes:"), ("public.html", c"initWithHTML:documentAttributes:")] {
+        let d = Rt.o_o(b, Rt.sel(c"dataForType:"), ns(kind))
+        if d.ok() {
+            let a = Rt.o_oe(Rt.o(Rt.cls(c"NSAttributedString"), Rt.sel(c"alloc")), Rt.sel(how), d, 0)
+            let out = text(Rt.o(a, Rt.sel(c"string")))
+            Rt.v(a, Rt.sel(c"release"))
+            return .Some(out)
+        }
+    }
+    .None
+}
+/// Whether text beside a picture only names it: one link or one media file name.
+fn names_media(s: str) -> bool needs { Rt } {
+    let t = s.trim()
+    for c in t.chars() { if std.text.is_whitespace(c) { return false } }
+    let low = std.text.lower(t)
+    if low.starts_with("data:") || low.starts_with("blob:") || low.contains("://") { return true }
+    let n = ns(low)
+    let ext = Rt.o(n, Rt.sel(c"pathExtension"))
+    if text(ext) == "" || text(Rt.o(n, Rt.sel(c"stringByDeletingPathExtension"))) == "" { return false }
+    is_any(Rt.o_o(Rt.cls(c"UTType"), Rt.sel(c"typeWithFilenameExtension:"), ext), ["public.image", "public.audiovisual-content", "com.adobe.pdf"])
+}
+
+const MODIFIERS: u64 = 0x1e0000
+/// Sends ⌘V once the shortcut's own keys are up, so the app doesn't see them. Gives up after two seconds.
+fn press_paste() -> bool needs { Ax, Ev } {
+    let waited: u64 = 0
+    while Ax.held(0) & MODIFIERS != 0 {
+        if waited > 130 { return false }
+        let _ = Ev.usleep(15000)
+        waited += 1
+    }
+    for down in [true, false] {
+        let e = Ax.key(NIL, 9, down)
+        if !e.ok() { return false }
+        Ev.set_flags(e, 0x100000)
+        Ev.post(STAGE_SESSION, e)
+        Ev.release(e)
+    }
+    true
+}
+
+/// Every item with all its data, to be put back later.
+fn snapshot(b: Obj) -> Vec<Obj> needs { Rt } {
+    let out: Vec<Obj> = []
+    let items = Rt.o(b, Rt.sel(c"pasteboardItems"))
+    if !items.ok() { return out }
+    for i in 0..count(items) {
+        let from = at(items, i)
+        let copy = new(c"NSPasteboardItem")
+        let types = Rt.o(from, Rt.sel(c"types"))
+        for k in 0..count(types) {
+            let d = Rt.o_o(from, Rt.sel(c"dataForType:"), at(types, k))
+            if d.ok() { let _ = Rt.b_oo(copy, Rt.sel(c"setData:forType:"), d, at(types, k)) }
+        }
+        out.push(copy)
+    }
+    out
+}
+
+/// Pastes the copied text into the front app without its formatting, and leaves the clipboard as it was. Away from the main
+/// thread, because it waits on other apps. A copy that isn't text is pasted unchanged.
+pub fn paste_plain() needs { Rt, Ax, Ev } {
+    let b = clipboard()
+    let s = plain(b)
+    let words = if s is .Some(t) { t.clone() } else { "" }
+    if words == "" {
+        let _ = press_paste()
+        return
+    }
+    if press_match_style(front_app().to_i32()) { return }
+    let before = copies(b)
+    let old = snapshot(b)
+    if copies(b) != before { return }
+    copy_text(words)
+    let ours = copies(b)
+    let _ = press_paste()
+    // The app reads the clipboard some time after the keys arrive.
+    let _ = Ev.usleep(500000)
+    if copies(b) != ours { return }
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    if !old.is_empty() { let _ = Rt.b_o(b, Rt.sel(c"writeObjects:"), array(old)) }
+}

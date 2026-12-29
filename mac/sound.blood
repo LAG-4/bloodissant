@@ -1,0 +1,139 @@
+/// Sound devices through CoreAudio.
+namespace mac
+
+@derive(Copy) @repr(C)
+struct Address { selector: u32, scope: u32, element: u32 }
+
+pub extern service Hal {
+    fn size(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32) -> i32 = "AudioObjectGetPropertyDataSize";
+    fn words(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32, @ptr mut out: [u32]) -> i32 = "AudioObjectGetPropertyData";
+    fn object(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32, mut out: Obj) -> i32 = "AudioObjectGetPropertyData";
+    fn level(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32, mut out: f32) -> i32 = "AudioObjectGetPropertyData";
+    fn set_word(object: u32, at: Address, qualifier_size: u32, qualifier: u64, size: u32, v: u32) -> i32 = "bl_set_word";
+    fn set_level(object: u32, at: Address, qualifier_size: u32, qualifier: u64, size: u32, v: f32) -> i32 = "bl_set_level";
+    fn has(object: u32, at: Address) -> bool = "AudioObjectHasProperty";
+    fn settable(object: u32, at: Address, mut out: u32) -> i32 = "AudioObjectIsPropertySettable";
+    fn listen(object: u32, at: Address, cb: std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>, client: u64) -> i32 = "AudioObjectAddPropertyListener";
+    fn unlisten(object: u32, at: Address, cb: std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>, client: u64) -> i32 = "AudioObjectRemovePropertyListener";
+}
+
+fn code4(s: str) -> u32 { code(s) }
+const SYSTEM: u32 = 1
+fn anywhere(selector: str) -> Address { Address { selector: code4(selector), scope: code4("glob"), element: 0 } }
+fn side(selector: str, input: bool, element: u32) -> Address { Address { selector: code4(selector), scope: code4(if input { "inpt" } else { "outp" }), element } }
+
+fn word(object: u32, at: Address) -> Option<u32> needs { Hal } {
+    let v: [u32; 1] = [0]
+    let size: u32 = 4
+    if Hal.words(object, at, 0, 0, mut size, mut v) == 0 { .Some(v[0]) } else { .None }
+}
+fn hal_text(object: u32, selector: str) -> str needs { Hal, Rt, Ev } {
+    let o = NIL
+    let size: u32 = 8
+    if Hal.object(object, anywhere(selector), 0, 0, mut size, mut o) != 0 || !o.ok() { return "" }
+    let s = text(o)
+    Ev.release(o)
+    s
+}
+fn device_ids() -> Vec<u32> needs { Hal } {
+    let size: u32 = 0
+    if Hal.size(SYSTEM, anywhere("dev#"), 0, 0, mut size) != 0 || size == 0 { return [] }
+    let ids: Vec<u32> = Vec.filled((size / 4).to_u64(), 0)
+    if Hal.words(SYSTEM, anywhere("dev#"), 0, 0, mut size, mut ids) != 0 { return [] }
+    ids[0..(size / 4).to_u64()].to_vec()
+}
+/// Devices that can be the default in one direction.
+pub fn sound_devices(input: bool) -> Vec<core.sound.Device> needs { Hal, Rt, Ev } {
+    let out: Vec<core.sound.Device> = []
+    for id in device_ids() {
+        if (word(id, side("dflt", input, 0)) ?? 0) == 0 { continue }
+        let kind = word(id, anywhere("tran")) ?? 0
+        let tier: core.sound.Tier = if kind == code4("bltn") { .BuiltIn } else if kind == code4("virt") || kind == code4("grup") || kind == code4("fgrp") { .Virtual } else { .Hardware }
+        out.push(core.sound.Device { id, uid: hal_text(id, "uid "), name: hal_text(id, "lnam"), tier })
+    }
+    out
+}
+pub fn sound_now(input: bool) -> str needs { Hal, Rt, Ev } {
+    if word(SYSTEM, anywhere(if input { "dIn " } else { "dOut" })) is .Some(id) { hal_text(id, "uid ") } else { "" }
+}
+pub fn sound_use(id: u32, input: bool) -> bool needs { Hal } { Hal.set_word(SYSTEM, anywhere(if input { "dIn " } else { "dOut" }), 0, 0, 4, id) == 0 }
+
+/// One control of one microphone and what it was before muting.
+@derive(Copy)
+struct Knob { id: u32, element: u32, gain: bool, was: f32 }
+
+fn can_set(id: u32, at: Address) -> bool needs { Hal } {
+    let yes: u32 = 0
+    Hal.has(id, at) && Hal.settable(id, at, mut yes) == 0 && (yes & 255) != 0
+}
+/// A device's gain and mute controls: the main one and up to eight channels.
+fn knobs(id: u32) -> Vec<Knob> needs { Hal } {
+    let out: Vec<Knob> = []
+    for e in 0..9 {
+        let element = e.to_u32()
+        let gain = side("volm", true, element)
+        if can_set(id, gain) {
+            let v: f32 = 0.0
+            let size: u32 = 4
+            if Hal.level(id, gain, 0, 0, mut size, mut v) == 0 { out.push(Knob { id, element, gain: true, was: v }) }
+        }
+        let mute = side("mute", true, element)
+        if can_set(id, mute) { if word(id, mute) is .Some(v) { out.push(Knob { id, element, gain: false, was: v.to_f32() }) } }
+    }
+    out
+}
+fn Knob.set(k: Knob, v: f32) -> bool needs { Hal } {
+    if k.gain { Hal.set_level(k.id, side("volm", true, k.element), 0, 0, 4, v) == 0 } else { Hal.set_word(k.id, side("mute", true, k.element), 0, 0, 4, if v != 0.0 { 1 } else { 0 }) == 0 }
+}
+
+/// Silences every microphone. `saved` holds one `uid|element|gain|value` line per control changed, and lines already there
+/// keep the value from before the first mute. Returns false when a microphone has no control or refused one.
+pub fn mics_mute(mut saved: Vec<str>) -> bool needs { Hal, Rt, Ev } {
+    let ok = true
+    for d in sound_devices(true) {
+        let list = knobs(d.id)
+        if list.is_empty() && d.tier != .Virtual { ok = false }
+        for k in list {
+            let head = "${d.uid}|${k.element}|${if k.gain { "1" } else { "0" }}|"
+            let quiet = if k.gain { k.was == 0.0 } else { k.was != 0.0 }
+            if quiet { continue }
+            let known = false
+            for s in saved { if s.starts_with(head) { known = true } }
+            if k.set(if k.gain { 0.0 } else { 1.0 }) { if !known { saved.push("$head${(k.was * 1000000.0).to_i64()}") } } else { ok = false }
+        }
+    }
+    ok
+}
+/// Puts back what `mics_mute` changed. Lines for microphones that aren't connected stay in `saved`.
+pub fn mics_restore(mut saved: Vec<str>) needs { Hal, Rt, Ev } {
+    let here = sound_devices(true)
+    let left: Vec<str> = []
+    for s in saved {
+        let f = s.split("|")
+        let n = f.len()
+        if n < 4 { continue }
+        let id: u32 = 0
+        for d in here { if s.starts_with("${d.uid}|") { id = d.id } }
+        if id == 0 {
+            left.push(s.clone())
+            continue
+        }
+        let was = (std.num.parse_i64(f[n - 1]) ?? 750000).to_f64() / 1000000.0
+        let k = Knob { id, element: (std.num.parse_i64(f[n - 3]) ?? 0).to_u32(), gain: f[n - 2] == "1", was: 0.0 }
+        if !k.set(was.to_f32()) { left.push(s.clone()) }
+    }
+    saved = left
+}
+
+/// Calls `cb` when sound devices come, go, or stop being the default.
+pub fn watch_sound(cb: std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>, client: u64, on: bool) needs { Hal } {
+    for s in ["dev#", "dIn ", "dOut"] {
+        let _ = if on { Hal.listen(SYSTEM, anywhere(s), cb, client) } else { Hal.unlisten(SYSTEM, anywhere(s), cb, client) }
+    }
+}
+/// Every microphone control and its value, for checking that muting puts things back.
+pub fn mic_levels() -> str needs { Hal, Rt, Ev } {
+    let out = ""
+    for d in sound_devices(true) { for k in knobs(d.id) { out.push("${k.element}${if k.gain { "g" } else { "m" }}${(k.was * 1000.0).to_i64()} ") } }
+    out
+}

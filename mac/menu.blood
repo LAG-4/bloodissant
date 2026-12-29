@@ -38,6 +38,32 @@ fn prefs() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSUserDefaults"), Rt.sel(c"standa
 fn is_number(v: Obj) -> bool needs { Rt } { Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSNumber")) }
 pub fn save_flag(key: str, on: bool) needs { Rt } { Rt.v_bo(prefs(), Rt.sel(c"setBool:forKey:"), on, ns(key)) }
 pub fn save_int(key: str, n: i64) needs { Rt } { Rt.v_io(prefs(), Rt.sel(c"setInteger:forKey:"), n, ns(key)) }
+pub fn drop_key(key: str) needs { Rt } { Rt.v_o(prefs(), Rt.sel(c"removeObjectForKey:"), ns(key)) }
+pub fn real(key: str) -> f64 needs { Rt } {
+    let v = Rt.o_o(prefs(), Rt.sel(c"objectForKey:"), ns(key))
+    if v.ok() && is_number(v) { Rt.f(v, Rt.sel(c"doubleValue")) } else { 0.0 }
+}
+fn number_of(x: f64) -> Obj needs { Rt } { Rt.o_f(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithDouble:"), x) }
+pub fn save_real(key: str, x: f64) needs { Rt } { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), number_of(x), ns(key)) }
+/// A running session as Vorssaint stores it: its end, 0 for none, and the minutes picked.
+pub fn save_session(end: f64, minutes: i64) needs { Rt } {
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), number_of(end), ns("end"))
+    if minutes >= 0 { Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), boxed(minutes), ns("minutes")) }
+    Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), d, ns("keepAwakeSessionEnd"))
+}
+pub fn saved_session() -> Option<f64> needs { Rt } {
+    let d = Rt.o_o(prefs(), Rt.sel(c"dictionaryForKey:"), ns("keepAwakeSessionEnd"))
+    if !d.ok() { return .None }
+    let v = field(d, "end")
+    if v.ok() && is_number(v) { .Some(Rt.f(v, Rt.sel(c"doubleValue"))) } else { .None }
+}
+/// Seconds on the clock preferences use, and the same moment's minute of the day and second.
+pub fn now() -> f64 needs { Rt } { Rt.f(Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), Rt.sel(c"timeIntervalSinceReferenceDate")) }
+pub fn clock_text(t: f64) -> str needs { Rt } {
+    let d = Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSinceReferenceDate:"), t)
+    text(Rt.o_oii(Rt.cls(c"NSDateFormatter"), Rt.sel(c"localizedStringFromDate:dateStyle:timeStyle:"), d, 0, 1))
+}
 pub fn save_text(key: str, s: str) needs { Rt } { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), ns(s), ns(key)) }
 
 pub fn save_list(key: str, items: Vec<str>) needs { Rt } {
@@ -79,6 +105,18 @@ pub fn status_item(symbol: str, label: str) -> Obj needs { Rt } {
     Rt.v_o(Rt.o(it, Rt.sel(c"button")), Rt.sel(c"setImage:"), image)
     it
 }
+/// The menu bar picture, and the text beside it when there is any.
+pub fn show(item: Obj, symbol: str, words: str) needs { Rt } {
+    let b = Rt.o(item, Rt.sel(c"button"))
+    Rt.v_o(b, Rt.sel(c"setImage:"), Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(symbol), ns("Bloodissant")))
+    Rt.v_i(b, Rt.sel(c"setImagePosition:"), if words == "" { 1 } else { 2 })
+    Rt.v_o(b, Rt.sel(c"setFont:"), Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"monospacedDigitSystemFontOfSize:weight:"), 12.0, 0.0))
+    Rt.v_o(b, Rt.sel(c"setTitle:"), ns(words))
+}
+pub fn menu_title(m: Obj) -> str needs { Rt } { text(Rt.o(m, Rt.sel(c"title"))) }
+pub fn menu_retitle(m: Obj, i: i64, words: str) needs { Rt } { Rt.v_o(Rt.o_i(m, Rt.sel(c"itemAtIndex:"), i), Rt.sel(c"setTitle:"), ns(words)) }
+/// A line of information that can't be chosen.
+pub fn menu_note(m: Obj, words: str) needs { Rt } { menu_enable(menu_item(m, words, NIL, "", false), false) }
 pub fn set_menu(item: Obj, m: Obj) needs { Rt } { Rt.v_o(item, Rt.sel(c"setMenu:"), m) }
 
 /// An object whose methods are Blood functions taking one object. `state` comes back from `state_of`.
@@ -114,6 +152,13 @@ pub fn on_workspace(name: str, target: Obj, method: std.ffi.CStr) needs { Rt } {
     let ws = Rt.o(Rt.cls(c"NSWorkspace"), Rt.sel(c"sharedWorkspace"))
     Rt.v_osoo(Rt.o(ws, Rt.sel(c"notificationCenter")), Rt.sel(c"addObserver:selector:name:object:"), target, Rt.sel(method), ns(name), NIL)
 }
+/// The same for an app-wide notification, and for one sent between apps, such as `com.apple.screenIsLocked`.
+pub fn on_app(name: str, target: Obj, method: std.ffi.CStr) needs { Rt } {
+    Rt.v_osoo(Rt.o(Rt.cls(c"NSNotificationCenter"), Rt.sel(c"defaultCenter")), Rt.sel(c"addObserver:selector:name:object:"), target, Rt.sel(method), ns(name), NIL)
+}
+pub fn on_system(name: str, target: Obj, method: std.ffi.CStr) needs { Rt } {
+    Rt.v_osoo(Rt.o(Rt.cls(c"NSDistributedNotificationCenter"), Rt.sel(c"defaultCenter")), Rt.sel(c"addObserver:selector:name:object:"), target, Rt.sel(method), ns(name), NIL)
+}
 pub fn notification_name(n: Obj) -> str needs { Rt } { text(Rt.o(n, Rt.sel(c"name"))) }
 
 /// Tells `target` when the list of running apps changes. The launch notifications leave out apps without a Dock icon.
@@ -129,3 +174,21 @@ pub fn every(seconds: f64, tolerance: f64, target: Obj, method: std.ffi.CStr) ->
     t
 }
 pub fn timer_stop(t: Obj) needs { Rt } { if t.ok() { Rt.v(t, Rt.sel(c"invalidate")) } }
+
+/// The process's own arguments, for `--menus`.
+pub fn argument(i: i64) -> str needs { Rt } {
+    let list = Rt.o(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"arguments"))
+    if i < count(list) { text(at(list, i)) } else { "" }
+}
+pub fn count_items(m: Obj) -> i64 needs { Rt } { Rt.i(m, Rt.sel(c"numberOfItems")) }
+/// An item's title, whether it is ticked, and its submenu.
+pub fn menu_look(m: Obj, i: i64) -> (str, bool, Obj) needs { Rt } {
+    let it = Rt.o_i(m, Rt.sel(c"itemAtIndex:"), i)
+    (text(Rt.o(it, Rt.sel(c"title"))), Rt.i(it, Rt.sel(c"state")) == 1, Rt.o(it, Rt.sel(c"submenu")))
+}
+pub fn menu_filled_later(m: Obj) -> bool needs { Rt } { Rt.o(m, Rt.sel(c"delegate")).ok() }
+pub fn print(line: str) needs { Rt } {
+    let out = Rt.o(Rt.cls(c"NSFileHandle"), Rt.sel(c"fileHandleWithStandardOutput"))
+    Rt.v_o(out, Rt.sel(c"writeData:"), Rt.o_i(ns("$line\n"), Rt.sel(c"dataUsingEncoding:"), 4))
+}
+pub fn pause(us: u32) needs { Ev } { let _ = Ev.usleep(us) }

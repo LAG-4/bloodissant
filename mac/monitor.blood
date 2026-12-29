@@ -444,29 +444,42 @@ pub fn Monitor.cpu_temp(mut m: Monitor) -> Option<f64> needs { Sys } {
     if m.sensors is .Some(s) { hottest(s.conn, s.cpu, 10.0) } else { .None }
 }
 
-/// Everything the menu shows.
-pub fn Monitor.read(mut m: Monitor) -> Reading needs { Rt, Sys, Ev } {
+/// What to read. Anything left out costs nothing.
+@derive(Copy)
+pub struct Want { pub cpu: bool = false, pub gpu: bool = false, pub memory: bool = false, pub net: bool = false, pub io: bool = false, pub space: bool = false, pub battery: bool = false, pub temps: bool = false }
+pub const ALL: Want = Want { cpu: true, gpu: true, memory: true, net: true, io: true, space: true, battery: true, temps: true }
+
+pub fn Monitor.read(mut m: Monitor, w: Want) -> Reading needs { Rt, Sys, Ev } {
     let now = clock(m.base)
     let gap = if m.at == 0 { 0.0 } else { (now - m.at).to_f64() / 1e9 }
     m.at = now
     // After a pause the old counters are only a starting point: their average isn't a current reading.
     let seconds = if gap > 10.0 { 0.0 } else { gap }
-    let out = Reading { cpu: m.cpu(seconds > 0.0), gpu: m.gpu(), memory: m.memory(), swap: m.swap(), battery: m.battery(), uptime: uptime() }
-    out.pressure = pressure()
-    if m.net(now, seconds) is .Some((d, u)) {
+    let out = Reading {
+        cpu: if w.cpu { m.cpu(seconds > 0.0) } else { .None }, gpu: if w.gpu { m.gpu() } else { .None }
+        battery: if w.battery { m.battery() } else { .None }, uptime: uptime()
+    }
+    if w.memory {
+        out.memory = m.memory()
+        out.swap = m.swap()
+        out.pressure = pressure()
+    }
+    if w.net { if m.net(now, seconds) is .Some((d, u)) {
         out.down = .Some(d)
         out.up = .Some(u)
-    }
+    } }
     out.total_down = m.net_total.down
     out.total_up = m.net_total.up
-    if m.io(now, seconds) is .Some((r, w)) {
-        out.disk_read = .Some(r)
-        out.disk_write = .Some(w)
-    }
+    if w.io { if m.io(now, seconds) is .Some((read, wrote)) {
+        out.disk_read = .Some(read)
+        out.disk_write = .Some(wrote)
+    } }
+    if w.space {
     let space = Rt.o_oe(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"attributesOfFileSystemForPath:error:"), ns("/"), 0)
     out.disk_free = (number(field(space, "NSFileSystemFreeSize")) ?? 0).to_u64()
     out.disk_total = (number(field(space, "NSFileSystemSize")) ?? 0).to_u64()
-    out.temps = m.temps()
+    }
+    if w.temps { out.temps = m.temps() }
     if out.temps.watts.is_none() && out.battery is .Some(b) { if !b.plugged && b.watts < 0.0 { out.temps.watts = .Some(-b.watts) } }
     out
 }

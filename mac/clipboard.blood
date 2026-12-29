@@ -1,0 +1,162 @@
+/// The clipboard: cleaning copied links and pasting without formatting.
+///
+/// Reading a copy can wait on the app that made it, so everything here runs away from the main thread.
+namespace mac
+
+const REGEX: u64 = 1024 | 1
+const TEXT: str = "public.utf8-plain-text"
+const URL: str = "public.url"
+const PREVIEW: str = "com.apple.linkpresentation.metadata"
+
+pub fn clipboard() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSPasteboard"), Rt.sel(c"generalPasteboard")) }
+pub fn copies(b: Obj) -> i64 needs { Rt } { Rt.i(b, Rt.sel(c"changeCount")) }
+fn kinds(b: Obj) -> Vec<str> needs { Rt } { texts(Rt.o(b, Rt.sel(c"types"))) }
+fn read_text(b: Obj, kind: str) -> Obj needs { Rt } { Rt.o_o(b, Rt.sel(c"stringForType:"), ns(kind)) }
+fn write_text(b: Obj, s: Obj, kind: str) -> bool needs { Rt } { Rt.b_oo(b, Rt.sel(c"setString:forType:"), s, ns(kind)) }
+fn trimmed(s: Obj) -> Obj needs { Rt } { Rt.o_o(s, Rt.sel(c"stringByTrimmingCharactersInSet:"), Rt.o(Rt.cls(c"NSCharacterSet"), Rt.sel(c"whitespaceAndNewlineCharacterSet"))) }
+pub fn copy_text(s: str) needs { Rt } {
+    let b = clipboard()
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    let _ = write_text(b, ns(s), TEXT)
+}
+
+fn uttype(kind: str) -> Obj needs { Rt } { Rt.o_o(Rt.cls(c"UTType"), Rt.sel(c"typeWithIdentifier:"), ns(kind)) }
+fn is_a(t: Obj, kind: str) -> bool needs { Rt } { t.ok() && Rt.b_o(t, Rt.sel(c"conformsToType:"), uttype(kind)) }
+fn is_any(t: Obj, list: [str]) -> bool needs { Rt } {
+    for k in list { if is_a(t, k) { return true } }
+    false
+}
+
+/// A link as browsers write it: lower-case scheme and host, and a slash for an empty path.
+fn address(s: Obj) -> str needs { Rt } {
+    let c = Rt.o_o(Rt.cls(c"NSURLComponents"), Rt.sel(c"componentsWithString:"), s)
+    if !c.ok() { return text(s) }
+    for (get, set) in [(c"scheme", c"setScheme:"), (c"host", c"setHost:")] {
+        let v = Rt.o(c, Rt.sel(get))
+        if v.ok() { Rt.v_o(c, Rt.sel(set), Rt.o(v, Rt.sel(c"lowercaseString"))) }
+    }
+    if text(Rt.o(c, Rt.sel(c"path"))) == "" { Rt.v_o(c, Rt.sel(c"setPath:"), ns("/")) }
+    let out = Rt.o(c, Rt.sel(c"string"))
+    if out.ok() { text(out) } else { text(s) }
+}
+
+/// The cleaned form of a web link; `.None` for anything else.
+pub fn clean_link(s: str, r: core.links.Rules) -> Option<core.links.Cleaned> needs { Rt } {
+    if !core.links.maybe(s) { return .None }
+    let link = s.trim()
+    let c = Rt.o_o(Rt.cls(c"NSURLComponents"), Rt.sel(c"componentsWithString:"), ns(link))
+    let scheme = std.text.lower(text(Rt.o(c, Rt.sel(c"scheme"))))
+    let host = Rt.o(c, Rt.sel(c"host"))
+    if !host.ok() || (scheme != "http" && scheme != "https") || !Rt.o(c, Rt.sel(c"URL")).ok() { return .None }
+    .Some(core.links.clean(link, text(host), r))
+}
+
+fn replace(s: Obj, pattern: str, with: str, options: u64) -> Obj needs { Rt } {
+    Rt.swap(s, Rt.sel(c"stringByReplacingOccurrencesOfString:withString:options:range:"), ns(pattern), ns(with), options, 0, Rt.i(s, Rt.sel(c"length")).to_u64())
+}
+
+/// Whether the copy's HTML shows nothing the bare link would lose: no picture, and no other link or text.
+fn html_adds_nothing(html: Obj, link: Obj) -> bool needs { Rt } {
+    if Rt.i(html, Rt.sel(c"length")) > 65536 { return false }
+    let low = std.text.lower(text(html))
+    for tag in ["<img", "<video", "<audio", "<picture", "<svg", "<iframe", "<object", "<embed"] { if low.contains(tag) { return false } }
+    // What a head, style, script or title holds is never shown.
+    let shown = replace(html, "<(head|style|script|title)\\b[^<>]*>[\\s\\S]*?(?:</\\1\\s*>|(?=<body\\b)|\\z)", "", REGEX)
+    let want = address(link)
+    let re = Rt.o_oi(Rt.cls(c"NSRegularExpression"), Rt.sel(c"regularExpressionWithPattern:options:error:"), ns("\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))"), 1)
+    let found = Rt.seek_all(re, Rt.sel(c"matchesInString:options:range:"), shown, 0, 0, Rt.i(shown, Rt.sel(c"length")).to_u64())
+    let links = count(found)
+    for i in 0..links {
+        for g in [1i64, 2, 3] {
+            let r = Rt.group(at(found, i), Rt.sel(c"rangeAtIndex:"), g)
+            if r.len > 0 && r.at < 0x7fffffffffffffff {
+                let target = Rt.part(shown, Rt.sel(c"substringWithRange:"), r.at, r.len)
+                if address(replace(target, "&amp;", "&", 0)) != want { return false }
+            }
+        }
+    }
+    let visible = text(trimmed(replace(replace(shown, "&amp;", "&", 0), "<[^<>]*>", "", REGEX)))
+    links > 0 || visible == "" || visible == text(link)
+}
+
+enum Preview { Keep { data: Obj }, Drop, Other }
+/// Cleans both addresses in the preview Safari puts beside a link. `Other` means it describes something else.
+fn preview(data: Obj, link: Obj, r: core.links.Rules) -> Preview needs { Rt } {
+    if !data.ok() || Rt.i(data, Rt.sel(c"length")) > 2097152 { return .Drop }
+    let lib = Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns("/System/Library/Frameworks/LinkPresentation.framework"))
+    if !Rt.b(lib, Rt.sel(c"load")) { return .Drop }
+    let m = Rt.o_ooe(Rt.cls(c"NSKeyedUnarchiver"), Rt.sel(c"unarchivedObjectOfClass:fromData:error:"), Rt.cls(c"LPLinkMetadata"), data, 0)
+    if !m.ok() { return .Drop }
+    let want = address(link)
+    let same = false
+    for (get, set) in [(c"originalURL", c"setOriginalURL:"), (c"URL", c"setURL:")] {
+        let url = Rt.o(m, Rt.sel(get))
+        if !url.ok() { continue }
+        let s = Rt.o(url, Rt.sel(c"absoluteString"))
+        if address(s) == want { same = true }
+        if clean_link(text(s), r) is .Some(c) { Rt.v_o(m, Rt.sel(set), Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns(c.url))) } else { return .Other }
+    }
+    if !same { return .Other }
+    let out = Rt.o_obe(Rt.cls(c"NSKeyedArchiver"), Rt.sel(c"archivedDataWithRootObject:requiringSecureCoding:error:"), m, true, 0)
+    if out.ok() { .Keep { data: out } } else { .Drop }
+}
+
+/// Cleans the copied link, if there is one and nothing else would be lost. Returns the count to compare the next copy with.
+pub fn clean_clipboard(b: Obj, before: i64, r: core.links.Rules) -> i64 needs { Rt } {
+    let now = copies(b)
+    if now == before { return now }
+    let types = kinds(b)
+    if types.is_empty() { return now }
+    for k in types {
+        let t = uttype(k)
+        let declared = t.ok() && Rt.b(t, Rt.sel(c"isDeclared"))
+        if !core.links.expendable(k, declared, is_a(t, "public.file-url"), is_any(t, ["public.text", URL, "com.apple.rtfd", "com.apple.flat-rtfd"])) { return now }
+    }
+    // Writing back makes one item, so a copy of several is left alone.
+    if count(Rt.o(b, Rt.sel(c"pasteboardItems"))) != 1 { return now }
+    let s = read_text(b, TEXT)
+    if !s.ok() { s = read_text(b, URL) }
+    let cleaned: core.links.Cleaned = if clean_link(text(s), r) is .Some(c) { c } else { return now }
+    if cleaned.removed.is_empty() { return now }
+    let link = trimmed(s)
+    if types.contains("public.html") {
+        let html = read_text(b, "public.html")
+        if html.ok() && !html_adds_nothing(html, link) { return now }
+    }
+    let kept = NIL
+    if types.contains(PREVIEW) {
+        match preview(Rt.o_o(b, Rt.sel(c"dataForType:"), ns(PREVIEW)), link, r) { .Keep { data } => { kept = data }, .Drop => {}, .Other => { return now } }
+    }
+    let source = read_text(b, "org.nspasteboard.source")
+    let remote = types.contains("com.apple.is-remote-clipboard")
+    if copies(b) != now { return now }
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    let _ = write_text(b, ns(cleaned.url), TEXT)
+    let _ = write_text(b, ns(cleaned.url), URL)
+    if kept.ok() { let _ = Rt.b_oo(b, Rt.sel(c"setData:forType:"), kept, ns(PREVIEW)) }
+    if source.ok() { let _ = write_text(b, source, "org.nspasteboard.source") }
+    if remote { let _ = Rt.b_oo(b, Rt.sel(c"setData:forType:"), Rt.o(Rt.cls(c"NSData"), Rt.sel(c"data")), ns("com.apple.is-remote-clipboard")) }
+    copies(b)
+}
+
+/// A clipboard of its own, holding one item with these types, for trying things out.
+pub fn scratch_board(items: Vec<(str, str)>) -> Obj needs { Rt } {
+    let b = Rt.o_o(Rt.cls(c"NSPasteboard"), Rt.sel(c"pasteboardWithName:"), ns("bloodissant-trial"))
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    for (kind, value) in items { let _ = write_text(b, ns(value), kind) }
+    b
+}
+/// A preview of `original`, as Safari puts beside a copied link.
+pub fn add_preview(b: Obj, original: str) needs { Rt } {
+    let _ = Rt.b(Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns("/System/Library/Frameworks/LinkPresentation.framework")), Rt.sel(c"load"))
+    let m = new(c"LPLinkMetadata")
+    Rt.v_o(m, Rt.sel(c"setTitle:"), ns("A page"))
+    for set in [c"setOriginalURL:", c"setURL:"] { Rt.v_o(m, Rt.sel(set), Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns(original))) }
+    let _ = Rt.b_oo(b, Rt.sel(c"setData:forType:"), Rt.o_obe(Rt.cls(c"NSKeyedArchiver"), Rt.sel(c"archivedDataWithRootObject:requiringSecureCoding:error:"), m, true, 0), ns(PREVIEW))
+}
+pub fn preview_link(b: Obj) -> str needs { Rt } {
+    let m = Rt.o_ooe(Rt.cls(c"NSKeyedUnarchiver"), Rt.sel(c"unarchivedObjectOfClass:fromData:error:"), Rt.cls(c"LPLinkMetadata"), Rt.o_o(b, Rt.sel(c"dataForType:"), ns(PREVIEW)), 0)
+    text(Rt.o(Rt.o(m, Rt.sel(c"originalURL")), Rt.sel(c"absoluteString")))
+}
+pub fn board_text(b: Obj) -> str needs { Rt } { text(read_text(b, TEXT)) }
+pub fn plain_text(b: Obj) -> Option<str> needs { Rt } { plain(b) }
