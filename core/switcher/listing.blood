@@ -154,3 +154,27 @@ pub fn listed(w: World) -> Vec<Item> {
     }
     out
 }
+
+/// How things stand a moment after a window was brought forward. `front` is the app in front: `ours` when it is the
+/// window's, `us` when it is this app, `back` when it is the one that was left. `fresh` means that the app now has the
+/// keyboard in a window that wasn't there before, and `once` that a window with the keyboard needs nothing more.
+@derive(Copy)
+pub struct After { pub small: bool = false, pub was_small: bool = false, pub restored: bool = false, pub front: i64 = 0, pub ours: bool = false, pub us: bool = false, pub back: bool = false, pub focused: bool = false, pub fresh: bool = false, pub once: bool = false }
+/// Whether to bring it forward once more.
+pub fn again(a: After) -> bool {
+    if a.small && (!a.was_small || a.restored) { return false }
+    if a.once && a.ours && a.focused && !(a.was_small && a.small) { return false }
+    if a.front > 0 && !a.ours && !a.us && !a.back && !(a.was_small && a.small) { return false }
+    !a.fresh
+}
+/// On which side of the Space on show another one is, -1 or 1. 0 when it is the same, unknown, or too far.
+pub fn side_of(row: Vec<u64>, now: u64, to: u64) -> i64 {
+    let a: Option<i64> = .None
+    let b: Option<i64> = .None
+    for k in 0..row.len() {
+        if row[k] == now { a = .Some(k.to_i64()) }
+        if row[k] == to { b = .Some(k.to_i64()) }
+    }
+    if a is .Some(x) { if b is .Some(y) { if x != y && (x - y).abs() <= 16 { return if y > x { 1 } else { -1 } } } }
+    0
+}

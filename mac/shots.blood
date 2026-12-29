@@ -1,0 +1,71 @@
+/// Pictures of other apps' windows, small enough to keep many of them.
+namespace mac
+
+pub extern service Shots {
+    fn take(f: u64, wire: u32, window: u32) -> Obj = "bl_shot";
+    fn solid(canvas: Obj, row: i32, x: i32, y: i32) -> f64 = "bl_solid";
+    fn may() -> bool = "CGPreflightScreenCaptureAccess";
+    fn space() -> Obj = "CGColorSpaceCreateDeviceRGB";
+}
+/// Whether this app may see other apps' windows.
+pub fn may_look() -> bool needs { Shots } { Shots.may() }
+
+fn canvas_of(image: Obj, w: u64, h: u64) -> Obj needs { Shots, Lab, Ev } {
+    let space = Shots.space()
+    let c = Lab.canvas(0, w, h, 8, w * 4, space, 1)
+    Ev.release(space)
+    if c.ok() {
+        Lab.smooth(c, 2)
+        Lab.draw(c, 0.0, 0.0, w.to_f64(), h.to_f64(), image)
+    }
+    c
+}
+/// Takes a window's picture with its longer side at `most`. `.None` while the window is moving, or was only partly caught.
+fn shot_of(id: i64, w: f64, h: f64, small: bool, most: f64) -> Option<Obj> needs { Rt, Dl, Shots, Lab, Ev } {
+    let lib = Dl.open(SKYLIGHT, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, c"CGSHWCaptureWindowList") }
+    if f == 0 { return .None }
+    let image = Shots.take(f, wire().to_u32(), id.to_u32())
+    if !image.ok() { return .None }
+    let pw = Lab.wide(image)
+    let ph = Lab.high(image)
+    let good = pw > 1 && ph > 1 && (small || core.switcher.covers(pw, ph, w, h))
+    if good {
+        let tiny = canvas_of(image, 8, 8)
+        if tiny.ok() {
+            let alpha: Vec<f64> = []
+            for y in 0..8 { for x in 0..8 { alpha.push(Shots.solid(tiny, 32, x.to_i32(), y.to_i32())) } }
+            Ev.release(tiny)
+            good = !core.switcher.warped(alpha)
+        }
+    }
+    let out: Option<Obj> = .None
+    if good {
+        let k = std.f64.min(1.0, most / std.num.max(pw, ph).to_f64())
+        let c = canvas_of(image, std.num.max(1, (pw.to_f64() * k).to_u64()), std.num.max(1, (ph.to_f64() * k).to_u64()))
+        if c.ok() {
+            let copy = Lab.taken(c)
+            Ev.release(c)
+            if copy.ok() { out = .Some(copy) }
+        }
+    }
+    Ev.release(image)
+    out
+}
+/// Takes pictures on another thread. `job` holds a window per part: `id/width/height/minimized`. Each picture arrives on the
+/// main thread as `pictured:` with `shot|id` and the image.
+pub fn take_shots(this: Obj, job: Vec<str>, most: f64) needs { Rt, Dl, Shots, Lab, Ev, Draw } {
+    for one in job {
+        let f = one.split("/")
+        if f.len() < 4 { continue }
+        let pool = Rt.pool()
+        let n: Vec<f64> = []
+        for k in 0..3 { n.push(std.num.parse_f64(f[k]) ?? 0.0) }
+        if shot_of(n[0].to_i64(), n[1], n[2], f[3] == "true", most) is .Some(image) {
+            let i = Rt.o(Draw.pictured(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithCGImage:size:"), image, Lab.wide(image).to_f64(), Lab.high(image).to_f64()), Rt.sel(c"autorelease"))
+            Ev.release(image)
+            on_main(this, c"pictured:", array([ns("shot|${f[0]}"), i]))
+        }
+        Rt.drain(pool)
+    }
+}

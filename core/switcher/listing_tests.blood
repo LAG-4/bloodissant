@@ -69,3 +69,25 @@ test "hidden apps, other Spaces and helpers" {
     assert(ids(l) == [1, 2, 4, 6])
     assert(l[0].pid == 20 && l[0].owner == 30 && l[1].away && l[2].veiled && l[3].small)
 }
+
+test "a window is brought forward again only when that helps" {
+    // The app that was left is still in front.
+    assert(again(After { front: 5, back: true }))
+    // Its app is in front but the keyboard is elsewhere.
+    assert(again(After { front: 6, ours: true }))
+    assert(!again(After { front: 6, ours: true, focused: true, once: true }))
+    // The person went to a third app, put the window away, or the app opened something new.
+    assert(!again(After { front: 9 }))
+    assert(!again(After { front: 6, ours: true, small: true }))
+    assert(!again(After { front: 6, ours: true, fresh: true }))
+    // Still small because it never came back.
+    assert(again(After { front: 9, small: true, was_small: true }))
+    assert(!again(After { front: 9, small: true, was_small: true, restored: true }))
+}
+
+test "the side of another Space" {
+    assert(side_of([4, 7, 9], 7, 9) == 1)
+    assert(side_of([4, 7, 9], 7, 4) == -1)
+    assert(side_of([4, 7, 9], 7, 7) == 0)
+    assert(side_of([4, 7, 9], 7, 5) == 0)
+}

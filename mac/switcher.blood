@@ -1,0 +1,161 @@
+/// The window switcher's keyboard side, on the input thread: it notices the shortcut before anything else does, and while the
+/// panel is up every key goes to the panel instead of the app in front.
+namespace mac
+
+pub extern service Turns { @c_symbol("bl_switch") fn tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>; }
+
+/// The switcher's settings, for the input thread. `screens` counts down from the top.
+pub struct SwitchPrefs {
+    pub on: bool = false
+    pub apps: core.shortcut.Shortcut = core.shortcut.Shortcut { code: 48, command: true }
+    pub windows: core.shortcut.Shortcut = core.shortcut.Shortcut { code: 50, command: true }
+    pub all: Option<core.shortcut.Shortcut> = .None
+    pub screens: Vec<core.layout.Rect> = []
+}
+/// What the panel is doing, which both threads can see: nothing, following the held shortcut, staying open without it, or
+/// staying out of the way while a shortcut is being recorded.
+pub const SWITCH_OFF: u64 = 0
+pub const SWITCH_HELD: u64 = 1
+pub const SWITCH_STAYS: u64 = 2
+pub const SWITCH_WAITS: u64 = 3
+
+linear struct Switching {
+    p: SwitchPrefs
+    opened: core.shortcut.Shortcut
+    state: std.sync.Shared<std.sync.Atomic<u64>>
+    roll: core.switcher.Roll = core.switcher.Roll {}
+    wheel: core.wheel.Prefs
+    base: core.stamp.Timebase
+    me: i64
+    to: Obj
+    tap: Obj = NIL
+}
+
+/// Whether the app in front has the display to itself, as games do. macOS leaves ⌘⇥ to those as well.
+fn alone_on_screen(screens: Vec<core.layout.Rect>) -> bool needs { Rt, Win, Ev } {
+    let pool = Rt.pool()
+    let front = front_app()
+    let yes = false
+    let all = if front > 0 { Win.windows(17, 0) } else { NIL }
+    if all.ok() {
+        for i in 0..count(all) {
+            let w = at(all, i)
+            let layer = listed_window(w, "kCGWindowLayer")
+            if layer < 25 || layer == 500 || listed_window(w, "kCGWindowOwnerPID") != front { continue }
+            let b = field(w, "kCGWindowBounds")
+            let r = core.layout.Rect { x: reach(b, ns("X")), y: reach(b, ns("Y")), w: reach(b, ns("Width")), h: reach(b, ns("Height")) }
+            for s in screens { if r.x <= s.x + 1.0 && r.y <= s.y + 1.0 && r.x + r.w >= s.x + s.w - 1.0 && r.y + r.h >= s.y + s.h - 1.0 { yes = true } }
+        }
+        Ev.release(all)
+    }
+    Rt.drain(pool)
+    yes
+}
+/// The shortcut a key press is, with what it lists.
+fn Switching.asked(s: Switching, code: i64, flags: u64, letters: str) -> Option<(core.shortcut.Shortcut, str)> {
+    if s.p.apps.hit(code, flags, 0) { return .Some((s.p.apps, "apps")) }
+    if s.p.windows.hit(code, flags, 0) || s.p.windows.typed(letters, flags, 0) { return .Some((s.p.windows, "front")) }
+    if s.p.all is .Some(k) { if k.hit(code, flags, 0) { return .Some((k, "windows")) } }
+    .None
+}
+/// Returns whether the app in front may have the event.
+fn on_switch(mut s: Switching, kind: u32, e: Obj) -> bool needs { Rt, Ev, Win, Typist } {
+    let now = peek(s.state)
+    if now == SWITCH_WAITS || Ev.get_i(e, F_SOURCE_PID) == s.me { return true }
+    let flags = Ev.flags(e)
+    if now == SWITCH_OFF {
+        if kind != KEY_DOWN || flags & 0x1E0000 == 0 { return true }
+        let code = Ev.get_i(e, F_KEY)
+        if s.asked(code, flags, typed_text(e)) is .Some((k, scope)) {
+            // The key repeating after Esc belongs to the press before.
+            if Ev.get_i(e, F_REPEAT) != 0 { return false }
+            if alone_on_screen(s.p.screens) { return true }
+            s.opened = k
+            s.roll = core.switcher.Roll {}
+            poke(s.state, SWITCH_HELD)
+            tell_app(s.to, "switch|begin|$scope|${if flags & 0x20000 != 0 && !k.shift { "back" } else { "on" }}")
+            return false
+        }
+        return true
+    }
+    match kind {
+        KEY_DOWN => {
+            tell_app(s.to, "switch|key|${Ev.get_i(e, F_KEY)}|$flags|${Ev.get_i(e, F_REPEAT)}|${typed_text(e)}")
+            false
+        }
+        KEY_UP => false
+        FLAGS_CHANGED => {
+            if now == SWITCH_HELD && !s.opened.holds(flags) { poke(s.state, SWITCH_OFF) }
+            if now == SWITCH_HELD { tell_app(s.to, "switch|flags|$flags") }
+            true
+        }
+        SCROLL => {
+            let w = read_wheel(e)
+            let mouse = core.wheel.is_mouse(w, .None)
+            // The direction the person chose for a mouse counts here too, as this comes before the wheel's own tap.
+            let by = s.roll.turn(w, core.stamp.nanos(Ev.stamp(e), Ev.ticks(), s.base), mouse)
+            if by != 0 { tell_app(s.to, "switch|roll|${if mouse && s.wheel.flip_v { -by } else { by }}") }
+            false
+        }
+        _ => {
+            let at = Ev.location(e)
+            tell_app(s.to, "switch|click|${at.x}|${at.y}")
+            true
+        }
+    }
+}
+@c_fn("bl_switch")
+pub fn switch_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Rt, Ev, Win, Typist } {
+        let s = std.hot.box_take<Switching>(user)
+        let keep = true
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            // A release may have been missed, and the panel must never stay up for good.
+            if peek(s.state) == SWITCH_HELD {
+                poke(s.state, SWITCH_OFF)
+                tell_app(s.to, "switch|cancel")
+            }
+            if s.tap.ok() { Ev.tap_enable(s.tap, true) }
+        } else { keep = on_switch(mut s, kind, e) }
+        std.hot.box_put<Switching>(user, move s)
+        if keep { e } else { NIL }
+    }
+}
+fn end_switch(id: u64) needs { Ev } {
+    let s = std.hot.box_into_inner<Switching>(id)
+    detach(s.tap)
+    let Switching { state, .. } = move s
+    std.sync.Shared.release_atomic(move state)
+}
+fn set_switch(id: u64, c: Config, state: std.sync.Shared<std.sync.Atomic<u64>>, l: Obj, mode: Obj) -> u64 needs { Ev, Turns } {
+    if !c.switch.on {
+        if id != 0 { end_switch(id) }
+        return 0
+    }
+    if id != 0 {
+        let s = std.hot.box_take<Switching>(id)
+        s.p = c.switch.clone()
+        s.wheel = c.wheel
+        std.hot.box_put<Switching>(id, move s)
+        return id
+    }
+    let made: u64 = match std.hot.try_box_new<Switching>(Switching { p: c.switch.clone(), opened: c.switch.apps, state: state.share(), wheel: c.wheel, base: timebase(), me: Ev.getpid().to_i64(), to: c.hands.to }) { .Ok(n) => n, .Err(s) => {
+        let Switching { state, .. } = move s
+        std.sync.Shared.release_atomic(move state)
+        return 0
+    } }
+    // First at the session stage: the super key's modifiers are in by then, and nothing has acted on the keys yet.
+    let tap = Ev.tap_create(STAGE_SESSION, 0, 0, KEY_MASK | 1 << FLAGS_CHANGED.to_u64() | 1 << SCROLL.to_u64() | 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() | 1 << OTHER_DOWN.to_u64(), Turns.tap(), made)
+    if !tap.ok() {
+        end_switch(made)
+        return 0
+    }
+    let s = std.hot.box_take<Switching>(made)
+    s.tap = tap
+    std.hot.box_put<Switching>(made, move s)
+    attach(tap, l, mode)
+    made
+}
+/// Tells the input thread what the panel is doing.
+pub fn Input.switching(i: Input, v: u64) { poke(i.lines.held, v) }
+pub fn Input.switches(i: Input) -> u64 { peek(i.lines.held) }

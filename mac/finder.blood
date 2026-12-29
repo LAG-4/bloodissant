@@ -157,21 +157,22 @@ pub fn press_in(pid: i64, code: i64, flags: u64) needs { Ax, Ev } {
     }
 }
 /// Presses the shortcut macOS has for changing Spaces, if it is on: 79 left, 81 right, 32 Mission Control, 33 App Exposé.
-pub fn press_system(id: i32) needs { Dl, Finder, Ax, Ev } {
+pub fn press_system(id: i32) -> bool needs { Dl, Finder, Ax, Ev } {
     let on = private_call(SKYLIGHT, c"CGSIsSymbolicHotKeyEnabled", id.to_u64(), 0) ?? 0
     let lib = Dl.open(SKYLIGHT, 1)
     let f = if lib == 0 { 0 } else { Dl.find(lib, c"CGSGetSymbolicHotKeyValue") }
-    if on & 255 == 0 || f == 0 { return }
+    if on & 255 == 0 || f == 0 { return false }
     let got = Finder.symbolic(f, id)
-    if got == 0 { return }
+    if got == 0 { return false }
     let mods = got >> 32
     for down in [true, false] {
         let e = Ax.key(NIL, (got & 0xFFFF).to_u16(), down)
-        if !e.ok() { return }
+        if !e.ok() { return false }
         Ev.set_flags(e, mods)
         Ev.post(STAGE_HID, e)
         Ev.release(e)
     }
+    true
 }
 pub extern service Finder { fn symbolic(f: u64, id: i32) -> u64 = "bl_symbolic"; }
 

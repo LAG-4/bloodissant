@@ -290,3 +290,39 @@ int bl_ordered(int (*f)(int, unsigned, unsigned char *), int wire, unsigned wind
     unsigned char yes = 0;
     return f(wire, window, &yes) == 0 ? yes != 0 : -1;
 }
+
+// Puts one window of an app in front of all others. The press that follows lands far outside it and only gives it the
+// keyboard; programs run by Wine take that for a real one, so they go without.
+int GetProcessForPID(int pid, void *psn);
+int bl_front(int (*set)(void *, unsigned, unsigned), int (*post)(void *, void *), int pid, unsigned window) {
+    unsigned psn[2] = {0, 0};
+    if (GetProcessForPID(pid, psn) != 0 || set(psn, window, 0x200) != 0) return 0;
+    if (!post) return 1;
+    unsigned char record[0x100] = {0};
+    double *at = (double *)(record + 0x20);
+    record[4] = 0xf8;
+    record[8] = 1;
+    record[0x3a] = 0x10;
+    at[0] = at[1] = 300000;
+    *(unsigned *)(record + 0x3c) = window;
+    return post(psn, record) == 0;
+}
+
+// A picture of one window, whether or not it is on show. The caller owns it.
+long CFArrayGetCount(const void *);
+const void *CFArrayGetValueAtIndex(const void *, long);
+const void *CFRetain(const void *);
+unsigned long CFGetTypeID(const void *);
+unsigned long CGImageGetTypeID(void);
+void *bl_shot(void *(*take)(unsigned, unsigned *, unsigned, unsigned), unsigned wire, unsigned window) {
+    void *all = take(wire, &window, 1, 1 << 8 | 1 << 11);
+    if (!all) return 0;
+    const void *one = CFArrayGetCount(all) > 0 ? CFArrayGetValueAtIndex(all, 0) : 0;
+    if (one && CFGetTypeID(one) != CGImageGetTypeID()) one = 0;
+    if (one) CFRetain(one);
+    CFRelease(all);
+    return (void *)one;
+}
+void *CGBitmapContextGetData(void *);
+// How solid a pixel of a drawing is, from 0 to 1.
+double bl_solid(void *canvas, int row_bytes, int x, int y) { unsigned char *d = CGBitmapContextGetData(canvas); return d ? d[y * row_bytes + x * 4 + 3] / 255.0 : 1; }

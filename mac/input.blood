@@ -20,10 +20,11 @@ pub struct Config {
     /// Say when a media key goes down.
     pub media: bool = false
     pub hyper: HyperPrefs = HyperPrefs {}
+    pub switch: SwitchPrefs = SwitchPrefs {}
 }
 pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 || c.buttons.tilts() }
 pub fn Config.filters(c: Config) -> bool { c.click_ms != 0 || c.key_ms.is_some() }
-pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() || !c.snippets.is_empty() || c.wipe || c.media || c.hyper.on }
+pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() || !c.snippets.is_empty() || c.wipe || c.media || c.hyper.on || c.switch.on }
 
 /// State of the two scroll taps and the glide they feed.
 linear struct Scroll {
@@ -313,14 +314,16 @@ fn peek(c: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { c.with { a => a.load(
 fn poke(c: std.sync.Shared<std.sync.Atomic<u64>>, v: u64) { c.with { a => a.store(v, .Release) } }
 
 /// `mail` carries a boxed `Config` or `STOP` to the thread, which puts 0 back once it has acted on it. `status` is the
-/// thread's run loop once it is up. `broken` is 1 while macOS refuses a tap the settings ask for.
-linear struct Lines { mail: std.sync.Shared<std.sync.Atomic<u64>>, status: std.sync.Shared<std.sync.Atomic<u64>>, broken: std.sync.Shared<std.sync.Atomic<u64>> }
-fn Lines.share(l: Lines) -> Lines { Lines { mail: l.mail.share(), status: l.status.share(), broken: l.broken.share() } }
+/// thread's run loop once it is up. `broken` is 1 while macOS refuses a tap the settings ask for. `held` is
+/// what the window switcher is doing.
+linear struct Lines { mail: std.sync.Shared<std.sync.Atomic<u64>>, status: std.sync.Shared<std.sync.Atomic<u64>>, broken: std.sync.Shared<std.sync.Atomic<u64>>, held: std.sync.Shared<std.sync.Atomic<u64>> }
+fn Lines.share(l: Lines) -> Lines { Lines { mail: l.mail.share(), status: l.status.share(), broken: l.broken.share(), held: l.held.share() } }
 fn free_lines(move l: Lines) {
-    let Lines { mail, status, broken } = move l
+    let Lines { mail, status, broken, held } = move l
     std.sync.Shared.release_atomic(move mail)
     std.sync.Shared.release_atomic(move status)
     std.sync.Shared.release_atomic(move broken)
+    std.sync.Shared.release_atomic(move held)
 }
 const STOP: u64 = 1
 
@@ -415,7 +418,7 @@ fn nap(scroll: u64) -> f64 needs { Ev } {
 
 @c_fn("bl_input")
 pub fn input_thread(arg: u64) -> u64 {
-    provide { Rt, Ev, Dl, Hand, Ax, Quiet, Keys } {
+    provide { Rt, Ev, Dl, Hand, Ax, Quiet, Keys, Turns } {
         let lines = std.hot.box_into_inner<Lines>(arg)
         let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
         let l = Ev.loop_current()
@@ -428,6 +431,7 @@ pub fn input_thread(arg: u64) -> u64 {
         let wipe: u64 = 0
         let media: u64 = 0
         let hyper: u64 = 0
+        let switch: u64 = 0
         loop {
             let mail = peek(lines.mail)
             if mail == STOP { break }
@@ -438,9 +442,10 @@ pub fn input_thread(arg: u64) -> u64 {
                 hands = set_hands(hands, c, l, mode)
                 media = set_media(media, c.media, c.hands.to, l, mode)
                 hyper = set_hyper(hyper, c.hyper, c.hands.to, l, mode)
+                switch = set_switch(switch, c, lines.held, l, mode)
                 // Last, so it comes before the others.
                 wipe = set_wipe(wipe, c.wipe, c.hands.to, l, mode)
-                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || ((c.hands.wanted() || c.buttons.wanted()) && hands == 0) || (c.media && media == 0) || (c.wipe && wipe == 0) || (c.hyper.on && hyper == 0)
+                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || ((c.hands.wanted() || c.buttons.wanted()) && hands == 0) || (c.media && media == 0) || (c.wipe && wipe == 0) || (c.hyper.on && hyper == 0) || (c.switch.on && switch == 0)
                 poke(lines.broken, if missing { 1 } else { 0 })
                 poke(lines.mail, 0)
             }
@@ -454,6 +459,7 @@ pub fn input_thread(arg: u64) -> u64 {
         if media != 0 { end_media(media) }
         if wipe != 0 { end_wipe(wipe) }
         if hyper != 0 { end_hyper(hyper) }
+        if switch != 0 { end_switch(switch) }
         Ev.release(mode)
         poke(lines.mail, 0)
         free_lines(move lines)
@@ -466,7 +472,7 @@ pub linear struct Input { lines: Lines, thread: u64 }
 
 /// Starts the thread. `.None` when macOS has no thread to give.
 pub fn input_start(move c: Config) -> Option<Input> needs { Ev } {
-    let lines = Lines { mail: std.sync.Shared.new_atomic<u64>(0), status: std.sync.Shared.new_atomic<u64>(0), broken: std.sync.Shared.new_atomic<u64>(0) }
+    let lines = Lines { mail: std.sync.Shared.new_atomic<u64>(0), status: std.sync.Shared.new_atomic<u64>(0), broken: std.sync.Shared.new_atomic<u64>(0), held: std.sync.Shared.new_atomic<u64>(0) }
     let arg: u64 = match std.hot.try_box_new_shared<Lines>(lines.share()) { .Ok(id) => id, .Err(l) => {
         free_lines(move l)
         free_lines(move lines)
