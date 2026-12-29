@@ -1,0 +1,70 @@
+/// Questions about dates and other places: `90 days from now`, `days until 25/12`, `time in Tokyo`.
+namespace core.when
+
+@derive(Eq, Show) pub enum Ask { Nothing, After { n: i64, unit: str }, Until { date: str }, There { place: str, last: str } }
+
+fn one_of(w: str, list: str) -> bool {
+    for x in list.split(" ") { if x == w { return true } }
+    false
+}
+/// Each in the languages Vorssaint knows, folded the way the search folds what is typed.
+const TODAY: str = "today hoje heute hoy oggi aujourdhui aujourd'hui segodnya сегодня bugun 今日 오늘 今天"
+const AHEAD: str = "in em daqui dentro nach tra fra dans через sonra 後 후 后 from"
+const BACK: str = "ago atras ha hace vor fa назад once 前 전"
+const UNTIL: str = "until till ate hasta bis fino jusqu до kadar 까지 까지는"
+const TIME: str = "time hora horas hour uhrzeit uhr ora heure время saat 時刻 時間 시간 时间 现在"
+const DAYS: str = "day days dia dias tag tage giorno giorni jour jours den dnya dney дня днеи день gun gunler 日 일 天"
+const WEEKS: str = "week weeks semana semanas woche wochen settimana settimane semaine semaines nedelya недели недель неделя hafta 週 주 周 星期"
+const MONTHS: str = "month months mes meses monat monate mese mesi mois месяц месяца месяцев ay 月 월 个月"
+const YEARS: str = "year years ano anos jahr jahre anno anni an ans annee annees god года лет год yil 年 년"
+fn unit(w: str) -> str { if one_of(w, DAYS) { "day" } else if one_of(w, WEEKS) { "week" } else if one_of(w, MONTHS) { "month" } else if one_of(w, YEARS) { "year" } else { "" } }
+
+pub fn ask(typed: str) -> Ask needs { core.search.Folding } {
+    if std.text.char_count(typed) > 80 { return .Nothing }
+    let w = core.search.normal(typed).split(" ")
+    if w.len() < 2 { return .Nothing }
+    let back = false
+    let any = false
+    for x in w {
+        if one_of(x, BACK) || x == "-" { back = true }
+        if one_of(x, BACK) || one_of(x, AHEAD) || one_of(x, TODAY) { any = true }
+    }
+    for i in 0..w.len() - 1 {
+        let u = unit(w[i + 1])
+        let n: Option<i64> = try std.num.parse_i64(w[i])
+        if u == "" { continue }
+        if n is .Some(v) {
+            if v > 10000 || v < -10000 { continue }
+            if any { return .After { n: if back { 0 - v } else { v }, unit: u } }
+            break
+        }
+    }
+    for i in 0..w.len() - 1 {
+        if !one_of(w[i], UNTIL) { continue }
+        let date = w[i + 1].clone()
+        for k in i + 2..w.len() { date.push(" ${w[k]}") }
+        return .Until { date }
+    }
+    let place = ""
+    let last = ""
+    let timed = false
+    for x in w {
+        if one_of(x, TIME) { timed = true } else if !one_of(x, AHEAD) && x != "a" && x != "at" && x != "de" {
+            if place != "" { place.push(" ") }
+            place.push(x)
+            last = x.clone()
+        }
+    }
+    if timed && place != "" { .There { place, last } } else { .Nothing }
+}
+/// Other names for some cities in the time zone list.
+pub fn city(w: str) -> str {
+    match w {
+        "londres" => "london", "lisboa" => "lisbon", "roma" => "rome", "moscou" | "moscovo" | "москва" => "moscow", "nova york" | "nueva york" | "nova iorque" => "new york", "cidade do mexico" | "ciudad de mexico" => "mexico city"
+        "pequim" | "pequin" | "beijing" | "peking" => "shanghai", "toquio" | "tokio" => "tokyo", "viena" => "vienna", "copenhague" => "copenhagen", "praga" => "prague", "atenas" => "athens", "varsovia" => "warsaw", "bruxelas" => "brussels", "zurique" => "zurich", "estocolmo" => "stockholm"
+        // Vorssaint answers only for the cities macOS lists. These have no zone of their own there.
+        "delhi" | "new delhi" | "mumbai" | "bangalore" | "bengaluru" | "chennai" | "hyderabad" | "pune" | "india" => "kolkata", "calcutta" => "kolkata"
+        "san francisco" | "seattle" | "san diego" | "las vegas" | "california" => "los angeles", "boston" | "washington" | "miami" | "atlanta" | "philadelphia" | "nyc" => "new york", "austin" | "dallas" | "houston" => "chicago"
+        "munich" | "munique" | "frankfurt" | "hamburg" | "hamburgo" | "cologne" | "colonia" => "berlin", "geneva" | "genebra" => "zurich", "barcelona" => "madrid", "milan" | "milano" => "rome", "osaka" | "kyoto" => "tokyo", "abu dhabi" => "dubai", _ => w.clone()
+    }
+}
