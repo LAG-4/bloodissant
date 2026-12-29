@@ -57,6 +57,7 @@ fn mute(mut a: App, on: bool) needs { mac.Mac } {
     if on != core.settings.on("micMuteActive") {
         mac.save_flag("micMuteActive", on)
         mac.on_main(a.target, c"resound:", mac.NIL)
+        say(mut a, if on { "Microphones muted" } else { "Microphones on" })
     }
 }
 

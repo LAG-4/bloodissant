@@ -1,0 +1,97 @@
+/// Window layouts: moving the front window, and remembering where it was.
+namespace app
+
+/// What the app did to one window. `asked` and `got` are the last frame wanted and the one the window took.
+struct Placed { id: i64, pid: i64, last: str = "", pressed: str = "", asked: core.layout.Rect = NOWHERE, got: core.layout.Rect = NOWHERE, before: Vec<core.layout.Rect> = [] }
+const NOWHERE: core.layout.Rect = core.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+/// How many windows and earlier frames are remembered.
+const WINDOWS: u64 = 60
+const FRAMES: u64 = 20
+
+fn placed_index(mut a: App, w: mac.Window) -> u64 {
+    for i in 0..a.placed.len() { if a.placed[i].id == w.id && a.placed[i].pid == w.pid { return i } }
+    if a.placed.len() >= WINDOWS { let _: Option<Placed> = try a.placed.remove(0) }
+    a.placed.push(Placed { id: w.id, pid: w.pid })
+    a.placed.len() - 1
+}
+
+/// Applies a layout to the front window.
+fn arrange(mut a: App, id: str) needs { mac.Mac } {
+    if !mac.trusted() {
+        let _ = mac.ask_trust()
+        return
+    }
+    let action = if core.layout.find(id) is .Some(x) { x } else { return }
+    let w = if mac.front_window(id == "fullScreen") is .Some(x) { x } else {
+        a.note = "No window here can be moved"
+        return
+    }
+    let i = placed_index(mut a, w)
+    if id == "fullScreen" {
+        if w.toggle_full() { a.placed[i].last = "" }
+    } else { arrange_window(mut a.placed[i], w, action) }
+    mac.drop_window(w)
+}
+
+fn arrange_window(mut p: Placed, w: mac.Window, action: core.layout.Action) needs { mac.Mac } {
+    let (whole, free) = mac.displays()
+    if whole.is_empty() { return }
+    let top = whole[0].y + whole[0].h
+    let now = if w.frame(top) is .Some(r) { r } else { return }
+    if action.id == "restore" {
+        // Skip frames that are where the window already is.
+        while !p.before.is_empty() {
+            let last: Option<core.layout.Rect> = try p.before.pop()
+            let r = last ?? now
+            if r.near(now, 1.0) { continue }
+            w.place(r, top)
+            p.last = ""
+            return
+        }
+        return
+    }
+    let at = core.layout.display_of(now, whole)
+    let there = p.last != "" && (now.near(p.got, 8.0) || now.near(p.asked, 8.0))
+    let cycles = core.settings.on("windowLayoutSideRepeatCyclesThirds")
+    let go = action.clone()
+    let screen = free[at]
+    let want = NOWHERE
+    match action.id {
+        "previousDisplay" | "nextDisplay" => {
+            let to = if core.layout.beside(at, whole, action.id == "nextDisplay") is .Some(k) { k } else { return }
+            screen = free[to]
+            want = core.layout.carry(now, free[at], screen)
+        }
+        _ => {
+            let side = action.id == "leftHalf" || action.id == "rightHalf"
+            let crossing: Option<(u64, str)> = if there && p.last == action.id && !(cycles && side) { core.layout.cross(action.id, at, whole) } else { .None }
+            if crossing is .Some((k, other)) {
+                screen = free[k]
+                go = core.layout.find(other) ?? action.clone()
+            } else if core.layout.find(core.layout.again(action.id, p.last, cycles && there && p.pressed == action.id)) is .Some(x) { go = x }
+            want = go.frame(now, screen, core.settings.layout_room())
+        }
+    }
+    if want != now {
+        if p.before.len() >= FRAMES { let _: Option<core.layout.Rect> = try p.before.remove(0) }
+        p.before.push(now)
+        w.arrange(go, want, screen, top)
+    }
+    p.last = go.id.clone()
+    p.pressed = action.id.clone()
+    p.asked = want
+    p.got = w.frame(top) ?? want
+}
+
+const LAYOUTS: str = "Window layout"
+fn fill_layouts(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
+    let on = core.settings.on(core.settings.LAYOUT)
+    let _ = mac.menu_item(m, "Use shortcuts", t, "toggle|${core.settings.LAYOUT}", on)
+    fill_choices(m, t, core.settings.LAYOUT)
+    let _ = mac.menu_item(m, "Repeat a side for two thirds, then one", t, "toggle|windowLayoutSideRepeatCyclesThirds", core.settings.on("windowLayoutSideRepeatCyclesThirds"))
+    mac.menu_line(m)
+    for a in core.layout.actions() {
+        let key = if on { if core.settings.layout_key(a) is .Some(s) { "  ${s.title()}" } else { "" } } else { "" }
+        let _ = mac.menu_item(m, "${a.title}$key", t, "layout|${a.id}", false)
+    }
+}

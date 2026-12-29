@@ -2,13 +2,13 @@
 namespace app
 
 fn option_title(v: core.settings.Values, i: u64) -> str {
-    match v { .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
+    match v { .Names { names, .. } => names[i].1.clone(), .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
 }
 fn option_count(v: core.settings.Values) -> u64 {
-    match v { .Keys { keys, .. } => keys.len(), .Range { lo, hi, by, .. } => ((hi - lo) / by + 1).to_u64() }
+    match v { .Names { names, .. } => names.len(), .Keys { keys, .. } => keys.len(), .Range { lo, hi, by, .. } => ((hi - lo) / by + 1).to_u64() }
 }
 fn option_value(v: core.settings.Values, i: u64) -> str {
-    match v { .Keys { keys, .. } => core.settings.key_name(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
+    match v { .Names { names, .. } => names[i].0.clone(), .Keys { keys, .. } => core.settings.key_name(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
 }
 
 fn fill_group(m: mac.Obj, target: mac.Obj, g: core.settings.Group, running: Vec<mac.App>) needs { mac.Mac } {
@@ -16,30 +16,33 @@ fn fill_group(m: mac.Obj, target: mac.Obj, g: core.settings.Group, running: Vec<
         let on = core.settings.on(t.key)
         let _ = mac.menu_item(m, t.title, target, "toggle|${t.key}", on)
         if !on { continue }
-        for c in core.settings.choices() {
-            if c.owner != t.key { continue }
-            let now = core.settings.chosen(c)
-            let sub = mac.menu(c.title)
-            for o in 0..option_count(c.values) {
-                let _ = mac.menu_item(sub, option_title(c.values, o), target, "set|${c.key}|${option_value(c.values, o)}", now == .Some(o))
-            }
-            mac.menu_sub(mac.menu_item(m, "    ${c.title}", mac.NIL, "", false), sub)
+        fill_choices(m, target, t.key)
+        if t.skip != "" { fill_skips(m, target, t.skip, t.skip_title, running) }
+    }
+}
+fn fill_choices(m: mac.Obj, target: mac.Obj, owner: str) needs { mac.Mac } {
+    for c in core.settings.choices() {
+        if c.owner != owner { continue }
+        let now = core.settings.chosen(c)
+        let sub = mac.menu(c.title)
+        for o in 0..option_count(c.values) {
+            let _ = mac.menu_item(sub, option_title(c.values, o), target, "set|${c.key}|${option_value(c.values, o)}", now == .Some(o))
         }
-        if t.skip != "" { fill_skips(m, target, t.skip, running) }
+        mac.menu_sub(mac.menu_item(m, "    ${c.title}", mac.NIL, "", false), sub)
     }
 }
 
 /// Every listed app, open or not, then the other open ones.
-fn fill_skips(m: mac.Obj, target: mac.Obj, key: str, running: Vec<mac.App>) needs { mac.Mac } {
+fn fill_skips(m: mac.Obj, target: mac.Obj, key: str, title: str, running: Vec<mac.App>) needs { mac.Mac } {
     let listed = core.settings.Store.list(key)
-    let sub = mac.menu("Leave these apps alone")
+    let sub = mac.menu(title)
     for id in listed {
         let name = id.clone()
         for a in running { if a.id == id { name = a.name.clone() } }
         let _ = mac.menu_item(sub, name, target, "skip|$key|$id", true)
     }
     for a in running { if !listed.contains(a.id) { let _ = mac.menu_item(sub, a.name, target, "skip|$key|${a.id}", false) } }
-    mac.menu_sub(mac.menu_item(m, "    Leave these apps alone", mac.NIL, "", false), sub)
+    mac.menu_sub(mac.menu_item(m, "    $title", mac.NIL, "", false), sub)
 }
 
 /// Titles of the submenus filled on demand.
@@ -82,7 +85,7 @@ fn fill_menu(a: App) needs { mac.Mac } {
     for t in [AWAKE, SYSTEM, DEVICES] { add_sub(m, t, a.target) }
     mac.menu_line(m)
     for g in core.settings.groups() { add_sub(m, g.title, a.target) }
-    for t in [CLIPBOARD, SOUND, TOGGLES] { add_sub(m, t, a.target) }
+    for t in [LAYOUTS, CLIPBOARD, SOUND, TOGGLES] { add_sub(m, t, a.target) }
     mac.menu_line(m)
     let _ = mac.menu_item(m, "Pick a color", a.target, "color", false)
     for t in [APPS, PROCESSES, PORTS, SHORTCUTS] { add_sub(m, t, a.target) }
@@ -117,6 +120,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
             let _ = mac.menu_item(m, "Remove trackers from copied links", t, "toggle|urlCleanerEnabled", core.settings.on("urlCleanerEnabled"))
             let _ = mac.menu_item(m, "Paste without formatting", t, "paste", false)
         }
+        x if x == LAYOUTS => fill_layouts(m, t)
         x if x == SOUND => fill_sound(a, m)
         x if x == TOGGLES => fill_toggles(m, t)
         x if x == PORTS => {

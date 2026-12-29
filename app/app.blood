@@ -34,6 +34,12 @@ linear struct App {
     copies: i64 = 0
     cleaning: bool = false
     sound: Sound = Sound {}
+    notice: mac.Notice = mac.Notice {}
+    /// Counts notices, so an old timer doesn't hide a newer one.
+    notices: i64 = 0
+    placed: Vec<Placed> = []
+    /// Processes that focus-under-the-pointer leaves alone.
+    hover_skip: Vec<i64> = []
 }
 
 /// A timer that is replaced only when its pace changes.
@@ -51,17 +57,42 @@ fn any_listed() -> bool needs { mac.Mac } {
     false
 }
 
-fn config() -> mac.Config needs { mac.Mac } {
-    let running: Vec<core.apps.Running> = if any_listed() { mac.running() } else { [] }
+/// Whether the taps' settings depend on which apps are running.
+fn follows_apps() -> bool needs { mac.Mac } { any_listed() || core.settings.on("mouseNavigationEnabled") }
+
+fn hands(target: mac.Obj) -> mac.HandPrefs needs { mac.Mac } {
+    let p = mac.HandPrefs { sides: core.settings.on("mouseNavigationEnabled"), quit: core.settings.quit_rule("Quit"), close: core.settings.quit_rule("Close"), hover_ms: core.settings.hover_ms(), to: target }
+    if core.settings.on("middleClickEnabled") {
+        p.middle = true
+        p.tap = core.settings.tap_fingers()
+        p.dragging = mac.drags_with_three()
+    }
+    if p.quit.on || p.close.on {
+        let (q, w) = mac.quit_keys()
+        p.quit_code = q
+        p.close_code = w
+    }
+    p
+}
+
+fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
+    let running: Vec<core.apps.Running> = if follows_apps() { mac.running() } else { [] }
+    let skip = core.settings.skips(running)
+    if core.settings.on("mouseNavigationEnabled") {
+        let web = mac.browsers()
+        for r in running { for n in r.names { if core.sides.native(n, web) { skip.native.ids.push(r.pid) } } }
+    }
     mac.Config {
+        hands: hands(target)
         wheel: core.settings.wheel(), glide: core.settings.feel()
-        click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip: core.settings.skips(running)
+        click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip
     }
 }
 
 /// Starts, updates or stops the input thread to match the settings, the permission and the session.
 fn sync_input(mut a: App) needs { mac.Mac } {
-    let c = config()
+    let c = config(a.target)
+    a.hover_skip = c.skip.hover.ids.clone()
     let wanted = c.wanted()
     a.trusted = mac.trusted()
     let run = wanted && a.trusted && a.here
@@ -99,6 +130,25 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
         }
         id += 1
     }
+    if core.settings.on(core.settings.LAYOUT) {
+        id = LAYOUT_KEYS
+        for l in core.layout.actions() {
+            if core.settings.layout_key(l) is .Some(s) {
+                let k = mac.hotkey(s, id)
+                if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+            }
+            id += 1
+        }
+    }
+}
+/// The first shortcut number that stands for a window layout.
+const LAYOUT_KEYS: u32 = 1000
+
+/// Shows a few words on screen for a moment.
+fn say(mut a: App, words: str) needs { mac.Mac } {
+    a.notice.show(words)
+    a.notices += 1
+    mac.later_with(a.target, c"hush:", mac.boxed(a.notices), 1.4)
 }
 
 /// Watches the clipboard only while links are to be cleaned.
@@ -171,7 +221,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             }
             "running:" => {
                 // Only the app lists care who is running.
-                if any_listed() { sync_input(mut a) }
+                if follows_apps() { sync_input(mut a) }
                 if core.settings.awake().apps { look(mut a) }
             }
             "event:" => event(mut a, mac.notification_name(arg))
@@ -189,9 +239,29 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "hotkey:" => {
                 let list = core.shortcut.hotkeys()
                 let i = mac.unboxed(arg)
-                if i >= 0 && i.to_u64() < list.len() { act(mut a, list[i.to_u64()].command) }
+                if i >= LAYOUT_KEYS.to_i64() {
+                    let l = (i - LAYOUT_KEYS.to_i64()).to_u64()
+                    let all = core.layout.actions()
+                    if l < all.len() { arrange(mut a, all[l].id) }
+                } else if i >= 0 && i.to_u64() < list.len() { act(mut a, list[i.to_u64()].command) }
             }
             "color:" => if arg.ok() { mac.copy_text(mac.color_text(arg, core.settings.Store.text("colorPickerFormat") ?? "hex", core.settings.on("colorPickerBareHex"))) }
+            "notice:" => {
+                // A newer notice also outlives any timer that is still running.
+                a.notices += 1
+                a.notice.show(mac.text(arg))
+            }
+            "hush:" => if mac.unboxed(arg) == a.notices { a.notice.show("") }
+            "confirmed:" => {
+                let f = mac.text(arg).split("|")
+                let (q, w) = mac.quit_keys()
+                mac.confirmed(f[0] == "quit", (std.num.parse_i64(f[1]) ?? 0).to_i32(), if f[0] == "quit" { q } else { w }, f[2] == "1")
+            }
+            "side:" => {
+                let job = mac.text(arg)
+                if job.starts_with("hover") { for p in a.hover_skip { job.push("|$p") } }
+                send(a, job)
+            }
             "done:" => done(mut a, mac.text(arg))
             _ => {}
         }
@@ -210,7 +280,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         "NSWorkspaceDidWakeNotification" => {
             bluetooth_back()
             look(mut a)
-            return
+            // The trackpad's reports stop over sleep.
         }
         "NSApplicationDidChangeScreenParametersNotification" => {
             // Displays come and go in steps, so wait for them to settle.
@@ -262,12 +332,13 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"choose:", c"work:", c"done:", c"poll:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"choose:", c"work:", c"done:", c"poll:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
         mac.on_app("NSApplicationDidChangeScreenParametersNotification", t, c"event:")
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
+        mac.on_system("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged", t, c"event:")
         mac.on_running(t)
         mac.on_hotkey(Hooks.hotkey(), t.raw)
         let b = std.hot.box_take<App>(id)
@@ -284,7 +355,9 @@ pub fn main() {
         std.hot.box_put<App>(id, move b)
         if print { return }
         // Opens one menu by its title, to take its picture without touching the pointer.
-        if mac.argument(1) == "--show" {
+        if mac.argument(1) == "--show" && mac.argument(2) == "Notice" {
+            mac.on_main(t, c"notice:", mac.ns(core.guard.ask(.Quit, core.guard.Rule {})))
+        } else if mac.argument(1) == "--show" {
             let title = mac.argument(2)
             let shown = if title == "" { menu } else { mac.menu(title) }
             mac.menu_delegate(shown, t)

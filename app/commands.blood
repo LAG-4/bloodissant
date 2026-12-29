@@ -38,8 +38,10 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             // A ⌘V shortcut would catch the paste it is about to send.
             for k in a.keys { mac.hotkey_drop(k) }
             a.keys = []
-            send(a, "paste")
+            // Looked up here, as macOS only tells the main thread.
+            send(a, "paste|${mac.key_code(118) ?? 9}")
         }
+        "layout" => arrange(mut a, f[1])
         "color" => mac.pick_color(a.target, c"color:")
         "open" => mac.open_url(f[1])
         "copy" => mac.copy_text(f[1])
@@ -59,13 +61,23 @@ fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
     match f[0] {
         "links" => "links|${mac.clean_clipboard(mac.clipboard(), std.num.parse_i64(f[1]) ?? 0, core.settings.link_rules())}"
+        "side" => {
+            mac.go_side(f[1], (std.num.parse_i64(f[2]) ?? 0).to_i32(), std.num.parse_i64(f[3]) ?? 3)
+            job.clone()
+        }
+        "hover" => {
+            let skip = core.apps.Pids {}
+            for i in 4..f.len() { skip.ids.push(std.num.parse_i64(f[i]) ?? 0) }
+            mac.focus_under(std.num.parse_i64(f[1]) ?? 0, std.num.parse_f64(f[2]) ?? 0.0, std.num.parse_f64(f[3]) ?? 0.0, skip)
+            job.clone()
+        }
         "jiggle" => {
             mac.jiggle()
             job.clone()
         }
         "paste" => {
-            mac.paste_plain()
-            job.clone()
+            mac.paste_plain(std.num.parse_i64(f[1]) ?? 9)
+            "paste"
         }
         "finder" => if mac.set_finder_flag(f[1], f[2] == "1") { job.clone() } else { "!The Finder could not be restarted" }
         "eject" => {
