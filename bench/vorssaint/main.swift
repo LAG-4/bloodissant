@@ -112,3 +112,16 @@ let usb = USBDeviceSampler()
 time("USB devices", 50) { _ = usb.sample() }
 let rules = URLCleaning.rules(globalNames: "ref", siteNames: "example.com|q", disabledNames: "x.com|t")
 time("clean 1000 links", 50) { for _ in 0..<1000 { _ = URLCleaning.clean("https://www.youtube.com/watch?v=abc&si=xyz&utm_source=a&list=1", rules: rules) } }
+// Sums go into `sink`, so the compiler can't drop the work.
+var sink = 0.0
+time("1000 window layouts", 200) {
+    for i in 0..<1000 {
+        let r = WindowLayoutGeometry.rect(for: WindowLayoutAction.allCases[i % 41], current: CGRect(x: Double(i), y: 80, width: 900, height: 600), visibleFrame: CGRect(x: 0, y: 25, width: 1710, height: 1050), windowGap: 8, screenGap: 8, marginPercent: 5)
+        sink += r.minX + r.minY + r.width + r.height
+    }
+}
+let samples = ["max_tokens = 5 in the config file", "password: hunter2", "123e4567-e89b-12d3-a456-426614174000", "sk-abc123def456ghi789xyz", "A sentence of ordinary words that somebody copied from a page."]
+time("password check, 1000 texts", 50) { for i in 0..<1000 { sink += ClipboardHistorySensitiveText.looksSensitive(samples[i % 5]) ? 1 : 0 } }
+let page = (0..<40).map { RecognizedLine(text: "Line \($0) of the page", x: Double($0 % 3) / 4, y: 1 - Double($0 / 3) / 20) }
+time("joining 40 read lines", 500) { sink += Double(joinedRecognizedText(page, removingLineBreaks: true).utf8.count) }
+if sink < 0 { print("") }

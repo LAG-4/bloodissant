@@ -10,7 +10,7 @@ enum WindowServerSupport {
     static func onScreenWindowInfo() -> [[String: Any]] { [] }
     static func bounds(from: [String: Any]) -> CGRect? { nil } }
 enum DefaultsKey {
-    static let pinchZoomEnabled = "pinchZoomEnabled", pinchZoomModifier = "pinchZoomModifier", scrollInverterEnabled = "scrollInverterEnabled",
+    static let windowLayoutMarginPercent = "windowLayoutMarginPercent", pinchZoomEnabled = "pinchZoomEnabled", pinchZoomModifier = "pinchZoomModifier", scrollInverterEnabled = "scrollInverterEnabled",
         scrollInverterHorizontalEnabled = "scrollInverterHorizontalEnabled", scrollHorizontalEnabled = "scrollHorizontalEnabled",
         scrollHorizontalModifier = "scrollHorizontalModifier", linearScrollEnabled = "linearScrollEnabled", linearScrollLines = "linearScrollLines",
         scrollSpeedEnabled = "scrollSpeedEnabled", scrollSpeedModifier = "scrollSpeedModifier", scrollSpeedMultiplier = "scrollSpeedMultiplier",

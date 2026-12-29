@@ -42,6 +42,24 @@ pub fn live(pid: i32) -> u64 needs { mac.Mac } {
     check(mut bad, "a table cell with a picture of itself is text", mac.plain_text(mac.scratch_board([(TEXT, "2.4 GHz"), ("public.png", "x"), ("public.rtf", "x")])) == .Some("2.4 GHz"))
     check(mut bad, "a file isn't text", mac.plain_text(mac.scratch_board([(TEXT, "a.txt"), ("public.file-url", "file:///a.txt")])).is_none())
 
+    check(mut bad, "a copy is remembered", mac.copied(mac.scratch_board([(TEXT, "token = x")]), [], false) == .Some("token = x"))
+    check(mut bad, "a copy marked private isn't", mac.copied(mac.scratch_board([(TEXT, "x"), ("org.nspasteboard.ConcealedType", "")]), [], false).is_none())
+    check(mut bad, "nor one like a password, when asked", mac.copied(mac.scratch_board([(TEXT, "token = x")]), [], true).is_none())
+    check(mut bad, "a web address isn't a password", mac.copied(mac.scratch_board([(TEXT, "https://a.example/abc-123-def-456")]), [], true).is_some())
+
+    // Quick Look draws a page of text for the reader.
+    let _ = mac.run("/bin/sh", ["-c", "mkdir -p build/scan && echo '<body style=\"background:white;color:black;font:40px Helvetica\"><p>Quarterly report<p>Invoice 4821 is due' > build/scan/page.html && qlmanage -t -s 1200 -o build/scan build/scan/page.html"])
+    check(mut bad, "text in a picture is read", mac.read_picture("build/scan/page.html.png", false) == "Quarterly report\nInvoice 4821 is due")
+    check(mut bad, "and put on one line", mac.read_picture("build/scan/page.html.png", true) == "Quarterly report Invoice 4821 is due")
+
+    // Each display is set to the level it already has.
+    let lit = mac.lit_displays()
+    let kept = true
+    for d in lit { kept = kept && mac.light(d.id, d.level) }
+    let after = mac.lit_displays()
+    for i in 0..lit.len() { kept = kept && std.f64.abs(after[i].level - lit[i].level) < 0.01 }
+    check(mut bad, "brightness is read and set (${lit.len()} displays)", kept && !lit.is_empty())
+
     let before = mac.mic_levels()
     let saved: Vec<str> = []
     let all = mac.mics_mute(mut saved)

@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 v="${VORSSAINT:-../vorssaint-utils}/Sources"
 s="$v/Vorssaint/Services"
-mkdir -p build/oracle
+./oracle/cut.sh "$s"
 "${BLOOD:-blood}" build bench.main --release -o build/bench >/dev/null &
 port=$!
-swiftc -O -I "$v/VMStatisticsCompat" bench/vorssaint/{main,stubs}.swift "$s"/Metrics/{MetricFormat,NetworkSampler,NetworkProcessSupport,VMStatisticsDecoder,DiskSampler,DiskSupport,PowerSampler,BatteryTimeSupport,MaxCapacityProbe,TemperatureSensorSelector}.swift "$s"/{SystemInfo,BoundedProcessRunner,ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift "$s"/SystemMonitor/SMCClient.swift "$s"/FanControl/FanControlSupport.swift "$s"/PortManager/PortManagerSupport.swift "$s"/Metrics/USBDeviceSampler.swift "$v"/Vorssaint/Core/URLCleaning.swift -o build/bench-vorssaint
+swiftc -O -I "$v/VMStatisticsCompat" bench/vorssaint/{main,stubs}.swift "$s"/Metrics/{MetricFormat,NetworkSampler,NetworkProcessSupport,VMStatisticsDecoder,DiskSampler,DiskSupport,PowerSampler,BatteryTimeSupport,MaxCapacityProbe,TemperatureSensorSelector}.swift "$s"/{SystemInfo,BoundedProcessRunner,ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift "$s"/SystemMonitor/SMCClient.swift "$s"/FanControl/FanControlSupport.swift "$s"/PortManager/PortManagerSupport.swift "$s"/Metrics/USBDeviceSampler.swift "$v"/Vorssaint/Core/URLCleaning.swift build/oracle/{geometry,text}.swift -o build/bench-vorssaint
 wait $port
 if [[ "${1:-}" == check ]]; then
     build/bench-vorssaint > build/oracle/bench-v.txt &

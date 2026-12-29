@@ -71,6 +71,21 @@ pub fn main() -> u8 {
         time("USB devices", 50, { => let _ = mac.usb() })
         let rules = core.links.rules("ref", "example.com|q", "x.com|t")
         time("clean 1000 links", 50, { => for _ in 0..1000 { let _ = mac.clean_link("https://www.youtube.com/watch?v=abc&si=xyz&utm_source=a&list=1", rules) } })
+        // Sums go into `sink`, so the compiler can't drop the work.
+        let sink = 0.0
+        let layouts = core.layout.actions()
+        time("1000 window layouts", 200, { =>
+            for i in 0..1000 {
+                let r = layouts[i % 41].frame(core.layout.Rect { x: i.to_f64(), y: 80.0, w: 900.0, h: 600.0 }, core.layout.Rect { x: 0.0, y: 25.0, w: 1710.0, h: 1050.0 }, core.layout.Room { between: 8.0, edge: 8.0, margin: 5.0 })
+                sink += r.x + r.y + r.w + r.h
+            }
+        })
+        let samples = ["max_tokens = 5 in the config file", "password: hunter2", "123e4567-e89b-12d3-a456-426614174000", "sk-abc123def456ghi789xyz", "A sentence of ordinary words that somebody copied from a page."]
+        time("password check, 1000 texts", 50, { => for i in 0..1000 { if mac.secret(samples[i % 5]) { sink += 1.0 } } })
+        let page: Vec<core.scan.Line> = []
+        for i in 0..40 { page.push(core.scan.Line { text: "Line $i of the page", x: (i % 3).to_f64() / 4.0, y: 1.0 - (i / 3).to_f64() / 20.0 }) }
+        time("joining 40 read lines", 500, { => sink += core.scan.join(page, true).len().to_f64() })
+        if sink < 0.0 { say("") }
         0
     }
 }
