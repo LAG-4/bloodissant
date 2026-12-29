@@ -1,0 +1,84 @@
+/// The emoji picker's order and extra words.
+namespace core.emoji
+
+/// The well known ones, shown first.
+const POPULAR: str = r#"😀 😃 😄 😁 😆 😅 🤣 😂 🙂 🙃 😉 😊 😍 🥰 😘 😗 😜 🤪 🤔 🤗 🤩 🥳 😎 🤓
+😐 😑 😶 🙄 😏 😥 😮 😴 😌 😔 😪 🤤 😭 😢 😤 😠 😡 🤬 🤯 😳 🥺 😱 😨 😰
+💀 ☠️ 🙏 👍 👎 👌 🤌 ✌️ 🤞 🤟 🤘 👏 🙌 👐 💪 🫶 👋 🤝 ✍️ 💅 👀 🧠 🫀 🦾
+🦿 👣 ❤️ 🧡 💛 💚 💙 💜 🖤 🤍 💔 ❣️ 💕 💞 🔥 ✨ ⭐️ 🌟 💫 ⚡️ ☀️ 🌤 ☁️ 🌧
+⛈ ❄️ 🎉 🎊 🎁 🎂 🍰 🍕 🍔 🍟 🌮 🍣 🍎 🍌 ☕️ 🍺 🍻 🥂 🍷 🧉 🥤 🍫 🍪 🍩
+🥐 🧀 🚀 ✈️ 🚗 🚕 🚲 🛴 🏠 🏢 🌍 🌎 🌏 🗺 💻 🖥 ⌨️ 🖱 📱 ⌚️ 🎧 📷 🔋 💾
+🖨 📡 📁 📂 📄 📌 📎 🔖 🔍 🔒 🔓 🔑 🛠 ⚙️ ✅ ❌ ⚠️ ❓ ❗️ 💡 🔔 🔕 ♻️ 🆗
+🆕 🔝 🐶 🐱 🐭 🐰 🦊 🐻 🐼 🐨 🦁 🐮 🐷 🐸 🌱 🌲 🌳 🌴 🌵 🌷 🌸 🌹 🌺 🌻
+🍀 🍁 ⏰ ⏳ 📅 📈 📉 📊 💰 💳 🏆 🥇 🎯 🧩"#
+/// Words people type that aren't in Unicode's names.
+const WORDS: str = r#"😂 haha lol roflmao laugh laughing tears funny
+🤣 haha lol rofl roflmao laugh laughing funny
+😊 happy smile blush
+🥰 love affection hearts
+😘 kiss love
+😎 cool sunglasses
+🤔 think thinking hmm
+🙄 eyeroll whatever
+😭 cry crying sad sob
+🥺 please pleading puppy eyes
+😡 angry mad rage
+🤬 swear cursing angry
+🤷 idk shrug whatever
+💀 dead death dying skeleton halloween
+☠️ dead death danger poison pirate
+🙏 appreciate please thanks thank thx you pray prayer high five
+👍 yes good approve like okay
+👎 no bad disapprove dislike
+👌 okay perfect good
+👏 clap applause congrats congratulations
+🙌 hooray celebrate praise
+🫶 love heart hands
+👀 look looking eyes see
+❤️ love heart red
+💔 heartbreak broken heart sad
+🔥 fire hot lit trending
+✨ sparkle sparkles magic clean
+🎉 party celebrate celebration congrats congratulations
+✅ check done yes complete success
+❌ cross no wrong error fail
+⚠️ warning caution alert
+💡 idea lightbulb tip
+🚀 launch ship rocket fast"#
+
+pub fn popular() -> Vec<str> {
+    let out: Vec<str> = []
+    for line in POPULAR.lines() { for e in line.split(" ") { if e != "" { out.push(marked(e)) } } }
+    out
+}
+/// Without the mark that asks for color.
+pub fn bare(e: str) -> str {
+    let out = ""
+    for c in e.chars() { if c != 0xFE0F && c != 0xFE0E { out.push_char(c) } }
+    out
+}
+/// The same emoji, asking to be drawn in color. The mark does no harm where it isn't needed.
+fn marked(e: str) -> str {
+    let n: u64 = 0
+    let first: u32 = 0
+    for c in e.chars() {
+        if n == 0 { first = c + 0 }
+        n += 1
+    }
+    if n == 1 && first < 0x1F600 { "$e\u{FE0F}" } else { e.clone() }
+}
+pub fn words(e: str) -> str {
+    let want = bare(e)
+    for line in WORDS.lines() {
+        let f = line.split(" ")
+        if bare(f[0]) == want { return line[f[0].len() + 1..line.len()].clone() }
+    }
+    ""
+}
+/// Where emoji live. macOS says which characters in here are ones.
+pub fn ranges() -> Vec<(u32, u32)> { [(0xA9, 0xAE), (0x203C, 0x3299), (0x1F004, 0x1FAFF)] }
+/// Skin tones, hair and flag letters mean nothing alone.
+pub fn part_only(e: str) -> bool {
+    for c in e.chars() { return (c >= 0x1F3FB && c <= 0x1F3FF) || (c >= 0x1F1E6 && c <= 0x1F1FF) || (c >= 0x1F9B0 && c <= 0x1F9B3) }
+    true
+}

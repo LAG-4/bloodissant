@@ -1,0 +1,52 @@
+/// Which files the search panel offers.
+namespace core.files
+
+/// Spotlight's question for names that hold every word typed.
+pub fn query(typed: str) -> str {
+    if std.text.char_count(std.text.trim(typed)) < 2 { return "" }
+    let out = ""
+    for w in typed.split(" ") {
+        let t = std.text.trim(w)
+        if t == "" { continue }
+        if out != "" { out.push(" && ") }
+        out.push("kMDItemFSName == \"*")
+        for c in t.chars() {
+            if c == '\\' || c == '"' || c == '*' || c == '?' { out.push("\\") }
+            out.push_char(c)
+        }
+        out.push("*\"cd")
+    }
+    out
+}
+/// In or under a folder whose name starts with a dot.
+pub fn hidden(path: str) -> bool { path.contains("/.") }
+/// The folders above a file, without the file.
+pub fn parents(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..path.len() { if path.byte(i) == '/' { out.push(path[0..i].clone()) } }
+    out
+}
+/// Folders full of what programs made. Names are whole, or an ending such as `*.log`.
+pub const NOISE: [str; 6] = ["node_modules", ".git", "DerivedData", "Pods", ".build", "vendor"]
+pub fn ignored(path: str, skip: Vec<str>) -> bool {
+    let parts = std.text.lower(path).split("/")
+    let name = parts[parts.len() - 1].clone()
+    for s in skip {
+        let w = std.text.lower(std.text.trim(s))
+        if w == "" { continue }
+        for p in parts { if p == w { return true } }
+        if w.starts_with("*.") && name.ends_with(w[1..w.len()]) { return true }
+        if w.starts_with(".") && !w.contains("/") && name != w && name.ends_with(w) { return true }
+    }
+    false
+}
+pub fn name(path: str) -> str {
+    let f = path.split("/")
+    f[f.len() - 1].clone()
+}
+/// The folder a file is in, with the home folder as ~.
+pub fn folder(path: str, home: str) -> str {
+    let up = path[0..path.len() - name(path).len()].clone()
+    if up.len() > 1 { up = up[0..up.len() - 1].clone() }
+    if up == home || up.starts_with("$home/") { "~${up[home.len()..up.len()]}" } else { up }
+}
