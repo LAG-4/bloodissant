@@ -1,0 +1,82 @@
+/// Settings, stored under the names Vorssaint uses.
+namespace core.settings
+
+/// Where settings live. The app reads NSUserDefaults; tests read a map. `.None` means never set.
+pub service Store {
+    fn flag(key: str) -> Option<bool>;
+    fn int(key: str) -> Option<i64>;
+    fn text(key: str) -> Option<str>;
+}
+
+pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? false }
+
+pub struct Toggle { pub key: str, pub title: str }
+pub enum Values { Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, Range { lo: i64, hi: i64, default: i64 } }
+/// A setting with a value, shown as a submenu under the toggle it belongs to.
+pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
+
+pub fn scroll_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "scrollInverterEnabled", title: "Invert vertical scrolling" }
+        Toggle { key: "scrollInverterHorizontalEnabled", title: "Invert horizontal scrolling" }
+        Toggle { key: "linearScrollEnabled", title: "Linear scrolling" }
+        Toggle { key: "scrollHorizontalEnabled", title: "Scroll sideways while holding a key" }
+        Toggle { key: "scrollSpeedEnabled", title: "Scroll faster while holding a key" }
+        Toggle { key: "pinchZoomEnabled", title: "Pinch Zoom" }
+    ]
+}
+
+pub fn scroll_choices() -> Vec<Choice> {
+    [
+        Choice { key: "linearScrollLines", title: "Lines per step", owner: "linearScrollEnabled", values: .Range { lo: 1, hi: 10, default: 3 } }
+        Choice { key: "scrollHorizontalModifier", title: "Sideways key", owner: "scrollHorizontalEnabled", values: .Keys { keys: [.Shift, .Option, .Control, .Command], default: .Shift } }
+        Choice { key: "scrollSpeedModifier", title: "Faster key", owner: "scrollSpeedEnabled", values: .Keys { keys: [.Shift, .Option, .Control, .Command], default: .Option } }
+        Choice { key: "scrollSpeedMultiplier", title: "Speed", owner: "scrollSpeedEnabled", values: .Range { lo: 2, hi: 15, default: 3 } }
+        Choice { key: "pinchZoomModifier", title: "Zoom key", owner: "pinchZoomEnabled", values: .Keys { keys: [.Option, .Control, .Command], default: .Control } }
+    ]
+}
+
+/// A stored key name, or `missing` when nothing was ever stored. Unreadable text falls back to `bad`.
+fn key_of(name: str, missing: core.wheel.Key, bad: Option<core.wheel.Key>) -> Option<core.wheel.Key> needs { Store } {
+    if Store.text(name) is .Some(s) {
+        let k = core.wheel.Key.parse(s)
+        return if k.is_some() { k } else { bad }
+    }
+    .Some(missing)
+}
+
+pub fn wheel() -> core.wheel.Prefs needs { Store } {
+    let zoom: Option<core.wheel.Key> = .None
+    if on("pinchZoomEnabled") {
+        // Shift can't zoom: macOS already turns Shift-wheel sideways.
+        zoom = key_of("pinchZoomModifier", .Control, .None)
+        if zoom == .Some(core.wheel.Key.Shift) { zoom = .None }
+    }
+    core.wheel.Prefs {
+        flip_v: on("scrollInverterEnabled")
+        flip_h: on("scrollInverterHorizontalEnabled")
+        sideways: if on("scrollHorizontalEnabled") { key_of("scrollHorizontalModifier", .Shift, .Some(.Shift)) } else { .None }
+        zoom
+        linear: if on("linearScrollEnabled") { core.wheel.lines(Store.int("linearScrollLines") ?? 0) } else { 0 }
+        fast: if on("scrollSpeedEnabled") { key_of("scrollSpeedModifier", .Option, .Some(.Option)) } else { .None }
+        times: core.wheel.speed(Store.int("scrollSpeedMultiplier") ?? 0)
+    }
+}
+
+pub fn key_name(k: core.wheel.Key) -> str { match k { .Shift => "shift", .Option => "option", .Control => "control", .Command => "command" } }
+pub fn key_title(k: core.wheel.Key) -> str { match k { .Shift => "Shift", .Option => "Option", .Control => "Control", .Command => "Command" } }
+
+/// Index of the option in use.
+pub fn chosen(c: Choice) -> Option<u64> needs { Store } {
+    match c.values {
+        .Range { lo, hi, default } => {
+            let n = Store.int(c.key) ?? 0
+            .Some((std.num.clamp(if n == 0 { default } else { n }, lo, hi) - lo).to_u64())
+        }
+        .Keys { keys, default } => {
+            let k: Option<core.wheel.Key> = if Store.text(c.key) is .Some(s) { core.wheel.Key.parse(s) } else { .Some(default) }
+            for i in 0..keys.len() { if k == .Some(keys[i]) { return .Some(i) } }
+            .None
+        }
+    }
+}

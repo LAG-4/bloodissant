@@ -1,0 +1,32 @@
+namespace core.settings
+
+layer Fixed(m: view Map<str, str>): Store {
+    fn flag(key: str) -> Option<bool> { if m.get_view(key) is .Some(v) { .Some(v == "1") } else { .None } }
+    fn int(key: str) -> Option<i64> { if m.get_view(key) is .Some(v) { .Some(std.num.parse_i64(v) ?? 0) } else { .None } }
+    fn text(key: str) -> Option<str> { m.lookup(key) }
+}
+
+test "nothing runs until it is turned on" {
+    let m: Map<str, str> = Map.new()
+    provide { Fixed(m) } { assert !wheel().wanted() }
+}
+
+test "defaults and bad values match Vorssaint" {
+    let m: Map<str, str> = Map.new()
+    for k in ["scrollHorizontalEnabled", "scrollSpeedEnabled", "pinchZoomEnabled", "linearScrollEnabled"] { m.insert(k.clone(), "1") }
+    provide { Fixed(m) } {
+        let p = wheel()
+        assert p.sideways == .Some(core.wheel.Key.Shift) && p.fast == .Some(core.wheel.Key.Option) && p.zoom == .Some(core.wheel.Key.Control)
+        assert p.linear == 3 && p.times == 3
+    }
+    for k in ["scrollHorizontalModifier", "scrollSpeedModifier", "pinchZoomModifier"] { m.insert(k.clone(), "banana") }
+    m.insert("linearScrollLines", "500")
+    m.insert("scrollSpeedMultiplier", "1")
+    provide { Fixed(m) } {
+        let p = wheel()
+        assert p.sideways == .Some(core.wheel.Key.Shift) && p.fast == .Some(core.wheel.Key.Option) && p.zoom.is_none()
+        assert p.linear == 10 && p.times == 2
+    }
+    m.insert("pinchZoomModifier", "shift")
+    provide { Fixed(m) } { assert wheel().zoom.is_none() }
+}

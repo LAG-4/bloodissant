@@ -1,0 +1,41 @@
+/// Which wheel events entered at the hardware stage. Screen Sharing and VNC post theirs further down, already
+/// scrolled the controlling Mac's way, and those are left alone.
+namespace core.stamp
+
+/// Events read in mach ticks at the hardware stage or in nanoseconds when posted; Apple Silicon ticks are 125/3 ns.
+@derive(Copy)
+pub struct Timebase { pub numer: u64, pub denom: u64 }
+
+fn gap(a: u64, b: u64) -> u64 { if a >= b { a - b } else { b - a } }
+
+pub fn from_ticks(ticks: u64, t: Timebase) -> u64 {
+    if t.denom == 0 || t.numer == 0 { return ticks }
+    let whole = ticks / t.denom
+    let part = (ticks % t.denom) * t.numer / t.denom
+    if whole > (std.u64.MAX - part) / t.numer { std.u64.MAX } else { whole * t.numer + part }
+}
+
+/// Of the two readings, the one nearer to now is the unit the event carries.
+pub fn nanos(raw: u64, now_ticks: u64, t: Timebase) -> u64 {
+    if t.numer == t.denom || t.denom == 0 { return raw }
+    let ticks = from_ticks(raw, t)
+    let now = from_ticks(now_ticks, t)
+    if gap(raw, now) <= gap(ticks, now) { raw } else { ticks }
+}
+
+const SLACK_NS: u64 = 1000
+
+pub struct Ledger { seen: [u64; 256] = [0; 256], next: u64 = 0, pub watching: bool = false }
+
+pub fn Ledger.note(mut l: Ledger, ns: u64) {
+    l.seen[l.next] = ns
+    l.next = (l.next + 1) % 256
+}
+
+/// Hardware events carry source process 0. While nothing watches, every event counts as local.
+pub fn Ledger.passed(l: Ledger, ns: u64, source: i64) -> bool {
+    if !l.watching || source == 0 { return true }
+    if ns == 0 { return false }
+    for s in l.seen { if s != 0 && gap(s, ns) <= SLACK_NS { return true } }
+    false
+}

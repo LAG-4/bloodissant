@@ -224,3 +224,42 @@ pub fn apply(mut w: Wheel, p: Prefs, spot: Spot, mut carry: Carry) -> Verdict {
     }
     .Pass
 }
+
+fn code(k: Option<Key>) -> u64 {
+    if k is .Some(key) { match key { .Shift => 1, .Option => 2, .Control => 3, .Command => 4 } } else { 0 }
+}
+fn decode(n: u64) -> Option<Key> {
+    match n & 7 { 1 => .Some(.Shift), 2 => .Some(.Option), 3 => .Some(.Control), 4 => .Some(.Command), _ => .None }
+}
+/// Every setting in one word, so the main thread can hand them to the input thread with one atomic store.
+pub fn Prefs.pack(p: Prefs) -> u64 {
+    let v: u64 = if p.flip_v { 1 } else { 0 }
+    let h: u64 = if p.flip_h { 2 } else { 0 }
+    v | h | code(p.sideways) << 2 | code(p.zoom) << 5 | code(p.fast) << 8 | p.linear.to_u64() << 12 | p.times.to_u64() << 16
+}
+pub fn Prefs.unpack(n: u64) -> Prefs {
+    Prefs {
+        flip_v: (n & 1) != 0, flip_h: (n & 2) != 0, sideways: decode(n >> 2), zoom: decode(n >> 5), fast: decode(n >> 8)
+        linear: ((n >> 12) & 15).to_i64(), times: ((n >> 16) & 15).to_i64()
+    }
+}
+
+/// A pinch in progress. AppKit latches a gesture to the view it began over, so moving the pointer or changing
+/// the key ends one and begins another.
+@derive(Copy)
+pub struct Pinch { pub key: Option<Key> = .None, pub x: f64 = 0.0, pub y: f64 = 0.0 }
+@derive(Copy, Eq, Show)
+pub struct PinchStep { pub ends: bool, pub begins: bool }
+
+pub fn Pinch.at(mut p: Pinch, key: Key, x: f64, y: f64) -> PinchStep {
+    let changed = p.key != .Some(key) || p.x != x || p.y != y
+    let ends = changed && p.key.is_some()
+    p = Pinch { key: .Some(key), x, y }
+    PinchStep { ends, begins: changed }
+}
+/// Whether a pinch was open. Its position stays readable, for the closing event.
+pub fn Pinch.end(mut p: Pinch) -> bool {
+    let open = p.key.is_some()
+    p.key = .None
+    open
+}
