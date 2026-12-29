@@ -1,0 +1,63 @@
+namespace parity
+
+fn pairs(s: str) -> Vec<core.hyper.Pair> {
+    let out: Vec<core.hyper.Pair> = []
+    if s == "-" { return out }
+    for one in s.split(",") {
+        let f = one.split(">")
+        out.push(core.hyper.Pair { from: std.num.parse_u64(f[0]) ?? 0, to: std.num.parse_u64(f[1]) ?? 0 })
+    }
+    out
+}
+fn pairs_text(t: Vec<core.hyper.Pair>) -> str {
+    let out = ""
+    for p in t { out.push("${if out == "" { "" } else { "," }}${p.from}>${p.to}") }
+    if out == "" { "-" } else { out }
+}
+fn alone_text(a: core.hyper.Alone) -> str { match a { .Nothing => "none", .Caps => "capsLock", .Input => "inputSource", .Escape => "escape" } }
+/// The super key's hold, tables, modifiers and input sources.
+pub fn hyper(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    let hold = core.hyper.Hold {}
+    for line in all.lines() {
+        let f = line.split(" ")
+        let want = ""
+        let got = ""
+        match f[0] {
+            "R" => {
+                hold.drop()
+                continue
+            }
+            "H" => {
+                let at = std.num.parse_u64(f[4]) ?? 0
+                want = "${f[5]} ${f[6]} ${f[10]}"
+                let e: core.hyper.Event = match f[1] { "D" => .Down { again: f[2] == "1", others: f[3] == "1", at }, "U" => .Up { at }, "O" => .Other, "M" => .Modifier, _ => .Source }
+                let act = match hold.turn(e) { .Swallow => "swallow", .Add => "add", .Pass => "pass", .Fix => "fix", .Alone { long, repeated } => "alone${if long { "1" } else { "0" }}${if repeated { "1" } else { "0" }}" }
+                got = "$act ${if hold.held { "1" } else { "0" }} ${alone_text(core.hyper.alone(f[7]).after(f[8] == "1", f[9] == "1"))}"
+            }
+            "T" => {
+                want = "${f[4]} ${f[5]}"
+                let s = core.hyper.source(f[1])
+                let t = pairs(f[3])
+                let next = core.hyper.with_ours(t, s)
+                got = "${if core.hyper.taken(t, s, f[2] == "1") { "taken" } else if core.hyper.same(t, next) { "same" } else { pairs_text(next) }} ${pairs_text(core.hyper.without(t, s))}"
+            }
+            _ => {
+                let stored = if f[1] == "-" { "" } else { f[1].clone() }
+                want = "${f[2]} ${f[3]} ${f[6]} ${f[7]}"
+                let m = core.hyper.modifiers(stored)
+                let ids: Vec<str> = if f[5] == "-" { [] } else { f[5].clone().split(",") }
+                let s = match core.hyper.source(stored) { .Caps => "capsLock", .Command => "rightCommand", .Option => "rightOption", .Control => "rightControl", .Shift => "rightShift" }
+                got = "$m ${core.hyper.modifiers_text(m)} ${core.hyper.next_source(f[4], ids) ?? "-"} $s"
+            }
+        }
+        n += 1
+        if want != got {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("differs: '$line' got $got") }
+        }
+    }
+    std.sys.Stdio.eprintln("hyper: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

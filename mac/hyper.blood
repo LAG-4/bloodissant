@@ -1,0 +1,343 @@
+/// The super key's keyboard side. Each keyboard keeps its own table of keys that stand for others; ours is written down
+/// before it goes in and taken out again when the feature stops, even if the app is killed.
+namespace mac
+
+pub extern service Keys {
+    @c_symbol("bl_hyper") fn hyper_tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    @c_symbol("bl_keyboards") fn changed() -> std.ffi.CFn<fn(u64, i32, Obj, Obj) -> ()>;
+    fn down(state: i32, code: u16) -> bool = "CGEventSourceKeyState";
+    fn lock(conn: u32, which: i32, mut on: bool) -> i32 = "IOHIDGetModifierLockState";
+    fn set_lock(conn: u32, which: i32, on: bool) -> i32 = "IOHIDSetModifierLockState";
+    fn sources(filter: Obj, all: bool) -> Obj = "TISCreateInputSourceList";
+    fn source() -> Obj = "TISCopyCurrentKeyboardInputSource";
+    fn use_source(s: Obj) -> i32 = "TISSelectInputSource";
+}
+
+/// What the super key does, for the input thread.
+@derive(Copy)
+pub struct HyperPrefs { pub on: bool = false, pub source: core.hyper.Source = .Caps, pub adds: u64 = 0, pub alone: core.hyper.Alone = .Nothing }
+
+linear struct Hyper { p: HyperPrefs, hold: core.hyper.Hold = core.hyper.Hold {}, base: core.stamp.Timebase, check: u64 = 0, to: Obj, tap: Obj = NIL, clicks: Obj = NIL }
+/// How long a hold is believed before asking the keyboard whether the key is still down.
+const HELD_NS: u64 = 3000000000
+
+fn on_hyper(mut h: Hyper, kind: u32, e: Obj) -> bool needs { Rt, Ev, Ax } {
+    let what: core.hyper.Event = match kind {
+        KEY_DOWN | KEY_UP => if Ev.get_i(e, F_KEY) != core.hyper.F18_CODE { .Other } else {
+            let at = core.stamp.nanos(Ev.stamp(e), Ev.ticks(), h.base)
+            if kind == KEY_DOWN { .Down { again: Ev.get_i(e, F_REPEAT) != 0, others: Ev.flags(e) & core.hyper.ALL != 0, at } } else { .Up { at } }
+        }
+        FLAGS_CHANGED => if Ev.get_i(e, F_KEY) == h.p.source.code() { .Source } else { .Modifier }
+        _ => .Other
+    }
+    let was = h.hold.held
+    let act = h.hold.turn(what)
+    if h.hold.held && !was { h.check = clock(h.base) + HELD_NS } else if !h.hold.held { h.check = 0 }
+    match act {
+        .Pass => { return true }
+        .Add => {
+            Ev.set_flags(e, Ev.flags(e) | h.p.adds)
+            return true
+        }
+        .Swallow => {}
+        .Fix => tell_app(h.to, "hyper|raw|${if Ev.flags(e) & 0x10000 != 0 { "1" } else { "0" }}")
+        .Alone { long, repeated } => match h.p.alone.after(long, repeated) {
+            .Nothing => {}
+            // After the taps at the hardware stage, so this one doesn't see it.
+            .Escape => for down in [true, false] {
+                let k = Ax.key(NIL, 53, down)
+                if k.ok() {
+                    Ev.set_flags(k, 0)
+                    Ev.post(STAGE_SESSION, k)
+                    Ev.release(k)
+                }
+            }
+            .Caps => tell_app(h.to, "hyper|caps")
+            .Input => tell_app(h.to, "hyper|input")
+        }
+    }
+    false
+}
+/// Hands the app a command from the input thread, which has no pool of its own.
+fn tell_app(to: Obj, command: str) needs { Rt } {
+    let pool = Rt.pool()
+    on_main(to, c"command:", ns(command))
+    Rt.drain(pool)
+}
+@c_fn("bl_hyper")
+pub fn hyper_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Rt, Ev, Ax } {
+        let h = std.hot.box_take<Hyper>(user)
+        let keep = true
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            h.hold.drop()
+            h.check = 0
+            if h.tap.ok() { Ev.tap_enable(h.tap, true) }
+            if h.clicks.ok() { Ev.tap_enable(h.clicks, true) }
+        } else { keep = on_hyper(mut h, kind, e) }
+        std.hot.box_put<Hyper>(user, move h)
+        if keep { e } else { NIL }
+    }
+}
+fn end_hyper(id: u64) needs { Ev } {
+    let h = std.hot.box_into_inner<Hyper>(id)
+    detach(h.tap)
+    detach(h.clicks)
+    let Hyper { .. } = move h
+}
+fn set_hyper(id: u64, p: HyperPrefs, to: Obj, l: Obj, mode: Obj) -> u64 needs { Ev, Keys } {
+    if !p.on {
+        if id != 0 { end_hyper(id) }
+        return 0
+    }
+    if id != 0 {
+        let h = std.hot.box_take<Hyper>(id)
+        h.p = p
+        std.hot.box_put<Hyper>(id, move h)
+        return id
+    }
+    let made: u64 = match std.hot.try_box_new<Hyper>(Hyper { p, base: timebase(), to }) { .Ok(n) => n, .Err(h) => {
+        let Hyper { .. } = move h
+        return 0
+    } }
+    // Last at the hardware stage, so the filters for worn keys come first.
+    let tap = Ev.tap_create(STAGE_HID, 1, 0, KEY_MASK | 1 << FLAGS_CHANGED.to_u64(), Keys.hyper_tap(), made)
+    if !tap.ok() {
+        end_hyper(made)
+        return 0
+    }
+    // Clicks count as a use of the key too, and get its modifiers.
+    let clicks = Ev.tap_create(STAGE_HID, 0, 0, 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() | 1 << OTHER_DOWN.to_u64(), Keys.hyper_tap(), made)
+    let h = std.hot.box_take<Hyper>(made)
+    h.tap = tap
+    h.clicks = clicks
+    std.hot.box_put<Hyper>(made, move h)
+    attach(tap, l, mode)
+    if clicks.ok() { attach(clicks, l, mode) }
+    made
+}
+/// Seconds until a hold has to be looked at. A release that got lost would leave every key with modifiers.
+fn hyper_due(id: u64) -> f64 needs { Ev, Keys } {
+    if id == 0 { return 1e9 }
+    let h = std.hot.box_take<Hyper>(id)
+    let wait = 1e9
+    if h.check != 0 {
+        let now = clock(h.base)
+        if now >= h.check {
+            if Keys.down(1, core.hyper.F18_CODE.to_u16()) { h.check = now + HELD_NS } else {
+                h.hold.drop()
+                h.check = 0
+            }
+        }
+        if h.check != 0 { wait = (h.check - now).to_f64() / 1e9 }
+    }
+    std.hot.box_put<Hyper>(id, move h)
+    wait
+}
+
+@c_fn("bl_keyboards")
+pub fn keyboards_changed(target: u64, _result: i32, _from: Obj, _device: Obj) { provide { Rt } { on_main(Obj { raw: target }, c"keyboards:", NIL) } }
+/// Tells `target` by `keyboards:` when a keyboard arrives. `mice_unwatch` ends it.
+pub fn keyboards_watch(target: Obj) -> Obj needs { Rt, Mice, Keys, Power } {
+    let m = Mice.manager(NIL, 0)
+    if !m.ok() { return NIL }
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), boxed(1), ns("DeviceUsagePage"))
+    Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), boxed(6), ns("DeviceUsage"))
+    Mice.matching(m, d)
+    Mice.on_arrival(m, Keys.changed(), target.raw)
+    Mice.schedule(m, Power.main_loop(), ns("kCFRunLoopDefaultMode"))
+    m
+}
+
+const KEY_NOTES: str = "superKeyRecovery"
+const TABLE: str = "UserKeyMapping"
+const FROM: str = "HIDKeyboardModifierMappingSrc"
+const TO: str = "HIDKeyboardModifierMappingDst"
+@derive(Copy)
+struct Board { device: Obj, id: u64 }
+/// Every keyboard, leaving out mice and remotes that can also send keys.
+fn boards(client: Obj) -> (Obj, Vec<Board>) needs { Rt, Mice, Ev } {
+    let list = Mice.devices(client)
+    let out: Vec<Board> = []
+    if is_list(list) {
+        for i in 0..count(list) {
+            let d = at(list, i)
+            if !Mice.is(d, 1, 6) || kept(d, "PrimaryUsagePage") != .Some((1, false)) || kept(d, "PrimaryUsage") != .Some((6, false)) { continue }
+            let id = number(Mice.id(d)) ?? 0
+            if id != 0 { out.push(Board { device: d, id: id.to_u64() }) }
+        }
+    }
+    (list, out)
+}
+/// `.None` when the table can't be read, which must not pass for an empty one.
+fn key_table(d: Obj) -> Option<Vec<core.hyper.Pair>> needs { Rt, Mice, Ev } {
+    let v = Mice.get(d, ns(TABLE))
+    if !v.ok() { return .Some([]) }
+    let out: Vec<core.hyper.Pair> = []
+    let fine = is_list(v)
+    if fine {
+        for i in 0..count(v) {
+            let a = number(field(at(v, i), FROM))
+            let b = number(field(at(v, i), TO))
+            if a is .Some(x) { if b is .Some(y) { out.push(core.hyper.Pair { from: x.to_u64(), to: y.to_u64() }) } else { fine = false } } else { fine = false }
+        }
+    }
+    Ev.release(v)
+    if fine { .Some(out) } else { .None }
+}
+fn put_table(d: Obj, t: Vec<core.hyper.Pair>) -> bool needs { Rt, Mice, Ev } {
+    let all: Vec<Obj> = []
+    for p in t {
+        let one = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+        Rt.v_oo(one, Rt.sel(c"setObject:forKey:"), boxed(p.from.to_i64()), ns(FROM))
+        Rt.v_oo(one, Rt.sel(c"setObject:forKey:"), boxed(p.to.to_i64()), ns(TO))
+        all.push(one)
+    }
+    if !Mice.set(d, ns(TABLE), array(all)) { return false }
+    for wait in [0u32, 20000] {
+        if wait > 0 { let _ = Ev.usleep(wait) }
+        if key_table(d) is .Some(now) { if core.hyper.same(now, t) { return true } }
+    }
+    false
+}
+
+/// Keyboards that hold our mapping since the Mac started, and the key it was for.
+fn key_notes(boot: u64) -> Vec<(u64, str)> needs { core.settings.Store } {
+    let out: Vec<(u64, str)> = []
+    for s in core.settings.Store.list(KEY_NOTES) {
+        let f = s.split("\t")
+        if f.len() == 3 && (std.num.parse_u64(f[0]) ?? 0) == boot { out.push((std.num.parse_u64(f[1]) ?? 0, f[2].clone())) }
+    }
+    out
+}
+fn write_key_notes(boot: u64, all: Vec<(u64, str)>) needs { Rt } {
+    let list: Vec<str> = []
+    for (id, s) in all { list.push("$boot\t$id\t$s") }
+    if list.is_empty() { drop_key(KEY_NOTES) } else { save_list(KEY_NOTES, list) }
+}
+
+@derive(Copy, Eq)
+pub enum Mapped { Done, Nobody, Taken, Refused }
+/// Makes every keyboard send F18 for this key. Nothing changes on any of them when one already has another use for it.
+pub fn map_keys(name: str) -> Mapped needs { Rt, Mice, Ev, Boot, core.settings.Store } {
+    let s = core.hyper.source(name)
+    let boot = Boot.time()
+    for (_, old) in key_notes(boot) { if old != name && !unmap_keys() { return .Refused } }
+    let notes = key_notes(boot)
+    let client = Mice.client(NIL)
+    if !client.ok() { return .Refused }
+    let (list, all) = boards(client)
+    let again = false
+    for b in all { for (id, _) in notes { if id == b.id { again = true } } }
+    let out: Mapped = if all.is_empty() { .Nobody } else { .Done }
+    let todo: Vec<(Board, Vec<core.hyper.Pair>)> = []
+    for b in all {
+        if key_table(b.device) is .Some(t) {
+            if core.hyper.taken(t, s, again) { out = .Taken }
+            if !t.contains(core.hyper.Pair { from: s.usage(), to: core.hyper.F18 }) { todo.push((b, t.clone())) }
+        } else if out == .Done { out = .Refused }
+    }
+    if out == .Done {
+        for (b, t) in todo {
+            let known = false
+            for (id, _) in notes { if id == b.id { known = true } }
+            if !known {
+                notes.push((b.id, name.clone()))
+                write_key_notes(boot, notes)
+            }
+            if !put_table(b.device, core.hyper.with_ours(t, s)) { out = .Refused }
+        }
+    }
+    if list.ok() { Ev.release(list) }
+    Ev.release(client)
+    out
+}
+/// Takes our mapping out of every keyboard that has it. Returns whether none is left.
+pub fn unmap_keys() -> bool needs { Rt, Mice, Ev, Boot, core.settings.Store } {
+    let boot = Boot.time()
+    let notes = key_notes(boot)
+    if notes.is_empty() { return true }
+    let client = Mice.client(NIL)
+    if !client.ok() { return false }
+    let (list, all) = boards(client)
+    let left: Vec<(u64, str)> = []
+    for (id, name) in notes {
+        let s = core.hyper.source(name)
+        // A keyboard that has gone took its table with it, and its number isn't given out again.
+        for b in all {
+            if b.id != id { continue }
+            let gone = false
+            if key_table(b.device) is .Some(t) {
+                let rest = core.hyper.without(t, s)
+                gone = rest.len() == t.len() || put_table(b.device, rest)
+            }
+            if !gone { left.push((id, name.clone())) }
+        }
+    }
+    write_key_notes(boot, left)
+    if list.ok() { Ev.release(list) }
+    Ev.release(client)
+    left.is_empty()
+}
+pub const RESTORE_KEYS: str = "--restore-keys"
+/// Each keyboard with its table, for checking.
+pub fn key_tables() -> str needs { Rt, Mice, Ev } {
+    let client = Mice.client(NIL)
+    let (list, all) = boards(client)
+    let out = ""
+    for b in all {
+        out.push("${b.id}:")
+        if key_table(b.device) is .Some(t) { for p in t { out.push(" ${p.from}>${p.to}") } } else { out.push(" unreadable") }
+        out.push("\n")
+    }
+    if list.ok() { Ev.release(list) }
+    Ev.release(client)
+    out
+}
+
+/// Runs `f` on the lock lights' connection: reads Caps Lock, or sets it.
+fn caps_lock(want: Option<bool>) -> Option<bool> needs { Sys, Keys } {
+    let s = Sys.service(0, Sys.matching(c"IOHIDSystem"))
+    if s == 0 { return .None }
+    let conn: u32 = 0
+    let ok = Sys.open(s, Sys.task(), 1, mut conn) == 0
+    let _ = Sys.free(s)
+    if !ok { return .None }
+    let on = false
+    let done = if want is .Some(v) {
+        on = v
+        Keys.set_lock(conn, 1, v) == 0
+    } else { Keys.lock(conn, 1, mut on) == 0 }
+    let _ = Sys.close(conn)
+    if done { .Some(on) } else { .None }
+}
+pub fn flip_caps_lock() needs { Sys, Keys } { if caps_lock(.None) is .Some(on) { let _ = caps_lock(.Some(!on)) } }
+pub fn caps_lock_off() needs { Sys, Keys } { let _ = caps_lock(.Some(false)) }
+/// Turns Caps Lock off on keyboards that don't have our mapping yet, where the press got through.
+pub fn unlock_strays() needs { Rt, Mice, Ev } {
+    let client = Mice.client(NIL)
+    let (list, all) = boards(client)
+    for b in all { if key_table(b.device) is .Some(t) { if !core.hyper.taken(t, .Caps, false) { let _ = put_kept(b.device, "HIDCapsLockState", 0, true) } } }
+    if list.ok() { Ev.release(list) }
+    Ev.release(client)
+}
+
+/// Goes on to the next keyboard language or input method.
+pub fn next_input() needs { Rt, Layout, Keys, Ev } {
+    let list = Keys.sources(NIL, false)
+    if !list.ok() { return }
+    let ids: Vec<str> = []
+    let all: Vec<Obj> = []
+    for i in 0..count(list) {
+        let s = at(list, i)
+        if text(Layout.property(s, ns("TISPropertyInputSourceCategory"))) != "TISCategoryKeyboardInputSource" || (number(Layout.property(s, ns("TISPropertyInputSourceIsSelectCapable"))) ?? 0) == 0 { continue }
+        ids.push(text(Layout.property(s, ns("TISPropertyInputSourceID"))))
+        all.push(s)
+    }
+    let now = Keys.source()
+    let id = if now.ok() { text(Layout.property(now, ns("TISPropertyInputSourceID"))) } else { "" }
+    if now.ok() { Ev.release(now) }
+    if core.hyper.next_source(id, ids) is .Some(want) { for i in 0..ids.len() { if ids[i] == want { let _ = Keys.use_source(all[i]) } } }
+    Ev.release(list)
+}

@@ -1,0 +1,91 @@
+/// The super key: when it is in force, and its settings page.
+namespace app
+
+const HYPER: str = "Super key"
+/// `on` is true while keyboards hold our mapping. `why` says what keeps it from working.
+struct Hyper { on: bool = false, source: str = "", why: str = "", guard: mac.Obj = mac.NIL, watch: mac.Obj = mac.NIL, tries: u64 = 0, last: f64 = 0.0 }
+
+/// Maps the key, or takes the mapping out, as the settings ask. Returns what the input thread should do.
+fn engage(mut a: App, paused: core.apps.Pids) -> mac.HyperPrefs needs { mac.Mac } {
+    let wanted = core.settings.on(core.settings.HYPER)
+    let source = core.settings.hyper_source()
+    a.hyper.why = if !wanted { "" } else if !mac.trusted() { "Needs Accessibility" } else if !paused.ids.is_empty() { "Paused while a listed app is open" } else { "" }
+    if !wanted || a.hyper.why != "" || !a.here {
+        disengage(mut a)
+        return mac.HyperPrefs {}
+    }
+    if a.hyper.on && a.hyper.source != source { disengage(mut a) }
+    if !a.hyper.on {
+        if !a.hyper.guard.ok() { a.hyper.guard = mac.guard(mac.RESTORE_KEYS) }
+        // Without it a crash would leave the key useless.
+        if !a.hyper.guard.ok() {
+            a.hyper.why = "macOS refused it"
+            return mac.HyperPrefs {}
+        }
+        if !map(mut a, source) { return mac.HyperPrefs {} }
+        // Otherwise it could stay on with no key to turn it off.
+        if source == "capsLock" { mac.caps_lock_off() }
+    }
+    if !a.hyper.watch.ok() { a.hyper.watch = mac.keyboards_watch(a.target) }
+    mac.HyperPrefs { on: true, source: core.hyper.source(source), adds: core.settings.hyper_adds(), alone: core.settings.hyper_alone() }
+}
+fn map(mut a: App, source: str) -> bool needs { mac.Mac } {
+    a.hyper.last = mac.up_seconds()
+    let how = mac.map_keys(source)
+    a.hyper.on = how == .Done
+    a.hyper.source = source.clone()
+    a.hyper.why = match how { .Done => "", .Nobody => "No keyboard is connected", .Taken => "Something else already changes this key", .Refused => "macOS refused it" }
+    if !a.hyper.on {
+        let _ = mac.unmap_keys()
+        // Arrivals are watched all the same, or a keyboard plugged in later would never count.
+        if how == .Nobody && !a.hyper.watch.ok() { a.hyper.watch = mac.keyboards_watch(a.target) }
+    }
+    a.hyper.on
+}
+fn disengage(mut a: App) needs { mac.Mac } {
+    let _ = mac.unmap_keys()
+    mac.mice_unwatch(a.hyper.watch)
+    mac.unguard(a.hyper.guard)
+    a.hyper = Hyper { why: a.hyper.why.clone() }
+}
+/// Looks at every keyboard again: one came, or lost its table over sleep.
+fn recheck(mut a: App) needs { mac.Mac } {
+    let was = a.hyper.on
+    if was {
+        let source = a.hyper.source.clone()
+        let _ = map(mut a, source)
+    }
+    if !was || !a.hyper.on { sync_input(mut a) }
+}
+fn hyper_command(mut a: App, f: Vec<str>) needs { mac.Mac, Hooks } {
+    match f[1] {
+        "caps" => mac.flip_caps_lock()
+        "input" => mac.next_input()
+        // The key came through as itself.
+        "raw" => {
+            if a.hyper.source == "capsLock" { mac.unlock_strays() }
+            if mac.up_seconds() - a.hyper.last >= 3.0 { recheck(mut a) }
+        }
+        "adds" => {
+            let bit = number(f[2]).to_u64()
+            let now = core.settings.hyper_adds() ^ bit
+            // Shift by itself would only type capitals.
+            if now & (core.hyper.ALL ^ core.hyper.SHIFT) != 0 {
+                mac.save_text(core.settings.HYPER_ADDS, core.hyper.modifiers_text(now))
+                sync(mut a)
+            }
+        }
+        _ => {}
+    }
+}
+fn fill_hyper(mut p: mac.Page, a: App) needs { mac.Mac } {
+    if !core.settings.on(core.settings.HYPER) {
+        p.note("Hold Caps Lock, or a key you never use, to press ⌃ ⌥ ⇧ ⌘ all at once. Few apps use those together, so nearly every shortcut with them is free.")
+        return
+    }
+    let now = core.settings.hyper_adds()
+    let caps: Vec<(mac.Obj, f64, f64)> = []
+    for (bit, sign, name) in [(core.hyper.CONTROL, "⌃", "Control"), (core.hyper.OPTION, "⌥", "Option"), (core.hyper.SHIFT, "⇧", "Shift"), (core.hyper.COMMAND, "⌘", "Command")] { caps.push(mac.cap(a.target, "hyper|adds|$bit", sign, name, now & bit != 0)) }
+    p.row("Holding it presses", caps, true)
+    p.row("Now", [if a.hyper.on { mac.status("Working", "green") } else { mac.status(if a.hyper.why == "" { "Off" } else { a.hyper.why.clone() }, "orange") }], true)
+}

@@ -38,6 +38,8 @@ swiftc -O oracle/colors/main.swift "$src"/../Core/ColorValue.swift "$src"/Comman
 colors=$!
 swiftc -O oracle/screen/main.swift build/oracle/screen.swift "$src"/Display/ExtraBrightnessSupport.swift "$src"/Audio/MusicLaunchSupport.swift -o build/oracle/screen &
 screen=$!
+swiftc -O oracle/hyper/main.swift build/oracle/hyper.swift "$src"/SuperKey/SuperKeySupport.swift -o build/oracle/hyper &
+hyper=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -53,9 +55,10 @@ wait $search
 wait $calc
 wait $colors
 wait $screen
+wait $hyper
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

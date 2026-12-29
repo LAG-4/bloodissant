@@ -22,7 +22,7 @@ pub enum Values { Names { names: Vec<(str, str)>, default: str }, Keys { keys: V
 /// A setting with a value, shown as a submenu under the toggle it belongs to.
 pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
 
-pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }, Group { title: "Finder", toggles: finder_toggles() }, Group { title: "Windows and Dock", toggles: window_toggles() }] }
+pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }, Group { title: "Finder", toggles: finder_toggles() }, Group { title: "Windows and Dock", toggles: window_toggles() }, Group { title: "Super key", toggles: [Toggle { key: HYPER, title: "Use one key as several modifiers", skip: "superKeyExceptions", skip_title: "Pause while one of these is open" }] }] }
 
 /// How a keep-awake session behaves.
 pub fn awake_toggles() -> Vec<Toggle> {
@@ -128,6 +128,11 @@ pub const DRAG: str = "mouseSpacesGestureEnabled"
 pub fn buttons() -> core.buttons.Map needs { Store } {
     core.buttons.map(Store.list("mouseButtonShortcuts"), on(BUTTONS), if on(DRAG) { Store.int("mouseSpacesGestureButton") ?? 0 } else { 0 }, on("mouseSpacesGestureFollowsDrag"))
 }
+pub const HYPER: str = "superKeyEnabled"
+pub const HYPER_ADDS: str = "superKeyModifiers"
+pub fn hyper_source() -> str needs { Store } { Store.text("superKeySource") ?? "capsLock" }
+pub fn hyper_adds() -> u64 needs { Store } { if Store.text(HYPER_ADDS) is .Some(s) { core.hyper.modifiers(s) } else { core.hyper.ALL } }
+pub fn hyper_alone() -> core.hyper.Alone needs { Store } { core.hyper.alone(Store.text("superKeySoloAction") ?? "") }
 pub const AUTO_QUIT: str = "autoQuitEnabled"
 pub const ORDER: str = "spacesOrderEnabled"
 pub const LEVEL: str = "mouseAccelerationDisabled"
@@ -233,6 +238,8 @@ pub fn choices() -> Vec<Choice> {
         Choice { key: "middleClickTapFingers", title: "Light tap too", owner: "middleClickEnabled", values: .Names { names: [("0", "Off"), ("3", "With 3 fingers"), ("4", "With 4 fingers")], default: "0" } }
         Choice { key: "focusFollowsMouseDelayMilliseconds", title: "After milliseconds", owner: "focusFollowsMouseEnabled", values: .Range { lo: 100, hi: 1000, by: 50, default: 250 } }
         Choice { key: "mouseSpacesGestureButton", title: "Button", owner: DRAG, values: .Names { names: [("2", "Middle button"), ("3", "Back button"), ("4", "Forward button"), ("5", "Button 6"), ("6", "Button 7")], default: "0" } }
+        Choice { key: "superKeySource", title: "Key", owner: HYPER, values: .Names { names: [("capsLock", "Caps Lock"), ("rightCommand", "Right Command"), ("rightOption", "Right Option"), ("rightControl", "Right Control"), ("rightShift", "Right Shift")], default: "capsLock" } }
+        Choice { key: "superKeySoloAction", title: "Pressed alone", owner: HYPER, values: .Names { names: [("none", "Does nothing"), ("capsLock", "Turns Caps Lock on or off"), ("inputSource", "Changes the input source"), ("escape", "Is Escape")], default: "none" } }
         Choice { key: "windowLayoutWindowGap", title: "Gap between windows", owner: LAYOUT, values: .Names { names: gaps(), default: "0" } }
         Choice { key: "windowLayoutScreenGap", title: "Gap at the screen edge", owner: LAYOUT, values: .Names { names: gaps(), default: "0" } }
         Choice { key: "windowLayoutMarginPercent", title: "Margin in percent", owner: LAYOUT, values: .Range { lo: 0, hi: 25, by: 5, default: 5 } }
@@ -301,6 +308,7 @@ pub fn skips(running: Vec<core.apps.Running>) -> core.apps.Skips needs { Store }
         close: listed("quitProtectionCloseExceptions", on("quitProtectionCloseEnabled"), running)
         buttons: listed("mouseButtonExceptions", buttons().wanted(), running)
         green: listed("windowMaximizeExcludedApps", on(GREEN), running)
+        hyper: listed("superKeyExceptions", on(HYPER), running)
         hover: listed("focusFollowsMouseExceptions", on("focusFollowsMouseEnabled"), running)
     }
 }

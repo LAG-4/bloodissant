@@ -177,14 +177,15 @@ pub fn level_mice(on: bool) -> bool needs { Rt, Mice, Ev, Boot, core.settings.St
 pub extern service Boot { fn time() -> u64 = "bl_boot"; }
 
 pub const RESTORE: str = "--restore-mice"
-/// A process that waits for this one to go, however it goes, and then puts the mice back. Returns the pipe that holds it.
-pub fn mice_guard() -> Obj needs { Rt } {
+/// A process that waits for this one to go, however it goes, and then opens the app again with `job`, which puts things
+/// back. Returns the pipe that holds it.
+pub fn guard(job: str) -> Obj needs { Rt } {
     let me = text(Rt.o(Rt.o(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"executableURL")), Rt.sel(c"path")))
     if me == "" { return NIL }
     let t = new(c"NSTask")
     let pipe = Rt.o(Rt.cls(c"NSPipe"), Rt.sel(c"pipe"))
     Rt.v_o(t, Rt.sel(c"setExecutableURL:"), file_url("/bin/sh"))
-    Rt.v_o(t, Rt.sel(c"setArguments:"), array([ns("-c"), ns("IFS= read -r _; exec \"$$1\" \"$$2\""), ns("sh"), ns(me), ns(RESTORE)]))
+    Rt.v_o(t, Rt.sel(c"setArguments:"), array([ns("-c"), ns("IFS= read -r _; exec \"$$1\" \"$$2\""), ns("sh"), ns(me), ns(job)]))
     Rt.v_o(t, Rt.sel(c"setStandardInput:"), pipe)
     let none = Rt.o(Rt.cls(c"NSFileHandle"), Rt.sel(c"fileHandleWithNullDevice"))
     Rt.v_o(t, Rt.sel(c"setStandardOutput:"), none)
@@ -192,7 +193,7 @@ pub fn mice_guard() -> Obj needs { Rt } {
     if !Rt.b_i(t, Rt.sel(c"launchAndReturnError:"), 0) { return NIL }
     Rt.o(Rt.o(pipe, Rt.sel(c"fileHandleForWriting")), Rt.sel(c"retain"))
 }
-pub fn mice_unguard(pipe: Obj) needs { Rt } {
+pub fn unguard(pipe: Obj) needs { Rt } {
     if !pipe.ok() { return }
     Rt.v(pipe, Rt.sel(c"closeFile"))
     Rt.v(pipe, Rt.sel(c"release"))

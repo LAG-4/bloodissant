@@ -32,12 +32,13 @@ take Screen screen
 take Notice notice
 settings 2 wheel
 settings 3 pointer
-settings 7 windows
-settings 8 layouts
+settings 5 super-key
+settings 8 windows
+settings 9 layouts
 J='[{"id":"00000000-0000-0000-0000-000000000001","name":"Mail","trigger":";em","replacement":"hello@example.com","expansion":"immediate","enabled":true},{"id":"00000000-0000-0000-0000-000000000002","name":"","trigger":"brb","replacement":"Be right back, in about ten minutes","expansion":"afterDelimiter","enabled":true},{"id":"00000000-0000-0000-0000-000000000004","name":"Today","trigger":";d","replacement":"{{date:d MMMM yyyy}}","expansion":"immediate","enabled":true}]'
 defaults write bloodissant-shots textSnippets -data "$(printf %s "$J" | xxd -p | tr -d '\n')"
 defaults write bloodissant-shots textSnippetsEnabled -bool true
-settings 10 snippets
+settings 13 snippets
 "$work/bloodissant-shots" --pick tools & app=$!
 sleep 2
 screencapture -x -o -l"$("$work/window" $app)" docs/images/tools.png

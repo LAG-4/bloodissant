@@ -11,7 +11,7 @@ pub fn Pids.has(p: Pids, source: i64, target: i64) -> bool {
 }
 
 /// One list per feature, because leaving an app out of one says nothing about the others.
-pub struct Skips { pub smooth: Pids = Pids {}, pub linear: Pids = Pids {}, pub speed: Pids = Pids {}, pub direction: Pids = Pids {}, pub middle: Pids = Pids {}, pub sides: Pids = Pids {}, pub native: Pids = Pids {}, pub quit: Pids = Pids {}, pub close: Pids = Pids {}, pub hover: Pids = Pids {}, pub buttons: Pids = Pids {}, pub green: Pids = Pids {} }
+pub struct Skips { pub smooth: Pids = Pids {}, pub linear: Pids = Pids {}, pub speed: Pids = Pids {}, pub direction: Pids = Pids {}, pub middle: Pids = Pids {}, pub sides: Pids = Pids {}, pub native: Pids = Pids {}, pub quit: Pids = Pids {}, pub close: Pids = Pids {}, pub hover: Pids = Pids {}, pub buttons: Pids = Pids {}, pub green: Pids = Pids {}, pub hyper: Pids = Pids {} }
 
 const DOCK: str = "com.apple.dock"
 const LAUNCHPAD: str = "com.apple.launchpad.launcher"

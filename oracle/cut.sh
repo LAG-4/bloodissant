@@ -41,3 +41,7 @@ mkdir -p build/oracle
     sed -n '/^struct FinderNewFileItem/,/static let maximum /p;/    var normalized: Self/,/    var outputName/p' "$src"/../Core/FinderNewFileSupport.swift | sed '/func displayName/,/^    }/d;/func menuTitle/,/^    }/d;/var symbol: String/d'
     echo "}"
 } > build/oracle/screen.swift
+{
+    echo "import AppKit\nimport Carbon.HIToolbox"
+    sed -n '/^struct GlobalShortcutModifiers/,/^}/p' "$src"/../Core/GlobalShortcut.swift
+} > build/oracle/hyper.swift

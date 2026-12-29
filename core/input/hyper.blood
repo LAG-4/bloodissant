@@ -1,0 +1,119 @@
+/// The super key: one key that adds several modifiers to whatever is pressed while it is held, and can do something
+/// of its own when pressed alone. macOS is told to report that key as F18, which almost no keyboard has.
+namespace core.hyper
+
+pub const F18: u64 = 0x70000006D
+pub const F18_CODE: i64 = 79
+pub const LONG_NS: u64 = 500000000
+
+@derive(Copy, Eq)
+pub enum Source { Caps, Command, Option, Control, Shift }
+pub fn source(s: str) -> Source { match s { "rightCommand" => .Command, "rightOption" => .Option, "rightControl" => .Control, "rightShift" => .Shift, _ => .Caps } }
+/// The number keyboards send for it.
+pub fn Source.usage(s: Source) -> u64 { match s { .Caps => 0x700000039, .Control => 0x7000000E4, .Shift => 0x7000000E5, .Option => 0x7000000E6, .Command => 0x7000000E7 } }
+pub fn Source.code(s: Source) -> i64 { match s { .Caps => 57, .Command => 54, .Option => 61, .Control => 62, .Shift => 60 } }
+
+@derive(Copy, Eq)
+pub enum Alone { Nothing, Caps, Input, Escape }
+pub fn alone(s: str) -> Alone { match s { "capsLock" => .Caps, "inputSource" => .Input, "escape" => .Escape, _ => .Nothing } }
+/// What pressing it alone does. Holding it for long turns a change of input source into Caps Lock.
+pub fn Alone.after(a: Alone, long: bool, repeated: bool) -> Alone {
+    match a { .Nothing => .Nothing, .Input => if long { .Caps } else { .Input }, _ => if repeated { .Nothing } else { a } }
+}
+
+pub const SHIFT: u64 = 0x20000
+pub const CONTROL: u64 = 0x40000
+pub const OPTION: u64 = 0x80000
+pub const COMMAND: u64 = 0x100000
+pub const ALL: u64 = 0x1E0000
+/// The modifiers in a stored list. Shift by itself would only type capitals, so that and anything unreadable means all four.
+pub fn modifiers(stored: str) -> u64 {
+    let out: u64 = 0
+    for t in stored.split("+") { match t { "control" => { out = out | CONTROL }, "option" => { out = out | OPTION }, "shift" => { out = out | SHIFT }, "command" => { out = out | COMMAND }, _ => { return ALL } } }
+    if out & (ALL ^ SHIFT) != 0 { out } else { ALL }
+}
+pub fn modifiers_text(m: u64) -> str {
+    let out = ""
+    let now = if m & (ALL ^ SHIFT) != 0 { m } else { ALL }
+    for (bit, name) in [(CONTROL, "control"), (OPTION, "option"), (SHIFT, "shift"), (COMMAND, "command")] { if now & bit != 0 { out.push("${if out == "" { "" } else { "+" }}$name") } }
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Event { Down { again: bool, others: bool, at: u64 }, Up { at: u64 }, Other, Source, Modifier }
+@derive(Copy, Eq)
+pub enum Act { Swallow, Add, Pass, Alone { long: bool, repeated: bool }, Fix }
+
+pub struct Hold { pub held: bool = false, alone: bool = false, since: u64 = 0, repeated: bool = false }
+fn Hold.used(mut h: Hold) {
+    h.alone = false
+    h.since = 0
+    h.repeated = false
+}
+pub fn Hold.drop(mut h: Hold) {
+    h.held = false
+    h.used()
+}
+pub fn Hold.turn(mut h: Hold, e: Event) -> Act {
+    match e {
+        .Down { again, others, at } => {
+            if !h.held && again { return .Swallow }
+            if !h.held {
+                h.alone = !others
+                h.since = at
+                h.repeated = false
+            } else if again { h.repeated = true }
+            h.held = true
+            .Swallow
+        }
+        .Up { at } => {
+            let alone = h.held && h.alone
+            let long = alone && at >= h.since && at - h.since >= LONG_NS
+            let repeated = h.repeated
+            h.drop()
+            if alone { .Alone { long, repeated } } else { .Swallow }
+        }
+        .Other => if h.held {
+            h.used()
+            .Add
+        } else { .Pass }
+        .Modifier => {
+            if h.held { h.used() }
+            .Pass
+        }
+        // The key itself arrived, so some keyboard has lost its mapping.
+        .Source => .Fix
+    }
+}
+
+/// One line of a keyboard's own table of keys that stand for others.
+@derive(Copy, Eq)
+pub struct Pair { pub from: u64, pub to: u64 }
+/// `ours` with the rest of the table kept.
+pub fn with_ours(table: Vec<Pair>, s: Source) -> Vec<Pair> {
+    let ours = Pair { from: s.usage(), to: F18 }
+    let out: Vec<Pair> = [ours]
+    for p in table { if p != ours { out.push(p) } }
+    out
+}
+pub fn without(table: Vec<Pair>, s: Source) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for p in table { if p != (Pair { from: s.usage(), to: F18 }) { out.push(p) } }
+    out
+}
+/// Whether something else already gave this key another meaning. `again` is when our own mapping may be there.
+pub fn taken(table: Vec<Pair>, s: Source, again: bool) -> bool {
+    for p in table { if p.from == s.usage() && (!again || p.to != F18) { return true } }
+    false
+}
+pub fn same(a: Vec<Pair>, b: Vec<Pair>) -> bool {
+    if a.len() != b.len() { return false }
+    for p in a { if !b.contains(p) { return false } }
+    true
+}
+/// The input source after `now`, going round.
+pub fn next_source(now: str, all: Vec<str>) -> Option<str> {
+    if all.len() < 2 { return .None }
+    for i in 0..all.len() { if all[i] == now { return .Some(all[(i + 1) % all.len()].clone()) } }
+    .Some(all[0].clone())
+}

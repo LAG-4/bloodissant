@@ -399,3 +399,15 @@ pub fn set_at_login(on: bool) -> bool needs { Rt, Dl } { Rt.b_i(login_item(), if
 pub fn is_typing(v: Obj) -> bool needs { Rt } { v.ok() && is_field(v) }
 /// What a notification is about.
 pub fn notification_object(n: Obj) -> Obj needs { Rt } { Rt.o(n, Rt.sel(c"object")) }
+/// A small key that stays down while it is chosen.
+pub fn cap(target: Obj, command: str, sign: str, says: str, on: bool) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(v, Rt.sel(c"setButtonType:"), 1)
+    Rt.v_i(v, Rt.sel(c"setBezelStyle:"), 1)
+    Rt.v_o(v, Rt.sel(c"setTitle:"), ns(sign))
+    Rt.v_i(v, Rt.sel(c"setState:"), if on { 1 } else { 0 })
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    Rt.v_o(v, Rt.sel(c"setToolTip:"), ns(says))
+    send_to(v, target, command)
+    (v, 34.0, 26.0)
+}

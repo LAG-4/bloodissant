@@ -66,6 +66,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             a.covers.show(a.target, false, .Some(core.layout.Rect { x: 200.0, y: 200.0, w: 720.0, h: 420.0 }))
             a.covers.count(2)
         }
+        "hyper" => hyper_command(mut a, f)
         "media" => media_key(mut a, f)
         "camera" => camera(mut a)
         "lens" => {
@@ -107,10 +108,11 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         // Hand the taps back before the process goes, so no event waits on them.
         "quit" => {
             stop_input(std.mem.replace(mut a.input, .None))
+            disengage(mut a)
             mac.watch_stop(a.watch)
             a.watch = mac.NIL
             let _ = mac.level_mice(false)
-            mac.mice_unguard(a.guard)
+            mac.unguard(a.guard)
             a.guard = mac.NIL
         }
         _ => {}

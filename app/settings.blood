@@ -9,6 +9,7 @@ fn tabs() -> Vec<Tab> {
         Tab { title: "Mouse wheel", symbol: "computermouse.fill", tint: "blue" }
         Tab { title: "Buttons and pointer", symbol: "cursorarrow.click.2", tint: "indigo" }
         Tab { title: "Worn hardware", symbol: "bandage.fill", tint: "pink" }
+        Tab { title: HYPER, symbol: "capslock.fill", tint: "purple" }
         Tab { title: "Quit protection", symbol: "hand.raised.fill", tint: "red" }
         Tab { title: "Finder", symbol: "folder.fill", tint: "blue" }
         Tab { title: "Windows and Dock", symbol: "macwindow", tint: "teal" }
@@ -95,6 +96,7 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
                 add_row(mut p, a, core.settings.Toggle { key: IMAGES, title: "Offer to install the app in a disk image" })
                 fill_new_files(mut p, a)
             }
+            if title == HYPER { fill_hyper(mut p, a) }
             if title == "Quit protection" {
                 p.heading("Quit all apps")
                 p.row("Always keep open", [pick_apps(a.target, KEPT)], false)

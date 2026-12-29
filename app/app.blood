@@ -82,6 +82,7 @@ linear struct App {
     /// Tells of mice coming and going, and the process that puts them back if this one dies.
     mice: mac.Obj = mac.NIL
     guard: mac.Obj = mac.NIL
+    hyper: Hyper = Hyper {}
     /// How often new mice have been seen to since the last one came; they take a moment to settle.
     mice_tries: u64 = 0
     asleep: bool = false
@@ -170,6 +171,7 @@ fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
 fn sync_input(mut a: App) needs { mac.Mac } {
     let c = config(a.target)
     c.wipe = a.wiping
+    c.hyper = engage(mut a, c.skip.hyper)
     a.hover_skip = c.skip.hover.ids.clone()
     let wanted = c.wanted()
     a.trusted = mac.trusted()
@@ -187,6 +189,8 @@ fn sync_input(mut a: App) needs { mac.Mac } {
     }
     stop_input(std.mem.replace(mut a.input, move next))
     let broken = if a.input is .Some(i) { i.broken() } else { run }
+    // Without a tap that key would do nothing at all.
+    if a.hyper.on && broken { disengage(mut a) }
     // Waiting for a grant needs a quick look; keeping one needs a rare one, and nothing on needs none.
     let pace = if !wanted || !a.here { 0.0 } else if a.trusted && !broken { 60.0 } else { 2.5 }
     a.poll.set(pace, pace / 5.0, a.target, c"poll:")
@@ -376,6 +380,16 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 if a.mice_tries < 4 { mac.later(this, c"mouse:", [0.25f64, 0.5, 0.75, 1.0][a.mice_tries]) }
                 a.mice_tries += 1
             }
+            // Keyboards arrive in steps, like mice.
+            "keyboards:" => {
+                a.hyper.tries = 0
+                mac.later(this, c"keyboard:", 0.25)
+            }
+            "keyboard:" => {
+                recheck(mut a)
+                if a.hyper.tries < 3 { mac.later(this, c"keyboard:", [0.5f64, 1.0, 1.5][a.hyper.tries]) }
+                a.hyper.tries += 1
+            }
             "poll:" => {
                 let broken = if a.input is .Some(i) { i.broken() } else { true }
                 if broken || mac.trusted() != a.trusted { sync_input(mut a) }
@@ -454,6 +468,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         "NSWorkspaceDidWakeNotification" => {
             a.asleep = false
             bluetooth_back()
+            if a.hyper.on { mac.on_main(a.target, c"keyboards:", mac.NIL) }
             look(mut a)
             // The trackpad's reports stop over sleep.
         }
@@ -466,6 +481,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         }
         "com.apple.screenIsLocked" | "com.apple.screenIsUnlocked" => {
             a.awake.locked = name == "com.apple.screenIsLocked"
+            if a.hyper.on && !a.awake.locked { mac.on_main(a.target, c"keyboards:", mac.NIL) }
             look(mut a)
             return
         }
@@ -507,6 +523,10 @@ pub fn main() {
             let _ = mac.level_mice(false)
             return
         }
+        if mac.argument(1) == mac.RESTORE_KEYS {
+            let _ = mac.unmap_keys()
+            return
+        }
         let _ = mac.shared_app()
         // One background job by itself, with its answer printed.
         if mac.argument(1) == "--work" {
@@ -521,7 +541,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()

@@ -19,10 +19,11 @@ pub struct Config {
     pub wipe: bool = false
     /// Say when a media key goes down.
     pub media: bool = false
+    pub hyper: HyperPrefs = HyperPrefs {}
 }
 pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 || c.buttons.tilts() }
 pub fn Config.filters(c: Config) -> bool { c.click_ms != 0 || c.key_ms.is_some() }
-pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() || !c.snippets.is_empty() || c.wipe || c.media }
+pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() || !c.snippets.is_empty() || c.wipe || c.media || c.hyper.on }
 
 /// State of the two scroll taps and the glide they feed.
 linear struct Scroll {
@@ -414,7 +415,7 @@ fn nap(scroll: u64) -> f64 needs { Ev } {
 
 @c_fn("bl_input")
 pub fn input_thread(arg: u64) -> u64 {
-    provide { Rt, Ev, Dl, Hand, Ax, Quiet } {
+    provide { Rt, Ev, Dl, Hand, Ax, Quiet, Keys } {
         let lines = std.hot.box_into_inner<Lines>(arg)
         let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
         let l = Ev.loop_current()
@@ -426,6 +427,7 @@ pub fn input_thread(arg: u64) -> u64 {
         let hands: u64 = 0
         let wipe: u64 = 0
         let media: u64 = 0
+        let hyper: u64 = 0
         loop {
             let mail = peek(lines.mail)
             if mail == STOP { break }
@@ -435,14 +437,15 @@ pub fn input_thread(arg: u64) -> u64 {
                 worn = set_worn(worn, c, l, mode)
                 hands = set_hands(hands, c, l, mode)
                 media = set_media(media, c.media, c.hands.to, l, mode)
+                hyper = set_hyper(hyper, c.hyper, c.hands.to, l, mode)
                 // Last, so it comes before the others.
                 wipe = set_wipe(wipe, c.wipe, c.hands.to, l, mode)
-                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || ((c.hands.wanted() || c.buttons.wanted()) && hands == 0) || (c.media && media == 0) || (c.wipe && wipe == 0)
+                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || ((c.hands.wanted() || c.buttons.wanted()) && hands == 0) || (c.media && media == 0) || (c.wipe && wipe == 0) || (c.hyper.on && hyper == 0)
                 poke(lines.broken, if missing { 1 } else { 0 })
                 poke(lines.mail, 0)
             }
             // With no tap attached the loop returns at once instead of sleeping.
-            if Ev.loop_run(mode, std.f64.min(nap(scroll), hands_due(hands)), true) == 1 { let _ = Ev.usleep(20000) }
+            if Ev.loop_run(mode, std.f64.min(std.f64.min(nap(scroll), hands_due(hands)), hyper_due(hyper)), true) == 1 { let _ = Ev.usleep(20000) }
             continue
         }
         if scroll != 0 { end_scroll(scroll) }
@@ -450,6 +453,7 @@ pub fn input_thread(arg: u64) -> u64 {
         if hands != 0 { end_hands(hands) }
         if media != 0 { end_media(media) }
         if wipe != 0 { end_wipe(wipe) }
+        if hyper != 0 { end_hyper(hyper) }
         Ev.release(mode)
         poke(lines.mail, 0)
         free_lines(move lines)
