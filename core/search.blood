@@ -1,0 +1,134 @@
+/// Finding rows by a few typed letters: whole words, starts, initials-like skips and one slip of the finger, best first.
+namespace core.search
+
+/// Case, accents and character width taken off, as macOS does it.
+pub service Folding { fn fold(s: str) -> str; }
+
+fn plain(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) >= 0x80 { return false } }
+    true
+}
+/// Marks that show nothing, such as a zero-width space.
+fn unseen(c: std.text.Char) -> bool {
+    c == 0xAD || (c >= 0x600 && c <= 0x605) || c == 0x61C || c == 0x6DD || c == 0x70F || (c >= 0x890 && c <= 0x891) || c == 0x8E2 || c == 0x180E || (c >= 0x200B && c <= 0x200F) || (c >= 0x202A && c <= 0x202E)
+        || (c >= 0x2060 && c <= 0x2064) || (c >= 0x2066 && c <= 0x206F) || c == 0xFEFF || (c >= 0xFFF9 && c <= 0xFFFB) || c == 0x110BD || c == 0x110CD || (c >= 0x13430 && c <= 0x1343F) || (c >= 0x1BCA0 && c <= 0x1BCA3)
+        || (c >= 0x1D173 && c <= 0x1D17A) || c == 0xE0001 || (c >= 0xE0020 && c <= 0xE007F)
+}
+/// Text ready to compare: folded, with single spaces between words.
+pub fn normal(s: str) -> str needs { Folding } {
+    let folded = if plain(s) { std.text.lower(s) } else {
+        let seen = ""
+        for c in s.chars() { if !unseen(c) { seen.push_char(c) } }
+        std.text.lower(Folding.fold(seen))
+    }
+    let out = ""
+    let gap = false
+    for c in folded.chars() {
+        if std.text.is_whitespace(c) {
+            gap = out != ""
+            continue
+        }
+        if gap { out.push(" ") }
+        gap = false
+        out.push_char(c)
+    }
+    out
+}
+
+/// One row to look for. Both texts are already normal.
+pub struct Row { pub title: str, pub words: str = "", pub priority: i64 = 0, pub boost: i64 = 0 }
+
+/// Characters as numbers, so accents and emoji compare whole.
+fn letters(s: str) -> Vec<std.text.Char> {
+    let out: Vec<std.text.Char> = []
+    for c in s.chars() { out.push(c) }
+    out
+}
+fn digits(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphabetic(c) || !std.text.is_alphanumeric(c) { return false } }
+    true
+}
+fn skips(a: Vec<std.text.Char>, word: Vec<std.text.Char>) -> bool {
+    let at: u64 = 0
+    for c in word { if at < a.len() && c == a[at] { at += 1 } }
+    at == a.len()
+}
+/// Two neighbours changed places, and nothing else.
+fn swapped(a: Vec<std.text.Char>, b: Vec<std.text.Char>) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() && a[i] == b[i] { i += 1 }
+    if i + 1 >= a.len() || a[i] != b[i + 1] || a[i + 1] != b[i] { return false }
+    for k in i + 2..a.len() { if a[k] != b[k] { return false } }
+    true
+}
+/// One letter wrong, missing, extra or swapped with the next.
+fn slip(a: Vec<std.text.Char>, b: Vec<std.text.Char>) -> bool {
+    if a.len() > b.len() + 1 || b.len() > a.len() + 1 { return false }
+    let i: u64 = 0
+    let j: u64 = 0
+    let done = false
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1
+            j += 1
+            continue
+        }
+        if done { return false }
+        done = true
+        if a.len() == b.len() {
+            let both: u64 = if i + 1 < a.len() && a[i] == b[j + 1] && a[i + 1] == b[j] { 2 } else { 1 }
+            i += both
+            j += both
+        } else if a.len() > b.len() { i += 1 } else { j += 1 }
+    }
+    true
+}
+struct Token { text: str, letters: Vec<std.text.Char>, loose: bool }
+fn tokens(query: str) -> Vec<Token> {
+    let out: Vec<Token> = []
+    for t in query.split(" ") { if t != "" { out.push(Token { text: t.clone(), letters: letters(t), loose: !digits(t) }) } }
+    out
+}
+fn token_score(t: Token, words: Vec<str>, all: str) -> Option<i64> {
+    let start = false
+    for w in words {
+        if w == t.text { return .Some(140) }
+        if w.starts_with(t.text) { start = true }
+    }
+    if start { return .Some(80) }
+    if all.contains(t.text) { return .Some(44) }
+    let n = t.letters.len()
+    if !t.loose || n < 3 { return .None }
+    let split: Vec<Vec<std.text.Char>> = []
+    for w in words { split.push(letters(w)) }
+    for w in split { if skips(t.letters, w) { return .Some(24) } }
+    for w in split { if swapped(t.letters, w) || (n >= 4 && slip(t.letters, w)) { return .Some(16) } }
+    .None
+}
+fn row_score(r: Row, query: str, list: Vec<Token>) -> Option<i64> {
+    if query == "" { return .None }
+    let all = if r.words == "" { r.title.clone() } else { "${r.title} ${r.words}" }
+    let words: Vec<str> = []
+    for w in all.split(" ") { if w != "" { words.push(w.clone()) } }
+    let sum: i64 = 0
+    for t in list { if token_score(t, words, all) is .Some(n) { sum += n } else { return .None } }
+    .Some(sum)
+}
+fn tier(r: Row, query: str) -> i64 { if r.title == query { 5 } else if r.title.starts_with(query) { 4 } else if r.title.contains(query) { 3 } else if r.words.contains(query) { 2 } else { 1 } }
+/// The rows that match, best first. `query` is normal too.
+pub fn rank(rows: Vec<Row>, query: str) -> Vec<u64> {
+    let list = tokens(query)
+    let found: Vec<(i64, i64, i64, u64)> = []
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if row_score(r, query, list) is .Some(s) {
+            // Negated, so that sorting puts the best first and keeps equals in their order.
+            found.push((-r.priority, -tier(r, query), -(s + r.boost), i))
+        }
+    }
+    found.sort()
+    let out: Vec<u64> = []
+    for f in found { out.push(f.3) }
+    out
+}
