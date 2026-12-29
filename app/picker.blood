@@ -107,6 +107,8 @@ fn tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
         mac.Offer { title: "Dark mode", symbol: "circle.lefthalf.filled", tint: "gray", command: "dark" }
         mac.Offer { title: "Lock the screen", symbol: "lock.fill", tint: "gray", command: "lock" }
         mac.Offer { title: "Turn the display off", symbol: "display", tint: "indigo", command: "display" }
+        mac.Offer { title: "Camera", symbol: "web.camera.fill", tint: "green", command: "camera" }
+        mac.Offer { title: "Clean the keyboard", symbol: "keyboard.fill", tint: "blue", command: "wipe" }
         mac.Offer { title: "Settings", symbol: "gearshape.fill", tint: "gray", command: "settings" }
     ]
 }

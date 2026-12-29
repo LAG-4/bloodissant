@@ -3,8 +3,8 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **44 of 81 work.**
-**Basic** means it covers only a small part of the original: 3 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
+**Working** means you can use it, with the gaps listed. **51 of 81 work.**
+**Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
 
@@ -47,10 +47,10 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `pastePlain` | Working. Untried in a real app |
 | `finderCutPaste` | Working. Also saves a copied picture as a file. Moving files is checked in a test folder. Untried in the Finder itself |
 | `finderRename` | Working. F2 only; no way to pick another key. Untried in the Finder itself |
-| `finderNewFile` | Not started |
+| `finderNewFile` | Working. From the menu and the search panel, with your own kinds and templates. Not in the right-click menu |
 | `shelf` | Not started |
 | `urlCleaner` | Working. No editor for sites and extra trackers, but saved ones are used |
-| `diskImageInstaller` | Not started |
+| `diskImageInstaller` | Working. Checks the app as macOS would before it goes in |
 
 ## Sound
 
@@ -60,7 +60,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `soundOutputSwitcher` | Working. Untried: the shortcut |
 | `audioPriority` | Working. Off until you turn it on (on in Vorssaint). The order can't be edited. Untried on a real device change |
 | `micMute` | Working. Mutes every input. No call app following |
-| `musicBlock` | Not started |
+| `musicBlock` | Working. Can open and start another player instead. Untried |
 
 ## Energy and display
 
@@ -68,7 +68,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 |---|---|
 | `keepAwake` | Working. No closed-lid mode, "until a time" picker, end notice or icon choice. Untried: pointer nudge; the power, lock and display rules |
 | `brightness` | Working. Steps of 10% in the menu, for displays macOS can dim. No keys, slider or control of other monitors |
-| `extraBrightness` | Not started |
+| `extraBrightness` | Working. Needs a MacBook Pro with a mini LED screen, so it is untried |
 | `bluetoothSleep` | Working. Untried across a real sleep |
 
 ## Tools
@@ -80,17 +80,17 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `quitApps` | Working. No panel; the choices are in the menu. Untried |
 | `colorPicker` | Working. Uses the system picker, without a color history. Untried |
 | `screenOCR` | Working. No QR codes. Untried: picking the area by hand |
-| `cleaningMode` | Not started |
+| `cleaningMode` | Working. Escape five times or a button gives the keyboard back. Locking is untried |
 | `mediaTools` | Not started |
 | `cleaner` | Not started |
 | `uninstaller` | Not started |
 | `homebrew` | Not started |
 | `appUpdates` | Not started |
 | `screenshot` | Basic. Takes an area, a window or everything with the macOS tool. No editor, scrolling capture, pins or upload. Untried |
-| `cameraPreview` | Not started |
+| `cameraPreview` | Working. A small mirror with a choice of camera. Untried |
 | `radialMenu` | Not started |
 | `scratchpad` | Not started |
-| `commandBar` | Basic. Finds apps, tools, window layouts and settings pages by a few typed letters. No calculator, files, links, emoji or scripts yet |
+| `commandBar` | Working. Sums, units, colors, dates, files, emoji, links, menus of the front app, settings pages and processes. No windows or pinned rows yet |
 | `screenRecorder` | Not started |
 | `wallpaper` | Not started |
 | `killProcess` | Working. Lists the 25 largest. Can't end processes owned by other users |

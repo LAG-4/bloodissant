@@ -22,6 +22,7 @@ const TOGGLES: str = "Quick toggles"
 const PORTS: str = "Listening ports"
 const PROCESSES: str = "Processes"
 const APPS: str = "Quit apps"
+const MAKE: str = "New file"
 /// Adds a submenu that is filled when it opens.
 fn add_sub(m: mac.Obj, title: str, target: mac.Obj) needs { mac.Mac } {
     let sub = mac.menu(title)
@@ -43,7 +44,7 @@ fn fill_menu(a: App) needs { mac.Mac } {
     }
     for t in [AWAKE, SYSTEM, DEVICES] { add_sub(m, t, a.target) }
     mac.menu_line(m)
-    for t in [LAYOUTS, CLIPBOARD, SCREEN, SOUND, TOGGLES] { add_sub(m, t, a.target) }
+    for t in [LAYOUTS, CLIPBOARD, SCREEN, SOUND, TOGGLES, MAKE] { add_sub(m, t, a.target) }
     mac.menu_line(m)
     let _ = mac.menu_item(m, "Pick a color", a.target, "color", false)
     for t in [APPS, PROCESSES, PORTS] { add_sub(m, t, a.target) }
@@ -78,6 +79,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
             }
         }
         x if x == SCREEN => fill_screen(m, t)
+        x if x == MAKE => for o in new_file_offers() { let _ = mac.menu_item(m, o.title[4..o.title.len() - 5], t, o.command, false) }
         x if x == LAYOUTS => fill_layouts(m, t)
         x if x == SOUND => fill_sound(a, m)
         x if x == TOGGLES => fill_toggles(m, t)
@@ -121,6 +123,8 @@ fn fill_screen(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
     }
     mac.menu_line(m)
     let _ = mac.menu_item(m, "Copy text from the screen", t, "scan", false)
+    let _ = mac.menu_item(m, "Camera", t, "camera", false)
+    let _ = mac.menu_item(m, "Clean the keyboard", t, "wipe", false)
     mac.menu_line(m)
     for (title, how) in [("an area", "-i"), ("a window", "-iW"), ("everything", "")] {
         let _ = mac.menu_item(m, "Picture of $title, to the desktop", t, "shot|$how|file", false)

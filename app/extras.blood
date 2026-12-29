@@ -1,0 +1,227 @@
+/// Cleaning the keyboard, the camera, extra brightness, keeping Music shut, disk images and new files.
+namespace app
+
+const WIPE_SEEN: str = "cleaningModeKeepScreenVisible"
+const GLOW: str = "extraBrightnessEnabled"
+const NO_MUSIC: str = "musicBlockEnabled"
+const PLAYER: str = "musicBlockReplacementPath"
+const IMAGES: str = "diskImageInstallerEnabled"
+const NEW_FILES: str = "finderNewFileItems"
+
+/// Locks the keyboard, or gives it back. The card only shows once the lock holds.
+fn wipe(mut a: App) needs { mac.Mac } {
+    if a.wiping {
+        a.wiping = false
+        a.covers.hide()
+        sync_input(mut a)
+        return
+    }
+    if !mac.trusted() {
+        let _ = mac.ask_trust()
+        return
+    }
+    a.wiping = true
+    sync_input(mut a)
+    let holds = if a.input is .Some(i) { !i.broken() } else { false }
+    if holds {
+        a.covers.show(a.target, core.settings.on(WIPE_SEEN), .None)
+        return
+    }
+    a.wiping = false
+    sync_input(mut a)
+    say(mut a, "macOS didn't let the keyboard be locked")
+}
+
+/// `media|key|when`: a key that may open Music was pressed.
+fn media_key(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    // An open Music just plays.
+    a.media_at = if mac.pid_of("com.apple.Music") != 0 { -10.0 } else { real(f[2]) }
+    a.media_play = number(f[1]) == core.music.PLAY
+}
+fn launched(mut a: App, id: str, pid: i64) needs { mac.Mac } {
+    if !core.settings.on(NO_MUSIC) || id != "com.apple.Music" || pid == a.judged { return }
+    a.judged = pid
+    let since = mac.up_seconds() - a.media_at
+    a.media_at = -10.0
+    if !core.music.unasked(since, mac.idle_hands()) || !mac.end_app(pid) { return }
+    let player = core.settings.Store.text(PLAYER) ?? ""
+    if player == "" || !mac.is_file(player) { return }
+    mac.open_app(player)
+    if a.media_play && (core.settings.Store.flag("musicBlockPlayReplacement") ?? true) { send(a, "play|$player") }
+}
+
+fn sync_glow(mut a: App) needs { mac.Mac } {
+    let on = core.settings.on(GLOW) && a.here && !a.asleep && mac.can_glow()
+    a.glow_timer.set(if on { 0.25 } else { 0.0 }, 0.05, a.target, c"glow:")
+    if !on { a.glow.stop() } else { a.glow.tick(glow_level(), true) }
+}
+fn glow_level() -> f64 needs { mac.Mac } { (core.settings.Store.int("extraBrightnessLevel") ?? 100).to_f64() / 100.0 }
+
+fn camera(mut a: App) needs { mac.Mac } {
+    if a.mirror.shown() {
+        a.mirror.close()
+        return
+    }
+    a.mirror.open(a.target)
+    if a.mirror.waiting() { mac.later(a.target, c"camera:", 0.5) }
+}
+/// Looks again while macOS is asking the person.
+fn camera_answer(mut a: App) needs { mac.Mac } {
+    if !a.mirror.shown() { return }
+    if a.mirror.waiting() { mac.later(a.target, c"camera:", 0.5) } else { a.mirror.fill(a.target) }
+}
+
+/// Asks about an app found in a disk image. Runs the event loop, so it must be called without the app's state.
+fn offer_install(job: str) -> str needs { mac.Mac } {
+    let read: Option<mac.Image> = try std.json.decode<mac.Image>(job)
+    let i = if read is .Some(i) { i } else { return "" }
+    if mac.ask_install(i, core.settings.Store.flag("diskImageInstallerTrashesDownload") ?? true, core.settings.on("diskImageInstallerRevealsApp"), core.settings.on("diskImageInstallerUseUserApplications")) is .Some((trash, reveal, own)) {
+        if i.downloaded { mac.save_flag("diskImageInstallerTrashesDownload", trash) }
+        mac.save_flag("diskImageInstallerRevealsApp", reveal)
+        mac.save_flag("diskImageInstallerUseUserApplications", own)
+        "install|${if trash { "1" } else { "0" }}|${if reveal { "1" } else { "0" }}|${if own { "1" } else { "0" }}|$job"
+    } else { "" }
+}
+
+fn new_files() -> Vec<core.newfile.Item> needs { mac.Mac } { core.newfile.items(core.settings.Store.text(NEW_FILES) ?? "") }
+fn new_file_offers() -> Vec<mac.Offer> needs { mac.Mac } {
+    let out: Vec<mac.Offer> = []
+    for i in new_files() { if i.on() { out.push(mac.Offer { title: "New ${i.name()} file", detail: i.file(), symbol: i.symbol(), tint: "teal", words: "create", command: "newfile|make|${i.id}|" }) } }
+    out
+}
+/// `newfile|what|id|value`
+fn new_file_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    let id = f[2].clone()
+    let value = if f.len() > 3 { f[3].clone() } else { "" }
+    let list = new_files()
+    match f[1] {
+        "make" => {
+            for i in list { if i.id == id { send(a, "make-file||${std.json.encode(i)}") } }
+            return
+        }
+        "edit" => {
+            a.editing = id
+            return
+        }
+        "add" => {
+            id = mac.new_id()
+            a.editing = id.clone()
+            list.insert(0, core.newfile.Item { id: id.clone(), title: "New kind", suffix: "txt" }) ?? ()
+        }
+        _ => {}
+    }
+    let kept: Vec<core.newfile.Item> = []
+    for i in list {
+        let n = i.clone()
+        if i.id == id { match f[1] {
+            "delete" => {
+                if i.template is .Some(t) { mac.drop_template_file(t.id) }
+                continue
+            }
+            "enabled" => { n.enabled = .Some(!i.on()) }
+            "title" => { n.title = value.clone() }
+            "filename" => { n.filename = value.clone() }
+            "suffix" => { n.suffix = value.clone() }
+            "template" => if value != "" {
+                let kept_id = mac.keep_template(value)
+                if kept_id == "" { say(mut a, "That file can't be used") } else {
+                    if i.template is .Some(t) { mac.drop_template_file(t.id) }
+                    n.template = .Some(core.newfile.Template { id: kept_id, name: core.files.name(value) })
+                }
+            }
+            "blank" => {
+                if i.template is .Some(t) { mac.drop_template_file(t.id) }
+                n.template = .None
+            }
+            _ => {}
+        } }
+        if core.newfile.tidy(n) is .Some(t) { kept.push(t) } else {
+            say(mut a, "A file can't be called that")
+            kept.push(i.clone())
+        }
+    }
+    mac.save_text(NEW_FILES, core.newfile.write(kept))
+}
+fn fill_new_files(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    p.heading("New files")
+    for i in new_files() {
+        let name = i.name()
+        if i.id != a.editing {
+            p.row("$name   ${i.file()}", [mac.button(t, "newfile|edit|${i.id}|", "Edit"), mac.switch_(t, "newfile|enabled|${i.id}|", i.on(), name)], false)
+            continue
+        }
+        p.row("Name", [mac.entry(t, "newfile|title|${i.id}", name, "Notes", 220.0)], false)
+        p.row("File name", [mac.entry(t, "newfile|filename|${i.id}", i.filename, "Untitled", 220.0)], false)
+        p.row("Ending", [mac.entry(t, "newfile|suffix|${i.id}", i.suffix, "txt", 220.0)], false)
+        p.row("Starts as", if i.template is .Some(x) { [mac.button(t, "newfile|blank|${i.id}|", "Use a blank file"), mac.button(t, "choose-file|newfile|template|${i.id}", x.name)] } else { [mac.button(t, "choose-file|newfile|template|${i.id}", "Choose a file…")] }, false)
+        p.row("", if i.own() { [mac.button(t, "newfile|delete|${i.id}|", "Delete…"), mac.button(t, "newfile|edit||", "Done")] } else { [mac.button(t, "newfile|edit||", "Done")] }, false)
+    }
+    p.row("", [mac.button(t, "newfile|add||", "New kind")], false)
+    p.note("Make one from the menu or the search panel. It lands in the Finder's front window, ready to rename.")
+}
+
+fn fill_display(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    if mac.can_glow() {
+        add_row(mut p, a, core.settings.Toggle { key: GLOW, title: "Extra brightness" })
+        if core.settings.on(GLOW) {
+            let now = core.settings.Store.int("extraBrightnessLevel") ?? 100
+            let items: Vec<(str, str, bool)> = []
+            for l in [100i64, 90, 80, 70, 60, 50, 40, 30, 20, 10] { items.push(("$l%", "set|extraBrightnessLevel|$l", l == now)) }
+            p.row("How much", [mac.popup(t, items, 150.0)], true)
+        }
+        p.note("Uses the light the screen keeps for HDR, so everything gets brighter than macOS allows. It also uses more battery.")
+    } else {
+        p.row("Extra brightness", [mac.status("Not on this screen", "dim")], false)
+        p.note("This needs the mini LED screen of a 14 or 16 inch MacBook Pro.")
+    }
+    p.heading("Cleaning the keyboard")
+    p.row("Lock the keyboard", [mac.button(t, "wipe", "Start")], false)
+    add_row(mut p, a, core.settings.Toggle { key: WIPE_SEEN, title: "Keep the screen in view" })
+    p.note("Press Esc five times, or click Unlock, to get the keyboard back.")
+}
+fn fill_music(mut p: mac.Page, a: App) needs { mac.Mac } {
+    p.heading("Media keys")
+    add_row(mut p, a, core.settings.Toggle { key: NO_MUSIC, title: "Keep the play key from opening Music" })
+    if !core.settings.on(NO_MUSIC) { return }
+    let now = core.settings.Store.text(PLAYER) ?? ""
+    let items: Vec<(str, str, bool)> = [("Nothing", "set|$PLAYER|", now == "")]
+    for (name, path) in mac.installed() { if name != "Music" { items.push((name.clone(), "set|$PLAYER|$path", path == now)) } }
+    p.row("Open instead", [mac.popup(a.target, items, 220.0)], true)
+    if now != "" { p.row("Start playing", [mac.switch_(a.target, "flip|musicBlockPlayReplacement", core.settings.Store.flag("musicBlockPlayReplacement") ?? true, "Start playing")], true) }
+}
+
+/// Work for these on another thread.
+fn extra_work(job: str, f: Vec<str>) -> Option<str> needs { mac.Mac } {
+    match f[0] {
+        "play" => {
+            mac.play_in(f[1])
+            .Some("")
+        }
+        "mounted" => .Some(if mac.browsable(f[1]) { if mac.image_app(f[1]) is .Some(i) { "image|${std.json.encode(i)}" } else { "" } } else { "" })
+        "install" => {
+            let read: Option<mac.Image> = try std.json.decode<mac.Image>(job[14..job.len()])
+            if read is .Some(i) {
+                let (at, words) = mac.install(i, f[1] == "1" && i.downloaded, f[3] == "1")
+                .Some(if at is .Some(p) { "found|${if f[2] == "1" { p } else { "" }}|$words" } else { "say|$words" })
+            } else { .Some("") }
+        }
+        // The folder, or none for the one open in the Finder.
+        "make-file" => {
+            let read: Option<core.newfile.Item> = try std.json.decode<core.newfile.Item>(job[11 + f[1].len()..job.len()])
+            let i = if read is .Some(i) { i } else { return .Some("") }
+            let folder = if f[1] != "" { f[1].clone() } else if mac.finder_folder() is .Some(d) { d } else { return .Some("say|The Finder didn't say which folder is open") }
+            if mac.make_file(i, folder) is .Some(p) { .Some("found|$p|") } else { .Some("say|The file couldn't be made there") }
+        }
+        _ => .None
+    }
+}
+/// `found|path|words`: shows a file in the Finder and says what happened, either of which may be left out.
+fn extra_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    let f = result.split("|")
+    if f[0] != "found" { return false }
+    if f[1] != "" { mac.reveal(f[1]) }
+    if f[2] != "" { say(mut a, f[2]) }
+    true
+}

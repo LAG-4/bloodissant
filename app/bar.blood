@@ -116,6 +116,7 @@ fn things(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
     all.push(folder_offer("Applications", "/Applications"))
     for o in a.pages { all.push(o.clone()) }
     for o in a.menus { all.push(o.clone()) }
+    for o in new_file_offers() { all.push(o.clone()) }
     for o in facts(a) { all.push(o.clone()) }
     all
 }

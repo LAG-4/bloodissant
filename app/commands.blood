@@ -57,6 +57,23 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "tools" => open_picker(mut a, "tools")
         "bar" => open_picker(mut a, "bar")
         "emoji" => open_picker(mut a, "emoji")
+        "wipe" => wipe(mut a)
+        "wiped" => {
+            a.covers.count(number(f[1]))
+            if number(f[1]) >= core.clean.PRESSES && a.wiping { wipe(mut a) }
+        }
+        "wipe-look" => {
+            a.covers.show(a.target, false, .Some(core.layout.Rect { x: 200.0, y: 200.0, w: 720.0, h: 420.0 }))
+            a.covers.count(2)
+        }
+        "media" => media_key(mut a, f)
+        "camera" => camera(mut a)
+        "lens" => {
+            mac.like_camera(f[1])
+            a.mirror.fill(a.target)
+        }
+        "newfile" => new_file_command(mut a, f)
+        "flip" => mac.save_flag(f[1], !(core.settings.Store.flag(f[1]) ?? true))
         "answer" => {
             mac.copy_text(command[7..command.len()])
             say(mut a, "Copied")
@@ -104,6 +121,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
     if finder_work(f) is .Some(result) { return result }
+    if extra_work(job, f) is .Some(result) { return result }
     if bar_work(job, f) is .Some(result) { return result }
     match f[0] {
         "key" => {
@@ -165,7 +183,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
-    if finder_done(mut a, result) || bar_done(mut a, result) { return }
+    if finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

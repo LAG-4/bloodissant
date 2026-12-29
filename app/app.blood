@@ -58,6 +58,16 @@ linear struct App {
     marks: core.calc.Marks = core.calc.Marks {}
     /// The answer on top, as text to go on with.
     again: str = ""
+    /// The keyboard is locked for cleaning, and the cards that say so.
+    wiping: bool = false
+    covers: mac.Covers = mac.Covers {}
+    mirror: mac.Mirror = mac.Mirror {}
+    glow: mac.Glow = mac.Glow {}
+    glow_timer: Timer = Timer {}
+    /// When a media key was last pressed, whether it was play, and the launch of Music already dealt with.
+    media_at: f64 = -10.0
+    media_play: bool = false
+    judged: i64 = 0
     /// Counts notices, so an old timer doesn't hide a newer one.
     notices: i64 = 0
     placed: Vec<Placed> = []
@@ -151,6 +161,7 @@ fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
         hands: hands(target), buttons: core.settings.buttons()
         wheel: core.settings.wheel(), glide: core.settings.feel()
         snippets: typed_snippets()
+        media: core.settings.on(NO_MUSIC)
         click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip
     }
 }
@@ -158,6 +169,7 @@ fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
 /// Starts, updates or stops the input thread to match the settings, the permission and the session.
 fn sync_input(mut a: App) needs { mac.Mac } {
     let c = config(a.target)
+    c.wipe = a.wiping
     a.hover_skip = c.skip.hover.ids.clone()
     let wanted = c.wanted()
     a.trusted = mac.trusted()
@@ -245,6 +257,7 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
     sync_meter(mut a)
     sync_mice(mut a)
     sync_order(mut a, false)
+    sync_glow(mut a)
 }
 
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
@@ -286,11 +299,31 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             mac.listen(arg, true)
             return
         }
+        // Mounted disks and launched apps are told to everyone; only these features care.
+        if name == "mounted:" {
+            if core.settings.on(IMAGES) { mac.in_background(this, c"work:", mac.ns("mounted|${mac.mounted_at(arg)}")) }
+            return
+        }
+        if name == "done:" && mac.text(arg).starts_with("image|") {
+            let s = mac.text(arg)
+            let job = offer_install(s[6..s.len()])
+            if job != "" {
+                mac.on_main(this, c"notice:", mac.ns("Installing…"))
+                mac.in_background(this, c"work:", mac.ns(job))
+            }
+            return
+        }
         let command = match name { "choose:" => mac.command_of(arg), "command:" => mac.text(arg), "control:" => if mac.is_field(arg) { "${mac.control_command(arg)}|${mac.control_text(arg)}" } else { mac.control_command(arg) }, _ => "" }
         if command == "trash" {
             // The question runs the event loop, so it is asked before the state is taken.
             if mac.confirm("Empty the Trash?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { mac.in_background(this, c"work:", mac.ns("trash")) }
             return
+        }
+        if command.starts_with("newfile|delete") && !mac.confirm("Delete this kind of file?", "Files you already made stay.", "Delete") { return }
+        if command.starts_with("choose-file|") {
+            let path = mac.choose_path(false, "Choose")
+            if path == "" { return }
+            command = "${command[12..command.len()]}|$path"
         }
         if command.starts_with("quick|delete") && !mac.confirm("Delete this link?", "You can't undo this.", "Delete") { return }
         if command.starts_with("snip|delete") && !mac.confirm("Delete this snippet?", "You can't undo this.", "Delete") { return }
@@ -308,7 +341,18 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             }
             "controlTextDidChange:" => picker_key(mut a, "typed")
             "pick:" => picker_key(mut a, mac.text(arg))
-            "pick-away:" => if mac.notification_object(arg) == a.picker.window { a.picker.close() }
+            "pick-away:" => {
+                let w = mac.notification_object(arg)
+                if w == a.picker.window { a.picker.close() }
+                // macOS's own question takes the keyboard too.
+                if w == a.mirror.window && !a.mirror.waiting() { a.mirror.close() }
+            }
+            "camera:" => camera_answer(mut a)
+            "glow:" => a.glow.tick(glow_level(), false)
+            "launched:" => {
+                let (id, pid) = mac.launched(arg)
+                launched(mut a, id, pid)
+            }
             "refill:" => if a.settings.shown() { fill_settings(a, true) }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)
@@ -393,7 +437,11 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
 /// The session changed hands, the screen locked or changed, or the Mac is about to sleep or woke.
 fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
     match name {
-        "NSWorkspaceSessionDidResignActiveNotification" => { a.here = false }
+        "NSWorkspaceSessionDidResignActiveNotification" => {
+            a.here = false
+            // Nobody else should find the keyboard dead.
+            if a.wiping { wipe(mut a) }
+        }
         "NSWorkspaceSessionDidBecomeActiveNotification" => { a.here = true }
         "NSWorkspaceActiveSpaceDidChangeNotification" => {
             sync_order(mut a, true)
@@ -411,6 +459,8 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         }
         "NSApplicationDidChangeScreenParametersNotification" => {
             // Displays come and go in steps, so wait for them to settle.
+            if a.wiping { a.covers.show(a.target, core.settings.on(WIPE_SEEN), .None) }
+            sync_glow(mut a)
             if core.settings.awake().display { mac.later(a.target, c"awake:", 0.35) }
             return
         }
@@ -424,6 +474,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
     // This also ends a glide.
     sync_input(mut a)
     sync_mice(mut a)
+    sync_glow(mut a)
 }
 
 @c_fn("bl_running")
@@ -457,6 +508,11 @@ pub fn main() {
             return
         }
         let _ = mac.shared_app()
+        // One background job by itself, with its answer printed.
+        if mac.argument(1) == "--work" {
+            mac.print(work(mac.argument(2)))
+            return
+        }
         let menu = mac.menu("Bloodissant")
         let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), marks: mac.number_marks() }
         let id: u64 = match std.hot.try_box_new<App>(move a) { .Ok(id) => id, .Err(b) => {
@@ -465,7 +521,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
@@ -473,6 +529,8 @@ pub fn main() {
         mac.on_app("NSApplicationDidChangeScreenParametersNotification", t, c"event:")
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
         mac.on_system("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged", t, c"event:")
+        for n in ["WillLaunch", "DidLaunch"] { mac.on_workspace("NSWorkspace${n}ApplicationNotification", t, c"launched:") }
+        mac.on_workspace("NSWorkspaceDidMountNotification", t, c"mounted:")
         mac.on_running(t)
         mac.on_hotkey(Hooks.hotkey(), t.raw)
         let b = std.hot.box_take<App>(id)
@@ -491,6 +549,9 @@ pub fn main() {
         // Opens one menu by its title, to take its picture without touching the pointer.
         if mac.argument(1) == "--show" && mac.argument(2) == "Notice" {
             mac.on_main(t, c"notice:", mac.ns(core.guard.ask(.Quit, core.guard.Rule {})))
+        } else if mac.argument(1) == "--show" && mac.argument(2) == "Cleaning" {
+            // The card alone, without locking anything.
+            mac.on_main(t, c"command:", mac.ns("wipe-look"))
         } else if mac.argument(1) == "--settings" {
             mac.on_main(t, c"command:", mac.ns("settings|${mac.argument(2)}"))
         } else if mac.argument(1) == "--pick" {

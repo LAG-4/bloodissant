@@ -15,6 +15,7 @@ fn tabs() -> Vec<Tab> {
         Tab { title: LAYOUTS, symbol: "rectangle.split.2x2.fill", tint: "purple" }
         Tab { title: CLIPBOARD, symbol: "doc.on.clipboard.fill", tint: "green" }
         Tab { title: SEARCH, symbol: "magnifyingglass", tint: "blue" }
+        Tab { title: SCREEN, symbol: "sun.max.fill", tint: "orange" }
         Tab { title: SNIPPETS, symbol: "text.badge.plus", tint: "orange" }
         Tab { title: SOUND, symbol: "speaker.wave.2.fill", tint: "pink" }
         Tab { title: MENU_BAR, symbol: "menubar.rectangle", tint: "gray" }
@@ -69,6 +70,7 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
         }
         x if x == CLIPBOARD => for t in core.settings.clipboard_toggles() { add_row(mut p, a, t) }
         x if x == SEARCH => fill_search(mut p, a)
+        x if x == SCREEN => fill_display(mut p, a)
         x if x == SNIPPETS => fill_snippets(mut p, a)
         x if x == SOUND => {
             for t in core.settings.sound_toggles() { add_row(mut p, a, t) }
@@ -76,6 +78,7 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
             let items: Vec<(str, str, bool)> = []
             for d in mac.sound_devices(false) { items.push((d.name.clone(), "skip|$OUTPUTS|${d.uid}", chosen.contains(d.uid))) }
             p.row("Outputs the shortcut goes through", [mac.picks(a.target, count_words(chosen.len(), "output"), items, 150.0)], false)
+            fill_music(mut p, a)
         }
         x if x == MENU_BAR => for t in core.settings.metrics() { add_row(mut p, a, t) }
         x if x == SHORTCUTS => {
@@ -87,6 +90,11 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
         }
         _ => {
             for g in core.settings.groups() { if g.title == title { for t in g.toggles { add_row(mut p, a, t) } } }
+            if title == "Finder" {
+                p.heading("Disk images")
+                add_row(mut p, a, core.settings.Toggle { key: IMAGES, title: "Offer to install the app in a disk image" })
+                fill_new_files(mut p, a)
+            }
             if title == "Quit protection" {
                 p.heading("Quit all apps")
                 p.row("Always keep open", [pick_apps(a.target, KEPT)], false)
