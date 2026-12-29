@@ -138,6 +138,11 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             mac.on_main(this, c"done:", mac.ns(work(mac.text(arg))))
             return
         }
+        // An open menu runs the event loop, which needs the state.
+        if name == "show:" {
+            mac.menu_open(arg)
+            return
+        }
         let command = if name == "choose:" { mac.command_of(arg) } else { "" }
         if command == "trash" {
             // The question runs the event loop, so it is asked before the state is taken.
@@ -257,7 +262,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"choose:", c"work:", c"done:", c"poll:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"choose:", c"work:", c"done:", c"poll:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
@@ -277,6 +282,15 @@ pub fn main() {
         if print { print_menus(mut b) }
         if print { stop_input(std.mem.replace(mut b.input, .None)) }
         std.hot.box_put<App>(id, move b)
-        if !print { mac.run_app(1) }
+        if print { return }
+        // Opens one menu by its title, to take its picture without touching the pointer.
+        if mac.argument(1) == "--show" {
+            let title = mac.argument(2)
+            let shown = if title == "" { menu } else { mac.menu(title) }
+            mac.menu_delegate(shown, t)
+            mac.menu_note(shown, "…")
+            mac.on_main(t, c"show:", shown)
+        }
+        mac.run_app(1)
     }
 }

@@ -103,7 +103,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
             fill_picks(m, t, core.settings.AWAKE_APPS)
         }
         x if x == SYSTEM => {
-            for s in readings(a.latest) { mac.menu_note(m, s) }
+            for s in readings(a.latest) { mac.menu_reading(m, s) }
             mac.menu_line(m)
             add_sub(m, BAR, t)
         }

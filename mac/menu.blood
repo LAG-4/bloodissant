@@ -114,6 +114,8 @@ pub fn show(item: Obj, symbol: str, words: str) needs { Rt } {
     Rt.v_o(b, Rt.sel(c"setTitle:"), ns(words))
 }
 pub fn menu_title(m: Obj) -> str needs { Rt } { text(Rt.o(m, Rt.sel(c"title"))) }
+/// A reading. It does nothing when chosen, but unlike a note it is drawn at full strength.
+pub fn menu_reading(m: Obj, words: str) needs { Rt } { let _ = menu_item(m, words, NIL, "", false) }
 pub fn menu_retitle(m: Obj, i: i64, words: str) needs { Rt } { Rt.v_o(Rt.o_i(m, Rt.sel(c"itemAtIndex:"), i), Rt.sel(c"setTitle:"), ns(words)) }
 /// A line of information that can't be chosen.
 pub fn menu_note(m: Obj, words: str) needs { Rt } { menu_enable(menu_item(m, words, NIL, "", false), false) }
@@ -175,7 +177,10 @@ pub fn every(seconds: f64, tolerance: f64, target: Obj, method: std.ffi.CStr) ->
 }
 pub fn timer_stop(t: Obj) needs { Rt } { if t.ok() { Rt.v(t, Rt.sel(c"invalidate")) } }
 
-/// The process's own arguments, for `--menus`.
+/// Opens a menu in the top left corner of the screen and waits until it closes.
+pub fn menu_open(m: Obj) needs { Rt } { let _ = Rt.b_open(m, Rt.sel(c"popUpMenuPositioningItem:atLocation:inView:"), NIL, 80.0, 900.0, NIL) }
+
+/// The process's own arguments, for `--menus` and `--show`.
 pub fn argument(i: i64) -> str needs { Rt } {
     let list = Rt.o(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"arguments"))
     if i < count(list) { text(at(list, i)) } else { "" }

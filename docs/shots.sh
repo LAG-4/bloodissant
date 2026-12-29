@@ -1,0 +1,24 @@
+#!/bin/zsh
+# Retakes the README pictures. Opens each menu by name and captures that window alone, never the desktop.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+work=build/shots
+mkdir -p "$work" docs/images
+# A copy under another name keeps its own settings, so yours stay as they are.
+cp build/bloodissant "$work/bloodissant-shots"
+swiftc -O docs/window.swift -o "$work/window"
+for k in smoothScrollEnabled scrollInverterEnabled; do defaults write bloodissant-shots $k -bool true; done
+trap 'defaults delete bloodissant-shots 2>/dev/null; rm -f ~/Library/Preferences/bloodissant-shots.plist' EXIT
+take() {
+  "$work/bloodissant-shots" --show "$1" & local app=$!
+  sleep 3
+  screencapture -x -o -l"$("$work/window" $app)" "docs/images/$2.png"
+  # macOS draws the menu's shadow inside its window: 75 points of margin at 2x scale.
+  local w=$(sips -g pixelWidth "docs/images/$2.png" | awk '/pixelWidth/{print $2}') h=$(sips -g pixelHeight "docs/images/$2.png" | awk '/pixelHeight/{print $2}')
+  sips -c $((h - 288)) $((w - 288)) "docs/images/$2.png" >/dev/null
+  kill $app; wait $app 2>/dev/null || true
+}
+take "" menu
+take System system
+take "Keep awake" awake
+take "Mouse wheel" wheel

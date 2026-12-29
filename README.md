@@ -26,6 +26,10 @@ Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what 
 The mouse and keyboard features and plain paste need Accessibility permission, which the menu asks for. Quit Vorssaint
 first, or both apps will change the same events.
 
+| Menu | System monitor | Keep awake | Mouse wheel |
+|---|---|---|---|
+| ![The main menu](docs/images/menu.png) | ![Live system readings](docs/images/system.png) | ![Keep awake choices](docs/images/awake.png) | ![Mouse wheel settings](docs/images/wheel.png) |
+
 ## Build
 
 You need an Apple Silicon Mac with macOS 15 or newer, Clang 16+ (Xcode Command Line Tools) and Blood 0.0.23.

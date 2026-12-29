@@ -68,6 +68,7 @@ pub extern service Rt {
     fn v_sob(r: Obj, s: Sel, a: Sel, b: Obj, c: bool) -> () = "objc_msgSend";
     fn v_ooo(r: Obj, s: Sel, a: Obj, b: Obj, c: Obj) -> () = "objc_msgSend";
     fn v_fso(r: Obj, s: Sel, a: Sel, b: Obj, c: f64) -> () = "objc_msgSend";
+    fn b_open(r: Obj, s: Sel, item: Obj, x: f64, y: f64, view: Obj) -> bool = "objc_msgSend";
     fn cstr(r: Obj, s: Sel) -> std.ffi.CStr = "objc_msgSend";
     fn timer(r: Obj, s: Sel, t: f64, target: Obj, action: Sel, info: Obj, rep: bool) -> Obj = "objc_msgSend";
 }
