@@ -1,2 +1,132 @@
+/// The menu bar app: one menu, and the input features its settings turn on.
 namespace app
-pub fn main() { provide { mac.Rt } { mac.run_probe() } }
+
+extern service Hooks {
+    @c_symbol("bl_choose") fn choose() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
+}
+
+const TAG_QUIT: i64 = 1
+const TAG_TRUST: i64 = 2
+const TAG_TOGGLE: i64 = 100
+/// A choice's tag is this plus its index times 100, plus the option.
+const TAG_CHOICE: i64 = 1000
+
+linear struct App {
+    item: mac.Obj
+    target: mac.Obj
+    wheel: Option<mac.WheelHandle>
+}
+
+fn option_title(v: core.settings.Values, i: u64) -> str {
+    match v { .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, .. } => "${lo + i.to_i64()}" }
+}
+fn option_count(v: core.settings.Values) -> u64 {
+    match v { .Keys { keys, .. } => keys.len(), .Range { lo, hi, .. } => (hi - lo + 1).to_u64() }
+}
+
+fn build_menu(a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
+    let m = mac.menu("Bloodissant")
+    if !mac.trusted() {
+        let _ = mac.menu_item(m, "Allow Accessibility to use these features…", a.target, TAG_TRUST, false)
+        mac.menu_line(m)
+    }
+    let choices = core.settings.scroll_choices()
+    let i: i64 = 0
+    for t in core.settings.scroll_toggles() {
+        let on = core.settings.on(t.key)
+        let _ = mac.menu_item(m, t.title, a.target, TAG_TOGGLE + i, on)
+        let c: u64 = 0
+        while c < choices.len() {
+            if on && choices[c].owner == t.key {
+                let now = core.settings.chosen(choices[c])
+                let head = mac.menu_item(m, "    ${choices[c].title}", mac.NIL, 0, false)
+                let sub = mac.menu(choices[c].title)
+                for o in 0..option_count(choices[c].values) {
+                    let _ = mac.menu_item(sub, option_title(choices[c].values, o), a.target, TAG_CHOICE + c.to_i64() * 100 + o.to_i64(), now == .Some(o))
+                }
+                mac.menu_sub(head, sub)
+            }
+            c += 1
+        }
+        i += 1
+    }
+    mac.menu_line(m)
+    let _ = mac.menu_item(m, "Quit Bloodissant", a.target, TAG_QUIT, false)
+    mac.set_menu(a.item, m)
+}
+
+/// Starts, updates or stops the input taps to match the settings.
+fn sync(mut a: App) needs { mac.Ev, core.settings.Store } {
+    let p = core.settings.wheel()
+    let want = p.wanted() && mac.trusted()
+    let old = std.mem.replace(mut a.wheel, .None)
+    let next: Option<mac.WheelHandle> = match move old {
+        .Some(h) => if want {
+            h.set(p)
+            .Some(h)
+        } else {
+            mac.wheel_stop(move h)
+            .None
+        }
+        .None => if want { mac.wheel_start(p) } else { .None }
+    }
+    stop_wheel(std.mem.replace(mut a.wheel, move next))
+}
+
+fn stop_wheel(move w: Option<mac.WheelHandle>) needs { mac.Ev } {
+    if move w is .Some(h) { mac.wheel_stop(move h) }
+}
+
+fn act(mut a: App, tag: i64) needs { mac.Rt, mac.Ev, core.settings.Store } {
+    if tag == TAG_TRUST { let _ = mac.ask_trust() }
+    if tag >= TAG_CHOICE {
+        let choices = core.settings.scroll_choices()
+        let c = ((tag - TAG_CHOICE) / 100).to_u64()
+        let o = ((tag - TAG_CHOICE) % 100).to_u64()
+        match choices[c].values {
+            .Keys { keys, .. } => mac.save_text(choices[c].key, core.settings.key_name(keys[o]))
+            .Range { lo, .. } => mac.save_int(choices[c].key, lo + o.to_i64())
+        }
+    } else if tag >= TAG_TOGGLE {
+        let t = core.settings.scroll_toggles()[(tag - TAG_TOGGLE).to_u64()]
+        mac.save_flag(t.key, !core.settings.on(t.key))
+    }
+    sync(mut a)
+    build_menu(a)
+}
+
+@c_fn("bl_choose")
+pub fn choose(this: mac.Obj, _cmd: mac.Sel, sender: mac.Obj) {
+    provide { mac.Rt, mac.Ev, mac.Defaults } {
+        let id = mac.state_of(this)
+        let tag = mac.tag(sender)
+        let a = std.hot.box_take<App>(id)
+        if tag == TAG_QUIT {
+            // Hand the taps back before the process goes, so no wheel event waits on them.
+            stop_wheel(std.mem.replace(mut a.wheel, .None))
+        } else {
+            act(mut a, tag)
+        }
+        std.hot.box_put<App>(id, move a)
+        if tag == TAG_QUIT { mac.quit() }
+    }
+}
+
+pub fn main() {
+    provide { mac.Rt, mac.Ev, mac.Defaults, Hooks } {
+        let _ = mac.shared_app()
+        let a = App { item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, wheel: .None }
+        let id: u64 = match std.hot.try_box_new<App>(move a) { .Ok(id) => id, .Err(b) => {
+            let App { wheel, .. } = move b
+            stop_wheel(move wheel)
+            return
+        } }
+        let t = mac.target(c"BLTarget", c"choose:", Hooks.choose(), id)
+        let b = std.hot.box_take<App>(id)
+        b.target = t
+        sync(mut b)
+        build_menu(b)
+        std.hot.box_put<App>(id, move b)
+        mac.run_app(1)
+    }
+}

@@ -2,7 +2,8 @@
 
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
-**Done** means ported, tested and tried in the running app. **0 of 81 are done.**
+**Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
+**Working** means you can use it, with the gaps listed.
 
 ## Windows and Dock
 
@@ -20,13 +21,13 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `scrollInverter` | Rules ported and compared; not connected to input yet |
-| `scrollHorizontal` | Rules ported and compared; not connected to input yet |
-| `scrollZoom` | Rules ported and compared; not connected to input yet |
+| `scrollInverter` | Working. Missing: app exceptions, skipping our own windows |
+| `scrollHorizontal` | Working. Missing: app exceptions, skipping our own windows |
+| `scrollZoom` | Working. Missing: app exceptions, skipping our own windows |
 | `focusFollowsMouse` | Not started |
 | `smoothScroll` | Glide math ported, not compared yet |
-| `linearScroll` | Rules ported and compared; not connected to input yet |
-| `scrollSpeed` | Rules ported and compared; not connected to input yet |
+| `linearScroll` | Working. Missing: app exceptions, skipping our own windows |
+| `scrollSpeed` | Working. Missing: app exceptions, skipping our own windows |
 | `mouseAcceleration` | Not started |
 | `mouseNavigation` | Not started |
 | `mouseButtonShortcuts` | Not started |

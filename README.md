@@ -4,10 +4,23 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 [Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: the app contains no Swift
 or Objective-C. The only Swift here is the [test oracle](docs/PARITY.md), which runs Vorssaint's code to compare results.
 
-> **Early work in progress.** The foundation is being built and no Vorssaint feature is finished yet.
-> For a working app today, use the original.
+> **Early work in progress.** Five mouse wheel features work today, out of 81 in the original. For a complete app, use
+> Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Credits and license](NOTICE.md)
+
+## What works
+
+Everything is in the menu bar item, and all of it leaves the trackpad alone.
+
+- **Invert scrolling** vertically, horizontally or both
+- **Linear scrolling**: the same number of lines per notch, however fast the wheel spins
+- **Scroll sideways** while holding a key
+- **Scroll faster** while holding a key, 2 to 15 times
+- **Pinch Zoom** with a key and the wheel
+
+They need Accessibility permission, which the menu asks for. Quit Vorssaint first, or both apps will change the same
+wheel events.
 
 ## Build
 
@@ -16,12 +29,11 @@ You need an Apple Silicon Mac with macOS 15 or newer, Clang 16+ (Xcode Command L
 ```sh
 git clone https://github.com/LAG-4/bloodissant.git
 cd bloodissant
-blood check
-blood build app.main -o build/bloodissant
-./build/bloodissant
+./build.sh
+open build/Bloodissant.app
 ```
 
-For now the program shows a menu bar item for two seconds and quits. It exists to prove the AppKit layer.
+`blood test` runs the tests, and [parity testing](docs/PARITY.md) compares the port with Vorssaint's own code.
 
 ## License
 
