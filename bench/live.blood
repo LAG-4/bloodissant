@@ -58,6 +58,25 @@ pub fn live(pid: i32) -> u64 needs { mac.Mac } {
     let same = mac.run("/bin/sh", ["-c", "cd build/move && test \"$(cat 'b/one 2.txt')$(cat b/one.txt)$(cat 'b/Makefile 2')$(cat b/here)\" = newoldxz && test -d b/folder && test -z \"$(ls a)\""]) == 0
     check(mut bad, "files move, and nothing is overwritten", made && m.done == 4 && m.failed == 1 && m.left.is_empty() && same)
 
+    // The Dock's setting, in a domain of its own, with nothing restarted.
+    let d = "io.github.lag-4.bloodissant.order-test"
+    let twice = mac.keep_order(true, false, d, 1, { => true }) == "" && mac.read_order(d) == .Off && mac.keep_order(true, false, d, 1, { => true }) == ""
+    check(mut bad, "Spaces keep their order", twice)
+    check(mut bad, "and go back to how they were", mac.keep_order(false, false, d, 1, { => true }) == "" && mac.read_order(d) == .Absent && !mac.order_owed())
+    let _ = mac.keep_order(true, false, d, 1, { => true })
+    let _ = mac.run("/usr/bin/defaults", ["write", d.clone(), "mru-spaces", "-bool", "true"])
+    check(mut bad, "a change made in System Settings wins", mac.keep_order(true, true, d, 1, { => true }) == "let-go")
+    mac.order_forget()
+    // A Dock that didn't restart is tried again.
+    let stuck = mac.keep_order(true, false, d, 1, { => false }) == "bad" && mac.order_owed()
+    check(mut bad, "a restart that failed is made up for", stuck && mac.keep_order(false, false, d, 1, { => true }) == "" && mac.read_order(d) == .On && !mac.order_owed())
+    let _ = mac.run("/usr/bin/defaults", ["delete", d.clone()])
+    let _ = mac.run("/bin/sh", ["-c", "rm -f ~/Library/Preferences/$d.plist"])
+
+    let n = mac.count_mice()
+    let owed = mac.level_mice(true)
+    check(mut bad, "mice lose their acceleration and get it back ($n connected)", owed == (n > 0) && !mac.level_mice(false))
+
     // Each display is set to the level it already has.
     let lit = mac.lit_displays()
     let kept = true

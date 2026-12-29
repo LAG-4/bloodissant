@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it from the menu, with the gaps listed. **39 of 81 work.**
+**Working** means you can use it from the menu, with the gaps listed. **42 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. No feature has its settings
 window yet, and the app is in English only. **Untried** marks what is written but hasn't been run for real.
 
@@ -16,8 +16,8 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `dockClick` | Working. Minimize, hide or go through windows. Minimized windows come back in the order the app lists them |
 | `windowMaximizer` | Working. A second click puts the window back. No margins of its own |
 | `windowLayout` | Working. All 41 layouts, from the menu or by shortcut, on one or more displays. No snapping by dragging, pointer gestures or Stage Manager allowance. Untried with a second display |
-| `autoQuit` | Not started |
-| `spacesOrder` | Not started |
+| `autoQuit` | Working. Asks apps on its own thread. No editor for the list of menu bar apps that may quit |
+| `spacesOrder` | Working. Checked with a preference file of its own. Untried: the real Dock, which has to restart |
 
 ## Mouse and keyboard
 
@@ -30,7 +30,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `smoothScroll` | Working |
 | `linearScroll` | Working |
 | `scrollSpeed` | Working |
-| `mouseAcceleration` | Not started |
+| `mouseAcceleration` | Working. Puts every mouse back even if the app is killed. Untried with a real mouse |
 | `mouseNavigation` | Working. Doesn't drive Open and Save dialogs, or keyboards where macOS moves ⌘[ to another key |
 | `mouseButtonShortcuts` | Working. Shortcuts for extra buttons and a tilting wheel, and changing Spaces by dragging. Untried: the drag and the wheel |
 | `middleClick` | Working. Untried with real fingers. A trackpad connected later needs the feature turned off and on |

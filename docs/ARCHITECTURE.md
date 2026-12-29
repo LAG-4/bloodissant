@@ -25,6 +25,17 @@ It takes the app's state, handles the message and puts the state back, so nothin
 Slow work, such as cleaning a link or changing a Finder option, runs on another thread without access to that state and
 sends its result back as a message. Submenus are filled when they open, so opening the menu asks only for what it shows.
 
+## Clicks that mean something else
+
+The green button and the Finder's ⌘X need an answer from another app first. The input thread keeps the click or key,
+a background job asks the app, and the event is handed back if the feature doesn't apply. A slow app can't hold up
+the mouse or the keyboard that way.
+
+## Auto quit
+
+Accessibility observers for every app live on a thread of their own. Asking a busy app about its windows can take a third
+of a second, and only that thread waits. Vorssaint asks on its main thread.
+
 ## Input
 
 Every event tap lives on one thread, so scrolling and typing never wait for the interface and the taps share state

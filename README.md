@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 39 of the original's 81 features work today, most with gaps, and there is no settings window.
+> **Early work in progress.** 42 of the original's 81 features work today, most with gaps, and there is no settings window.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -17,10 +17,12 @@ Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what 
 - **Mouse wheel**: smooth, inverted, linear, sideways and faster scrolling, and pinch zoom. The trackpad is left alone,
   and most can skip apps you choose
 - **Worn mice and keyboards**: ignores accidental double clicks and repeated keys
-- **Buttons and pointer**: middle click with three fingers, Back and Forward from side buttons, and focus under the pointer
+- **Buttons and pointer**: middle click with three fingers, Back and Forward from side buttons, focus under the pointer, and no
+  acceleration for mice
 - **Extra buttons**: a shortcut for each spare button or wheel tilt, and changing Spaces by dragging
 - **Finder**: cut and paste files with ⌘X and ⌘V, rename with F2, and paste a copied picture as a file
-- **Window buttons and Dock**: the green button fills the screen, and a Dock click can minimize, hide or go through windows
+- **Windows and Dock**: apps quit with their last window, the green button fills the screen, a Dock click can minimize,
+  hide or go through windows, and Spaces keep their order
 - **Quit protection**: hold ⌘Q or ⌘W, press it twice, or add a key
 - **Window layout**: 41 layouts by shortcut or menu, with gaps and undo
 - **Keep awake**: for a set time, or while chosen apps, power, a display or an unlocked screen call for it
