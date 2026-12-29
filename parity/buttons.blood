@@ -1,0 +1,38 @@
+namespace parity
+
+fn side(f: Vec<str>, i: u64) -> core.wheel.Axis { core.wheel.Axis { line: n(f[i]), point: n(f[i + 2]), fixed: r(f[i + 1]) } }
+pub fn buttons(text: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let total: u64 = 0
+    let gate = core.buttons.Gate {}
+    for line in text.lines() {
+        let f = line.split(" ")
+        total += 1
+        let ok = match f[0] {
+            "tilt" => core.buttons.tilt(side(f, 1), side(f, 4), f[7] == "1") == n(f[8])
+            "gate" => yes(gate.fires(n(f[2]), n(f[1]).to_u64())) == f[3]
+            "drag" => {
+                let d = core.buttons.Drag.start(r(f[1]), r(f[2]))
+                let same = true
+                let i: u64 = 4
+                while i + 3 < f.len() {
+                    let got = if d.move_to(r(f[i]), r(f[i + 1]), r(f[i + 2]), f[3] == "1") is .Some(go) { match go { .Left => "L", .Right => "R", .Overview => "O", .Windows => "W" } } else { "-" }
+                    if got != f[i + 3] { same = false }
+                    i += 4
+                }
+                same
+            }
+            _ => {
+                let p = core.dock.Prefs { minimize: f[5] == "1", hide: f[6] == "1", cycle: f[7] == "1" }
+                let now = core.dock.Now { front: f[1] == "1", open: f[2] == "1", minimized: f[3] == "1", full: f[4] == "1", ours: f[8] == "1", turns: n(f[9]) }
+                f[10] == (match core.dock.act(p, now) { .Minimize => "minimize", .Restore => "restore", .Hide => "hide", .Cycle => "cycleWindows", .Nothing => "passThrough" })
+            }
+        }
+        if !ok {
+            bad += 1
+            if bad <= 8 { std.sys.Stdio.eprintln("differs: $line") }
+        }
+    }
+    std.sys.Stdio.eprintln("buttons: $total cases, $bad differ")
+    if total == 0 { 1 } else { bad }
+}

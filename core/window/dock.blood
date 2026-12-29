@@ -1,0 +1,26 @@
+/// Clicking the Dock icon of the app that is already in front.
+namespace core.dock
+
+@derive(Copy)
+pub struct Prefs { pub minimize: bool = false, pub hide: bool = false, pub cycle: bool = false }
+pub fn Prefs.on(p: Prefs) -> bool { p.minimize || p.hide || p.cycle }
+@derive(Copy)
+pub struct Now {
+    pub front: bool = false
+    pub open: bool = false
+    pub minimized: bool = false
+    pub full: bool = false
+    /// Windows that can be brought forward in turn.
+    pub turns: i64 = 0
+    /// The last click here minimized these windows.
+    pub ours: bool = false
+}
+@derive(Copy, Eq)
+pub enum Act { Minimize, Restore, Hide, Cycle, Nothing }
+pub fn act(p: Prefs, n: Now) -> Act {
+    if p.cycle && n.front && !n.full && n.turns > 1 { return .Cycle }
+    if p.hide && n.front && (n.open || n.minimized) { return .Hide }
+    if n.full || !p.minimize { return .Nothing }
+    if n.front && n.open { return .Minimize }
+    if n.ours && !n.open && n.minimized { .Restore } else { .Nothing }
+}

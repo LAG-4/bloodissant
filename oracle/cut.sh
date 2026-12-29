@@ -14,3 +14,8 @@ mkdir -p build/oracle
     sed -n '/^enum ClipboardHistorySensitiveText/,/^}/p' "$src"/Clipboard/ClipboardHistorySupport.swift
     sed -n '/    struct RecognizedLine/,/MARK: - QR codes/p' "$src"/QuickTools/QuickToolsSupport.swift | sed 's/private static func/func/;s/static func/func/'
 } > build/oracle/text.swift
+{
+    echo "import Foundation\nenum MouseButtonShortcutSupport {"
+    sed -n '/static let buttonRange/p;/static let sideWheel/p;/    struct SideWheelGestureGate/,/^    }/p;/static func sideWheelInput/,/^    }/p' "$src"/MouseButtons/MouseButtonShortcutSupport.swift
+    echo "}"
+} > build/oracle/buttons.swift

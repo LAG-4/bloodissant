@@ -1,0 +1,109 @@
+/// Shortcuts on extra mouse buttons and a tilting wheel, and changing Spaces by dragging with a button held.
+namespace core.buttons
+
+/// The names a wheel tilted left or right has beside the button numbers.
+pub const TILT_LEFT: i64 = -2
+pub const TILT_RIGHT: i64 = -1
+
+pub struct Bound { pub button: i64, pub keys: core.shortcut.Shortcut }
+pub struct Map {
+    pub bound: Vec<Bound> = []
+    /// The button that changes Spaces; 0 is none.
+    pub drag: i64 = 0
+    /// The Space moves with the hand, as with natural scrolling.
+    pub follow: bool = false
+}
+pub fn Map.wanted(m: Map) -> bool { !m.bound.is_empty() || m.drag != 0 }
+pub fn Map.tilts(m: Map) -> bool { m.keys(TILT_LEFT).is_some() || m.keys(TILT_RIGHT).is_some() }
+pub fn Map.keys(m: Map, button: i64) -> Option<core.shortcut.Shortcut> {
+    for b in m.bound { if b.button == button { return .Some(b.keys) } }
+    .None
+}
+/// Buttons 1 to 3 keep their own jobs.
+pub fn can_map(button: i64) -> bool { button == TILT_LEFT || button == TILT_RIGHT || (button >= 3 && button <= 31) }
+pub fn can_drag(button: i64) -> bool { button >= 2 && button <= 31 }
+
+/// Reads pairs such as `3=command:8`. A button with a shortcut can't also change Spaces.
+pub fn map(pairs: Vec<str>, on: bool, drag: i64, follow: bool) -> Map {
+    let out = Map { follow }
+    if on {
+        for p in pairs {
+            let cut: Option<u64> = try p.find("=")
+            let i = cut ?? 0
+            let button = std.num.parse_i64(p[0..i]) ?? 0
+            if !can_map(button) { continue }
+            if core.shortcut.parse(p[i + 1..p.len()].clone()) is .Some(keys) { out.bound.push(Bound { button, keys }) }
+        }
+    }
+    if can_drag(drag) && out.keys(drag).is_none() { out.drag = drag }
+    out
+}
+pub fn name(button: i64) -> str {
+    match button { TILT_LEFT => "Wheel tilted left", TILT_RIGHT => "Wheel tilted right", 2 => "Middle button", 3 => "Back button", 4 => "Forward button", _ => "Button ${button + 1}" }
+}
+
+fn amount(a: core.wheel.Axis, continuous: bool) -> f64 {
+    let line = a.line.to_f64()
+    let point = a.point.to_f64()
+    if continuous { if point != 0.0 { point } else if a.fixed != 0.0 { a.fixed } else { line } } else if a.fixed != 0.0 { a.fixed } else if line != 0.0 { line } else { point }
+}
+/// Which way a wheel was tilted; 0 for ordinary scrolling.
+pub fn tilt(v: core.wheel.Axis, h: core.wheel.Axis, continuous: bool) -> i64 {
+    let x = amount(h, continuous)
+    if x == 0.0 || std.f64.abs(x) <= std.f64.abs(amount(v, continuous)) { 0 } else if x > 0.0 { TILT_LEFT } else { TILT_RIGHT }
+}
+
+/// One tilt sends many events. Each direction counts once until the wheel has been quiet for a quarter of a second.
+@derive(Copy)
+pub struct Gate { last: u64 = 0, any: bool = false, left: bool = false, right: bool = false }
+pub fn Gate.fires(mut g: Gate, tilted: i64, at: u64) -> bool {
+    if !g.any || at < g.last || at - g.last > 250000000 {
+        g.left = false
+        g.right = false
+    }
+    g.any = true
+    g.last = at
+    let was = if tilted == TILT_LEFT { g.left } else { g.right }
+    if tilted == TILT_LEFT { g.left = true } else { g.right = true }
+    !was
+}
+
+@derive(Copy, Eq)
+pub enum Go { Left, Right, Overview, Windows }
+const STEP: f64 = 220.0
+const TALL: f64 = 150.0
+@derive(Copy, Eq)
+enum Way { Unknown, Across, Along }
+/// A drag that started at the press. The first direction to reach its distance decides, and stays.
+@derive(Copy)
+pub struct Drag { x: f64, y: f64, across: f64 = 0.0, along: f64 = 0.0, way: Way = .Unknown, pub fired: bool = false, last: f64 = 0.0, once: bool = false }
+pub fn Drag.start(x: f64, y: f64) -> Drag { Drag { x, y } }
+/// `now` is in seconds.
+pub fn Drag.move_to(mut d: Drag, x: f64, y: f64, now: f64, follow: bool) -> Option<Go> {
+    d.across += x - d.x
+    d.along += y - d.y
+    d.x = x
+    d.y = y
+    if d.way == .Unknown {
+        let h = std.f64.abs(d.across) / STEP
+        let v = std.f64.abs(d.along) / TALL
+        d.way = if h >= 1.0 && h >= v { .Across } else if v >= 1.0 { .Along } else { return .None }
+    }
+    if d.way == .Along {
+        if d.fired { return .None }
+        d.fired = true
+        return .Some(if d.along < 0.0 { .Overview } else { .Windows })
+    }
+    // macOS takes a moment to change Spaces. Travel in that time counts, up to one more step.
+    if d.once && now - d.last < 0.35 {
+        d.across = std.f64.min(std.f64.max(d.across, -STEP), STEP)
+        return .None
+    }
+    if std.f64.abs(d.across) < STEP { return .None }
+    let left = d.across < 0.0
+    d.across += if left { STEP } else { -STEP }
+    d.last = now
+    d.once = true
+    d.fired = true
+    .Some(if left != follow { .Left } else { .Right })
+}

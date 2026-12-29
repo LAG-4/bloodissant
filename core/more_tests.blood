@@ -118,3 +118,19 @@ test "secrets are told from ordinary text" {
     for s in ["max_tokens = 5", "password =", "a token is needed", "--token", "password1234=x", "123e4567-e89b-12d3-a456-426614174000", "hello", "a1-"] { assert !core.history.secret(s, false) }
     assert !core.history.secret("https://a.example/abc123def456", true) && core.history.secret("https://a.example/?token=x", true)
 }
+
+test "extra buttons and the tilting wheel take shortcuts" {
+    let m = core.buttons.map(["3=command:8", "2=command:8", "-2=control:123", "junk", "9=nope"], true, 3, false)
+    assert m.bound.len() == 2 && m.keys(3).is_some() && m.keys(2).is_none() && m.tilts()
+    // A button with a shortcut keeps it.
+    assert m.drag == 0 && core.buttons.map([], true, 2, false).drag == 2 && !core.buttons.map(["3=command:8"], false, 1, false).wanted()
+    assert core.buttons.name(3) == "Back button" && core.buttons.name(6) == "Button 7"
+}
+
+test "a click on the Dock icon" {
+    let all = core.dock.Prefs { minimize: true, hide: true, cycle: true }
+    assert core.dock.act(all, core.dock.Now { front: true, open: true, turns: 2 }) == .Cycle && core.dock.act(all, core.dock.Now { front: true, open: true, turns: 1 }) == .Hide
+    let min = core.dock.Prefs { minimize: true }
+    assert core.dock.act(min, core.dock.Now { front: true, open: true }) == .Minimize && core.dock.act(min, core.dock.Now { minimized: true, ours: true }) == .Restore
+    assert core.dock.act(min, core.dock.Now { minimized: true }) == .Nothing && core.dock.act(min, core.dock.Now { open: true }) == .Nothing
+}
