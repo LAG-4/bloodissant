@@ -17,14 +17,26 @@ swiftc -O oracle/debounce/main.swift "$src"/MouseClickDebounce/MouseClickDebounc
 debounce=$!
 swiftc -O oracle/links/main.swift "$src"/../Core/URLCleaning.swift -o build/oracle/links &
 links=$!
+swiftc -O oracle/hands/main.swift "$src"/MiddleClick/MiddleClickSupport.swift "$src"/MouseNavigation/MouseNavigationSupport.swift "$src"/../Core/QuitProtectionSupport.swift -o build/oracle/hands &
+hands=$!
+{
+    echo "import CoreGraphics\nimport Foundation"
+    sed -n '/^enum WindowLayoutAction/,/var id/p' "$src"/WindowLayout/WindowLayoutSupport.swift
+    echo "}"
+    sed -n '/^enum WindowLayoutMargin/,/^}/p;/^enum WindowLayoutGeometry/,/^}/p;/^struct WindowLayoutFrame/,/^}/p;/^struct WindowLayoutSettledFrame/,/^}/p' "$src"/WindowLayout/WindowLayoutSupport.swift
+} > build/oracle/geometry.swift
+swiftc -O oracle/layout/main.swift build/oracle/geometry.swift -o build/oracle/layout &
+layout=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
 wait $debounce
 wait $links
+wait $hands
+wait $layout
 
 failed=0
-for area in scroll glide debounce links; do
+for area in scroll glide debounce links hands layout; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done
