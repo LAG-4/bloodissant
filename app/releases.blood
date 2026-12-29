@@ -1,0 +1,239 @@
+/// Which apps have a newer version waiting, and updating the chosen ones.
+namespace app
+
+const NEWS: str = "App updates"
+const NEWS_WHEN: str = "appUpdatesCheckFrequency"
+const NEWS_TELL: str = "appUpdatesNotify"
+const NEWS_RULES: str = "appUpdatesRules"
+const NEWS_LAST: str = "appUpdatesLastCheck"
+/// What was told about already, so the same update is told about once.
+const NEWS_TOLD: str = "appUpdatesNotifiedIDs"
+
+struct News {
+    looking: bool = false
+    /// The check that runs was started by the clock.
+    by_itself: bool = false
+    /// A check has finished since the app was opened.
+    asked: bool = false
+    /// The person went to another app to update something, so the list is about to be wrong.
+    sent: bool = false
+    /// What was asked. Answers to anything else are asked for again.
+    question: str = ""
+    found: mac.Checked = mac.Checked {}
+    ticked: Vec<str> = []
+    known: Vec<str> = []
+    /// The line that is open.
+    chosen: str = ""
+    due: f64 = 0.0
+}
+fn news_rules() -> Vec<core.releases.Rule> needs { mac.Mac } { core.releases.rules(core.settings.Store.text(NEWS_RULES) ?? "[]") }
+fn news_shown(a: App) -> Vec<core.releases.Update> needs { mac.Mac } { core.releases.wanted(a.news.found.news, news_rules()) }
+fn news_question() -> str needs { mac.Mac } {
+    std.json.encode(mac.Asking { brew: core.settings.on("appUpdatesIncludeHomebrewApps"), store: core.settings.on("appUpdatesIncludeAppStore"), online: core.settings.on("appUpdatesIncludeOnlineCatalog"), left_out: core.releases.left_out(news_rules()) })
+}
+fn look_for_news(mut a: App, by_itself: bool) needs { mac.Mac } {
+    a.news.by_itself = by_itself || a.news.looking && a.news.by_itself
+    a.news.sent = false
+    if a.news.looking { return }
+    a.news.looking = true
+    a.news.question = news_question()
+    send(a, "news|check|${a.news.question}")
+}
+fn news_work(job: str) -> str needs { mac.Mac } {
+    let read: Option<mac.Asking> = try std.json.decode<mac.Asking>(job[11..job.len()].clone())
+    if read is .Some(q) { "news|found|${std.json.encode(mac.check_apps(q))}" } else { "" }
+}
+/// Ticks what is new and forgets what is gone.
+fn news_changed(mut a: App) needs { mac.Mac } {
+    let all = news_shown(a)
+    a.news.ticked = core.releases.ticks(a.news.ticked, a.news.known, all)
+    a.news.known = []
+    for u in all { a.news.known.push(u.id.clone()) }
+    mac.save_int("appUpdatesLastCount", all.len().to_i64())
+    let told: Vec<str> = []
+    for t in core.settings.Store.list(NEWS_TOLD) { if a.news.known.contains(t) { told.push(t.clone()) } }
+    mac.save_list(NEWS_TOLD, told)
+}
+fn news_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("news|found|") { return false }
+    a.news.looking = false
+    let by_itself = a.news.by_itself
+    if a.news.question != news_question() {
+        look_for_news(mut a, by_itself)
+        return true
+    }
+    a.news.by_itself = false
+    let read: Option<mac.Checked> = try std.json.decode<mac.Checked>(result[11..result.len()].clone())
+    a.news.found = read ?? mac.Checked {}
+    a.news.asked = true
+    mac.save_real(NEWS_LAST, mac.now_seconds())
+    news_changed(mut a)
+    if by_itself && core.settings.on(NEWS_TELL) {
+        let told = core.settings.Store.list(NEWS_TOLD)
+        let fresh = false
+        for id in a.news.known { if !told.contains(id) { fresh = true } }
+        if fresh {
+            let n = a.news.known.len()
+            mac.notify(NEWS, if n == 1 { "${news_shown(a)[0].name} has a newer version." } else { "$n apps have a newer version." })
+            mac.save_list(NEWS_TOLD, a.news.known)
+        }
+    }
+    plan_check(mut a)
+    if a.tools.shown() { fill_tools(mut a, true) }
+    true
+}
+
+/// Works out when to check next. A check that was missed is made up for three minutes later.
+fn plan_check(mut a: App) needs { mac.Mac } {
+    let now = mac.now_seconds()
+    let last = mac.saved_real(NEWS_LAST)
+    let often = core.settings.Store.text(NEWS_WHEN) ?? "off"
+    let next = core.releases.next_check(last, often, now)
+    // It was already waiting to make up for one.
+    if next == now + core.releases.CATCH_UP && a.news.due > now && a.news.due < next { next = a.news.due }
+    a.news.due = next
+    wait_for_news(mut a)
+}
+/// Looks at the clock at least every hour, so that changes to it don't matter.
+fn wait_for_news(mut a: App) needs { mac.Mac } {
+    if a.news.due <= 0.0 {
+        a.news_timer.set(0.0, 0.0, a.target, c"news:")
+        return
+    }
+    let left = std.f64.max(std.f64.min(a.news.due - mac.now_seconds(), 3600.0), 1.0)
+    a.news_timer.set(left, std.f64.min(left / 10.0, 60.0), a.target, c"news:")
+}
+fn news_tick(mut a: App) needs { mac.Mac } {
+    if a.news.due > 0.0 && mac.now_seconds() >= a.news.due {
+        a.news.due = 0.0
+        look_for_news(mut a, true)
+    }
+    wait_for_news(mut a)
+}
+
+fn save_rule(mut a: App, bundle: str, name: str, version: Option<str>) needs { mac.Mac } {
+    if !core.releases.may_be_kept(bundle, name) { return }
+    let all: Vec<core.releases.Rule> = []
+    for r in news_rules() { if r.bundle != bundle { all.push(r.clone()) } }
+    all.push(core.releases.Rule { bundle: bundle.clone(), name: name.clone(), version: version.clone() })
+    mac.save_text(NEWS_RULES, core.releases.rules_text(all))
+    news_changed(mut a)
+}
+/// Opens a place where the update is finished by someone else.
+fn hand_over(mut a: App, u: core.releases.Update) needs { mac.Mac } {
+    a.news.sent = if u.from == "online" { mac.open_file(u.path) } else {
+        mac.open_url(if u.page == "" { core.releases.STORE_LIST.clone() } else { u.page.clone() })
+        true
+    }
+    if !a.news.sent { say(mut a, "${u.name} is no longer there") }
+}
+fn news_upgrade(mut a: App, tokens: Vec<str>, title: str) needs { mac.Mac } { if !tokens.is_empty() { brew_start(mut a, "apps", true, std.text.join(tokens, " "), title) } }
+fn news_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    let rest = if f.len() > 2 { command[6 + f[1].len()..command.len()].clone() } else { "" }
+    let all = news_shown(a)
+    let one: Option<core.releases.Update> = .None
+    for u in all { if u.id == rest { one = .Some(u.clone()) } }
+    match f[1] {
+        "check" => look_for_news(mut a, false)
+        "tick" => if one is .Some(u) {
+            let left: Vec<str> = []
+            for t in a.news.ticked { if t != u.id { left.push(t.clone()) } }
+            if left.len() == a.news.ticked.len() { left.push(u.id.clone()) }
+            a.news.ticked = left
+        }
+        "all" => { a.news.ticked = if a.news.ticked.is_empty() { core.releases.ticks([], [], all) } else { [] } }
+        "choose" => { a.news.chosen = if a.news.chosen == rest { "" } else { rest } }
+        "go" => if one is .Some(u) { if u.from == "brew" { news_upgrade(mut a, [u.token.clone()], u.name) } else { hand_over(mut a, u) } }
+        "store" => {
+            mac.open_url(core.releases.STORE_LIST)
+            a.news.sent = true
+        }
+        "update" => {
+            let tokens = core.releases.tokens(all, a.news.ticked)
+            news_upgrade(mut a, tokens, count_words(tokens.len(), "app"))
+            let page = core.releases.store_page(all, a.news.ticked)
+            if page != "" {
+                mac.open_url(page)
+                a.news.sent = true
+            }
+        }
+        "skip" => if one is .Some(u) { if !core.releases.is_wordless(u.next) { save_rule(mut a, u.bundle, u.name, .Some(u.next.clone())) } }
+        "never" => if one is .Some(u) { save_rule(mut a, u.bundle, u.name, .None) }
+        "leave" => if rest != "" {
+            let (name, bundle) = mac.app_card(rest)
+            if core.releases.may_be_kept(bundle, name) { save_rule(mut a, bundle, name, .None) } else { say(mut a, "That app doesn't say who it is") }
+        }
+        "drop" => {
+            let left: Vec<core.releases.Rule> = []
+            for r in news_rules() { if r.bundle != rest { left.push(r.clone()) } else if r.version is .None {
+                // Nobody asked about it, so there is nothing to show until the next check.
+                a.news.asked = false
+            } }
+            mac.save_text(NEWS_RULES, core.releases.rules_text(left))
+            news_changed(mut a)
+        }
+        _ => {}
+    }
+}
+
+fn names_text(all: Vec<mac.Named>, but: Vec<str>) -> (str, u64) {
+    let out: Vec<str> = []
+    for n in all { if !but.contains(n.bundle) { out.push(n.name.clone()) } }
+    (std.text.join(out, ", "), out.len())
+}
+fn fill_news(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    let last = mac.saved_real(NEWS_LAST)
+    let busy = a.brew.busy()
+    if !a.news.looking && !busy && core.releases.is_stale(a.news.asked, a.news.sent, last, mac.now_seconds()) { look_for_news(mut a, false) }
+    let n = a.news
+    let rules = news_rules()
+    let all = news_shown(a)
+    p.bar(if n.looking { [mac.spinner(), mac.status("Looking for newer versions", "dim")] } else { [mac.button(t, "news|check", "Check now"), mac.status(if last > 0.0 { "Checked ${mac.ago_text(last)}" } else { "Not checked yet" }, "dim")] })
+    if a.brew.job is .Some(j) { if j.what == "apps" { fill_job(mut p, t, j, true) } }
+    if a.brew.tap != "" { p.item([mac.view_of(mac.tile("hand.raised.fill", "orange", 26.0), 26.0)], "Trust ${a.brew.tap}?", "Homebrew doesn't check what others put there.", [mac.button(t, "brew|trust", "Trust and go on")], 0.0) }
+    if n.found.problem != "" && n.asked {
+        p.item([mac.view_of(mac.tile("exclamationmark", "orange", 26.0), 26.0)], "Homebrew couldn't answer", "", [], 0.0)
+        p.note(n.found.problem)
+    }
+    p.end()
+    let skip = core.releases.left_out(rules)
+    let (open, how_many) = names_text(n.found.unasked, skip)
+    let (beyond, how_beyond) = names_text(n.found.beyond, skip)
+    if all.is_empty() && n.asked && !n.looking { p.item([mac.view_of(mac.tile("checkmark", "green", 26.0), 26.0)], if how_many + how_beyond > 0 { "Nothing new in the apps that could be checked" } else if !rules.is_empty() { "Nothing new, apart from what you left out" } else { "Every app is current" }, "", [], 0.0) }
+    for u in all {
+        let who = match u.from { "brew" => "Homebrew", "store" => "App Store", _ => "Updates itself" }
+        let lead: Vec<(mac.Obj, f64, f64)> = [if u.from == "online" { mac.space(20.0) } else { mac.tick(t, "news|tick|${u.id}", if n.ticked.contains(u.id) { 1 } else { 0 }, u.name) }, mac.file_icon(u.path, 30.0)]
+        p.item(lead, u.name, "${u.here} → ${u.next}  ·  $who", if busy { [] } else { [mac.button(t, "news|go|${u.id}", match u.from { "brew" => "Update", "store" => "App Store", _ => "Open" })] }, 0.0)
+        p.press(t, "news|choose|${u.id}", "More about ${u.name}")
+        if n.chosen == u.id { p.item([], if u.from == "online" { "It installs its own updates once it's open" } else { "Not this one?" }, "", [mac.button(t, "news|skip|${u.id}", "Skip ${u.next}"), mac.button(t, "news|never|${u.id}", "Never check")], 58.0) }
+    }
+    p.end()
+    if n.asked && !n.looking {
+        if how_many > 0 || !n.found.store || !n.found.online {
+            p.item([mac.view_of(mac.tile("questionmark", "orange", 26.0), 26.0)], if how_many > 0 { "${count_words(how_many, "app")} couldn't be checked" } else { "Not everything could be checked" }, if how_many > 0 { open.clone() } else { "Their lists didn't answer." }, if !n.found.store { [mac.button(t, "news|store", "App Store updates")] } else { [] }, 0.0)
+        }
+        if how_beyond > 0 { p.item([mac.view_of(mac.tile("number", "gray", 26.0), 26.0)], if how_beyond == 1 { "1 app numbers versions its own way" } else { "$how_beyond apps number versions their own way" }, beyond, [], 0.0) }
+        if !n.found.has_brew { p.item([mac.view_of(mac.tile("mug.fill", "gray", 26.0), 26.0)], "Homebrew isn't here", "With it, apps can be updated from this list.", [mac.button(t, "box|${room_of(BREW)}", "Look")], 0.0) }
+        p.end()
+    }
+    p.heading("Left alone")
+    for r in rules { p.row("${r.name}, ${if r.version is .Some(v) { "version $v" } else { "every version" }}", [mac.button(t, "news|drop|${r.bundle}", "Check again")], false) }
+    p.row("Leave an app out", [mac.button(t, "news|leave", "Choose…")], false)
+    p.heading("Check by itself")
+    let often = core.settings.Store.text(NEWS_WHEN) ?? "off"
+    let items: Vec<(str, str, bool)> = []
+    for (v, title) in [("off", "Never"), ("daily", "Every day"), ("weekly", "Every week")] { items.push((title.clone(), "set|$NEWS_WHEN|$v", v == often)) }
+    p.row("How often", [mac.popup(t, items, 150.0)], false)
+    if core.releases.interval(often) > 0.0 {
+        p.row("Tell me about new ones", [mac.switch_(t, "toggle|$NEWS_TELL", core.settings.on(NEWS_TELL), "Tell me about new ones")], true)
+        if a.news.due > 0.0 { p.note("Next: ${mac.moment_text(a.news.due)}.") }
+    }
+    p.heading("Where to look")
+    for (key, title) in [("appUpdatesIncludeHomebrewApps", "Homebrew"), ("appUpdatesIncludeAppStore", "The App Store"), ("appUpdatesIncludeOnlineCatalog", "Everywhere else")] { p.row(title, [mac.switch_(t, "toggle|$key", core.settings.on(key), title)], false) }
+    p.note("Everywhere else is each app's own list of versions, and a public one that is read whole, so it never learns which apps you have.")
+    if all.is_empty() { return ("", []) }
+    let most = core.releases.ticks([], [], all).len()
+    if most == 0 { return (count_words(all.len(), "update"), []) }
+    ("${n.ticked.len()} of $most chosen", [mac.button(t, "news|all", if n.ticked.is_empty() { "Choose all" } else { "Choose none" }), mac.main_button(t, "news|update", "Update ${n.ticked.len()}", !n.ticked.is_empty() && !busy && !n.looking)])
+}

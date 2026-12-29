@@ -26,6 +26,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Super key | 200,000 cases | 0 |
 | Which leftover belongs to which app, what may be cleaned | 220,082 cases | 0 |
 | Homebrew: reading its answers, its commands, shell set-up | 192,152 cases | 0 |
+| App updates: versions, the App Store's answers, the public catalog, apps' own lists | 199,740 cases | 0 |
 
 Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
 
@@ -67,6 +68,9 @@ simulated input. Each did what it should, including handing a side click back to
 Removing an app was tried with a made-up one on a disk image: what was ticked went to that disk's Trash and the look-alikes
 stayed. Homebrew's install, stop, log, trust and password steps ran against a stand-in `brew` that changes nothing.
 
+`./oracle/news.sh` lets both check this Mac for newer versions: 11 updates listed, 0 lines differ, 2.9 to 3.6 s against 2.1
+to 2.2 s here. An update was only carried through with the stand-in.
+
 ## Faults left behind
 
 The comparison also turned up mistakes in Vorssaint 3.4.7. The port does these right:
@@ -78,6 +82,7 @@ The comparison also turned up mistakes in Vorssaint 3.4.7. The port does these r
 - a joined emoji is refused in the name of a new file
 - the cleaner opens every app's container, which can make macOS ask about each
 - a first scheduled clean that falls while the Mac sleeps is lost
+- App updates gives the 20 MB public catalog 20 seconds, too short on a slow connection. Here it gets a minute
 - Homebrew's newer `shellenv zsh` line isn't recognised, so it says Terminal can't find `brew`
 - the same outdated package listed twice would crash it
 

@@ -15,6 +15,8 @@ pub extern service Beside {
     fn kept() -> std.ffi.CStr = "bl_kept";
     fn shell() -> std.ffi.CStr = "bl_login_shell";
     fn fetch(url: Obj, agent: Obj, wait: f64, most_time: f64, most: u64, checked: u64, mut status: i64) -> Obj = "bl_fetch";
+    fn fetch_start(url: Obj, agent: Obj, wait: f64, most_time: f64, most: u64, checked: u64) -> u64 = "bl_fetch_start";
+    fn fetch_end(page: u64, mut status: i64) -> Obj = "bl_fetch_end";
     fn folders(target: Obj, list: Obj) -> u64 = "bl_watch_folders";
     fn drops(window: Obj, target: Obj) -> () = "bl_take_drops";
     fn free(p: std.ffi.CStr) -> () = "free";
@@ -152,6 +154,19 @@ pub fn fetch(url: str, agent: str, wait: f64, most_time: f64, most: u64, checked
     if c.ok() { out = try Beside.as_text(c).to_str() }
     if c.ok() { Beside.free(Beside.as_text(c)) }
     Rt.drain(p)
+    (status, out)
+}
+/// The same without waiting; `fetched` waits for it. Zero when it couldn't start.
+pub fn fetch_ahead(url: str, agent: str, wait: f64, most_time: f64, most: u64, checked: bool) -> u64 needs { Rt, Beside } { Beside.fetch_start(c_words(url), c_words(agent), wait, most_time, most, if checked { 1 } else { 0 }) }
+pub fn fetched(page: u64) -> (i64, Option<str>) needs { Beside } {
+    let status: i64 = 0
+    if page == 0 { return (0, .None) }
+    let c = Beside.fetch_end(page, mut status)
+    let out: Option<str> = .None
+    if c.ok() {
+        out = try Beside.as_text(c).to_str()
+        Beside.free(Beside.as_text(c))
+    }
     (status, out)
 }
 @c_fn("bl_allows")

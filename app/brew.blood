@@ -343,10 +343,12 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
                 a.brew.tap = t.clone()
                 a.brew.again = "brew|do|${k.what}|${if k.cask { "1" } else { "0" }}|${k.name}"
             }
+            let k_what = k.what.clone()
             a.brew.job = .Some(k)
             // Even a failed run may have changed something.
             if trust is .None && a.brew.path != "" { brew_refresh(mut a) }
             if ours { leave_brewed(mut a, ok) }
+            if ok && a.news.asked && (k_what == "apps" || k_what.starts_with("upgrade")) { look_for_news(mut a, false) }
         }
         _ => {}
     }

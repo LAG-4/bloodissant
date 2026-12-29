@@ -1,0 +1,167 @@
+namespace parity
+
+fn lines_of(s: str) -> Vec<str> { if s == "-" { [] } else { plain_of(s).split("\u{1}") } }
+fn listed(s: str) -> Vec<str> { if s == "" { [] } else { s.split("|") } }
+fn here_of(s: str) -> core.releases.Here {
+    let f = s.split("\u{2}")
+    core.releases.Here { name: f[0].clone(), bundle: f[1].clone(), path: f[2].clone(), version: f[3].clone(), store: f[4] == "1", build: f[5].clone(), store_id: f[6].clone(), left_out: f[7] == "1" }
+}
+fn heres(s: str) -> Vec<core.releases.Here> {
+    let out: Vec<core.releases.Here> = []
+    for l in lines_of(s) { out.push(here_of(l)) }
+    out
+}
+fn row(v: Vec<str>) -> str { std.text.join(v, "\u{2}") }
+fn show_here(a: core.releases.Here) -> str { row([a.name.clone(), a.bundle.clone(), a.path.clone(), a.version.clone(), bit(a.store), a.build.clone(), a.store_id.clone(), bit(a.left_out)]) }
+fn show_heres(v: Vec<core.releases.Here>) -> str {
+    let out: Vec<str> = []
+    for a in v { out.push(show_here(a)) }
+    hex_of(std.text.join(out, "\u{1}"))
+}
+fn update_of(s: str) -> core.releases.Update {
+    let f = s.split("\u{2}")
+    core.releases.Update { id: f[0].clone(), from: f[1].clone(), name: f[2].clone(), here: f[3].clone(), next: f[4].clone(), token: f[5].clone(), path: f[6].clone(), page: f[7].clone(), bundle: f[8].clone() }
+}
+fn updates_of(s: str) -> Vec<core.releases.Update> {
+    let out: Vec<core.releases.Update> = []
+    for l in lines_of(s) { out.push(update_of(l)) }
+    out
+}
+fn show_update(u: core.releases.Update) -> str { row([u.id.clone(), u.from.clone(), u.name.clone(), u.here.clone(), u.next.clone(), u.token.clone(), u.path.clone(), u.page.clone(), u.bundle.clone()]) }
+fn show_updates(v: Vec<core.releases.Update>) -> str {
+    let out: Vec<str> = []
+    for u in v { out.push(show_update(u)) }
+    hex_of(std.text.join(out, "\u{1}"))
+}
+fn show_listed(e: core.releases.Listed) -> str { row([e.token.clone(), e.version.clone(), std.text.join(e.files, "|"), std.text.join(e.bundles, "|"), std.text.join(e.least, "|"), std.text.join(e.exact, "|"), bit(e.odd)]) }
+fn commas(s: str) -> Vec<str> { if s == "-" { [] } else { plain_of(s).split(",") } }
+fn order_of(o: std.Ordering) -> str { match o { .Less => "-1", .Equal => "0", .Greater => "1" } }
+
+/// Versions, whose app is whose, the App Store, the catalog, feeds, rules and the list.
+pub fn releases(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    for line in all.lines() {
+        let f = line.split("\t")
+        let want: Vec<str> = []
+        let got: Vec<str> = []
+        match f[0] {
+            "V" => {
+                let a = plain_of(f[1])
+                let b = plain_of(f[2])
+                want = f[3..7].to_vec()
+                got = [order_of(core.releases.compare(a, b)), bit(core.releases.is_newer(a, b)), hex_of(core.releases.core_of(a)), bit(core.releases.is_wordless(a))]
+            }
+            "R" => {
+                let a = here_of(plain_of(f[1]))
+                let l = plain_of(f[2])
+                want = f[3..8].to_vec()
+                got = [hex_of(core.releases.release_of(l, a.version, a.build)), hex_of(core.releases.number_of(a, l, true)), hex_of(core.releases.number_of(a, l, false)), bit(core.releases.is_built_as(a, l)), bit(core.releases.is_beyond(a, l))]
+            }
+            "B" => {
+                let apps = heres(f[1])
+                let casks: Vec<core.brew.Cask> = []
+                for l in lines_of(f[2]) {
+                    let c = l.split("\u{2}")
+                    casks.push(core.brew.Cask { name: c[0].clone(), title: c[1].clone(), here: c[2].clone(), files: listed(c[3]), paths: listed(c[4]) })
+                }
+                let news: Vec<core.brew.Newer> = []
+                for l in lines_of(f[3]) {
+                    let c = l.split("\u{2}")
+                    news.push(core.brew.Newer { id: c[0].clone(), next: c[1].clone(), here: "", pinned: c[2] == "1" })
+                }
+                want = f[4..6].to_vec()
+                let at: Vec<str> = []
+                for c in casks { at.push(if core.releases.bundle_of(c, apps, "/Users/x") is .Some(i) {
+                    // Twins are told apart by nothing, so the first is named.
+                    let k = i
+                    for j in 0..i { if apps[j] == apps[i] && k == i { k = j } }
+                    "$k"
+                } else { "-" }) }
+                got = [hex_of(std.text.join(at, " ")), show_updates(core.releases.from_brew(news, casks, apps, "/Users/x", ["vorssaint"]))]
+            }
+            "Q" => {
+                let apps = heres(f[1])
+                let covered = lines_of(f[2])
+                want = f[6..10].to_vec()
+                got = [show_heres(core.releases.for_store(apps, covered)), show_heres(core.releases.for_catalog(apps, covered)), hex_of(core.releases.store_by_name(lines_of(f[3]), plain_of(f[5]))), hex_of(core.releases.store_by_number(lines_of(f[4]), plain_of(f[5])))]
+            }
+            "L" => {
+                want = f[5..7].to_vec()
+                let s = plain_of(f[2])
+                let r = if f[1] == "1" { core.releases.shelved_by_name(s) } else { core.releases.shelved_by_number(s) }
+                let v: Vec<str> = []
+                for e in r { v.push(row([e.bundle.clone(), e.version.clone(), e.needs_os.clone(), e.page.clone()])) }
+                got = [hex_of(sorted_list(v)), show_updates(core.releases.from_store(heres(f[4]), r, plain_of(f[3])))]
+            }
+            "C" => {
+                want = [f[2].clone()]
+                got = [if core.releases.catalog(plain_of(f[1])) is .Some(l) {
+                    let v: Vec<str> = []
+                    for e in l { v.push(show_listed(e)) }
+                    hex_of(std.text.join(v, "\u{1}"))
+                } else { "none" }]
+            }
+            "F" => {
+                let l: Vec<core.releases.Listed> = []
+                for e in lines_of(f[2]) {
+                    let c = e.split("\u{2}")
+                    l.push(core.releases.Listed { token: c[0].clone(), version: c[1].clone(), files: listed(c[2]), bundles: listed(c[3]), least: listed(c[4]), exact: listed(c[5]), odd: c[6] == "1" })
+                }
+                want = f[4..7].to_vec()
+                let k = core.releases.from_catalog(heres(f[1]), l, plain_of(f[3]), ["vorssaint"])
+                got = [show_updates(k.news), hex_of(sorted_list(k.checked)), show_heres(k.beyond)]
+            }
+            "U" => {
+                want = f[3..5].to_vec()
+                got = [bit(core.feeds.is_public(plain_of(f[1]))), if core.feeds.feed_of("", plain_of(f[2])) is .Some(d) { "${hex_of(d.url)}${if d.flat { " flat" } else { "" }}" } else { "none" }]
+            }
+            "X" => {
+                let flat = f[1] == "1"
+                let a = here_of(plain_of(f[3]))
+                want = f[7..10].to_vec()
+                let u: Option<core.releases.Update> = .None
+                let l = if core.feeds.releases(plain_of(f[2]), flat) is .Some(r) {
+                    let v: Vec<str> = []
+                    for e in r { v.push(row([e.version.clone(), e.shown.clone(), e.least.clone(), e.most.clone(), e.from.clone(), e.channel.clone(), e.chip.clone(), e.system.clone(), bit(e.file)])) }
+                    u = core.feeds.update(a, r, flat, f[4], f[5], f[6])
+                    hex_of(std.text.join(v, "\u{1}"))
+                } else { "none" }
+                got = [l, if u is .Some(x) { hex_of(show_update(x)) } else { "none" }, hex_of(core.feeds.mine(a, flat))]
+            }
+            "K" => {
+                let r = core.releases.rules(plain_of(f[1]))
+                want = f[3..7].to_vec()
+                let v: Vec<str> = []
+                for x in r { v.push(row([x.bundle.clone(), x.name.clone(), x.version.clone() ?? "none"])) }
+                let out = core.releases.left_out(r)
+                out.sort_by({ a, b => a.cmp(b) })
+                got = [hex_of(std.text.join(v, "\u{1}")), bit(core.releases.rules(core.releases.rules_text(r)) == r), hex_of(std.text.join(out, ",")), show_updates(core.releases.wanted(updates_of(f[2]), r))]
+            }
+            "M" => {
+                want = f[8..14].to_vec()
+                let m = core.releases.merged(updates_of(f[1]))
+                let t = core.releases.ticks(commas(f[2]), commas(f[3]), m)
+                let last: Option<f64> = try std.num.parse_f64(f[4])
+                got = [show_updates(m), hex_of(std.text.join(t, ",")), hex_of(std.text.join(core.releases.tokens(m, t), ",")), hex_of(core.releases.store_page(m, t)), "${core.releases.next_check(last ?? 0.0, f[5], 2000000.0).to_i64()}", bit(core.releases.is_stale(f[7] == "1", f[6] == "1", last ?? 0.0, 2000000.0))]
+            }
+            _ => {}
+        }
+        n += 1
+        if got != want {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("${readable(f)}\n  want ${readable(want)}\n  got  ${readable(got)}") }
+        }
+    }
+    std.sys.Stdio.eprintln("releases: $n cases, $bad differ")
+    bad
+}
+/// Times reading the public catalog.
+fn read(all: str) -> u64 needs { std.sys.Stdio } {
+    for _ in 0..5 {
+        let from = std.perf.now_ns()
+        let n = (core.releases.catalog(all) ?? []).len()
+        std.sys.Stdio.eprintln("$n apps in ${(std.perf.now_ns() - from) / 1000000} ms")
+    }
+    0
+}

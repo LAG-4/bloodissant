@@ -121,6 +121,8 @@ const char *bl_kept(void) { return kept ? kept : ""; }
 _Bool bl_allows(const char *url);
 struct fetch { dispatch_semaphore_t done; char *data; size_t used, most; long status; int hops, checked, bad; };
 static char tag;
+void *objc_autoreleasePoolPush(void);
+void objc_autoreleasePoolPop(void *);
 void objc_setAssociatedObject(void *, const void *, void *, word);
 void *objc_getAssociatedObject(void *, const void *);
 void *objc_allocateClassPair(void *, const char *, word);
@@ -199,6 +201,39 @@ char *bl_fetch(const char *address, const char *agent, double wait, double most_
     *status = f.status;
     if (f.bad) { free(f.data); return 0; }
     return f.data ? f.data : strdup("");
+}
+
+// Several pages at once, six at a time. `start` gives back a number for `end`, which waits.
+struct page { dispatch_semaphore_t done; char *address, *agent, *data; long status; };
+word bl_fetch_start(const char *address, const char *agent, double wait, double most_time, word most, word checked) {
+    static dispatch_semaphore_t room;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ room = dispatch_semaphore_create(6); });
+    struct page *p = calloc(1, sizeof *p);
+    if (!p) return 0;
+    p->done = dispatch_semaphore_create(0);
+    p->address = strdup(address);
+    p->agent = strdup(agent);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        dispatch_semaphore_wait(room, DISPATCH_TIME_FOREVER);
+        void *pool = objc_autoreleasePoolPush();
+        p->data = bl_fetch(p->address, p->agent, wait, most_time, most, checked, &p->status);
+        objc_autoreleasePoolPop(pool);
+        dispatch_semaphore_signal(room);
+        dispatch_semaphore_signal(p->done);
+    });
+    return (word)p;
+}
+char *bl_fetch_end(word page, long *status) {
+    struct page *p = (struct page *)page;
+    dispatch_semaphore_wait(p->done, DISPATCH_TIME_FOREVER);
+    dispatch_release(p->done);
+    char *data = p->data;
+    *status = p->status;
+    free(p->address);
+    free(p->agent);
+    free(p);
+    return data;
 }
 
 // Apps leaving the Applications folders for the Trash. `renamed:` of the target gets "path\x01file\x01order", or nothing when

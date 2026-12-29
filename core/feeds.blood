@@ -3,10 +3,10 @@ namespace core.feeds
 
 /// An address on the open web: https, a name with a dot in it, no password, no part after `#`.
 pub fn is_public(url: str) -> bool {
-    if std.text.lower(url[0..std.num.min(url.len(), 8)].clone()) != "https://" { return false }
-    for i in 0..url.len() { if url.byte(i) <= ' ' || url.byte(i) >= 0x7f || url.byte(i) == '#' || url.byte(i) == '\\' { return false } }
+    if !std.text.lower(url).starts_with("https://") { return false }
     let end: u64 = 8
     while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' { end += 1 }
+    for i in 0..url.len() { if url.byte(i) == '#' || url.byte(i) < ' ' { return false } }
     let host = std.text.lower(url[8..end].clone())
     let r: Option<u64> = try host.rfind(":")
     if r is .Some(i) {
@@ -18,8 +18,399 @@ pub fn is_public(url: str) -> bool {
     for part in host.split(".") {
         for i in 0..part.len() {
             let b = part.byte(i)
-            if b >= 'a' && b <= 'z' { letters = true } else if !(b >= '0' && b <= '9' || b == '-') { return false }
+            if b >= 'a' && b <= 'z' || b >= 0x80 { letters = true } else if !(b >= '0' && b <= '9' || b == '-') { return false }
         }
     }
-    letters && !host.starts_with(".") && !host.contains("..")
+    letters
+}
+
+/// Where an app says its newer versions are listed: an appcast, or the flat list Electron apps use.
+@derive(Eq)
+pub struct Feed { pub url: str, pub flat: bool }
+/// Finds it from the `SUFeedURL` in the app's Info.plist, or its `app-update.yml`.
+pub fn feed_of(sparkle: str, config: str) -> Option<Feed> {
+    if is_public(sparkle) { return .Some(Feed { url: sparkle.clone(), flat: false }) }
+    if config == "" || config.len() > 65536 { return .None }
+    let f = if fields(config) is .Some(m) { m } else { return .None }
+    let channel = f.get_cloned("channel") ?? "latest"
+    if channel != "latest" || f.get_cloned("private") == .Some("true") || f.contains("token") || f.contains("requestHeaders") { return .None }
+    match f.get_cloned("provider") ?? "" {
+        "generic" => {
+            let base = f.get_cloned("url") ?? ""
+            if !is_public(base) || base.contains("?") { return .None }
+            .Some(Feed { url: "$base${if base.ends_with("/") { "" } else { "/" }}latest-mac.yml", flat: true })
+        }
+        "github" => {
+            let owner = f.get_cloned("owner") ?? ""
+            let repo = f.get_cloned("repo") ?? ""
+            if (f.get_cloned("host") ?? "github.com") != "github.com" || !is_name(owner) || !is_name(repo) { return .None }
+            .Some(Feed { url: "https://github.com/$owner/$repo/releases/latest/download/latest-mac.yml", flat: true })
+        }
+        _ => .None
+    }
+}
+fn is_name(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_alnum(s.byte(i)) && s.byte(i) != '-' && s.byte(i) != '_' && s.byte(i) != '.' { return false } }
+    s != "" && s != "." && s != ".."
+}
+/// The plain `key: value` lines at the edge. Anything nested, tagged or aliased is passed over; a key given twice spoils it.
+pub fn fields(text: str) -> Option<Map<str, str>> {
+    let out: Map<str, str> = Map.new()
+    for l in text.replace("\r", "\n").split("\n") {
+        if l == "" || l.byte(0) == ' ' || l.byte(0) == '\t' || l.byte(0) == '#' { continue }
+        let r: Option<u64> = try l.find(":")
+        let at = if r is .Some(i) { i } else { continue }
+        let key = l[0..at].clone()
+        if out.contains(key) { return .None }
+        let v = std.text.trim(l[at + 1..l.len()].clone()).clone()
+        if v.starts_with("\"") {
+            let d: Option<str> = try std.json.decode<str>(v)
+            v = if d is .Some(s) { s } else { return .None }
+        } else if v.starts_with("'") {
+            if v.len() < 2 || !v.ends_with("'") { return .None }
+            v = v[1..v.len() - 1].clone().replace("''", "'")
+        } else {
+            let c: Option<u64> = try v.find(" #")
+            if c is .Some(i) { v = v[0..i].clone() }
+            if v != "" && "&*!{|>[".contains(v[0..1].clone()) { continue }
+        }
+        out.insert(key, v)
+    }
+    .Some(out)
+}
+
+/// One version an app offers, with what it asks of the Mac.
+@derive(Eq)
+pub struct Release {
+    pub version: str = "", pub shown: str = ""
+    pub least: str = "", pub most: str = "", pub from: str = ""
+    pub channel: str = "", pub chip: str = "", pub system: str = ""
+    pub file: bool = false
+}
+pub const LIMIT: u64 = 2097152
+/// Nothing when it can't be read or offers nothing.
+pub fn releases(text: str, flat: bool) -> Option<Vec<Release>> {
+    if text.len() > LIMIT { return .None }
+    if !flat { return appcast(text) }
+    let f = if fields(text) is .Some(m) { m } else { return .None }
+    let version = if f.get_cloned("version") is .Some(v) { v } else { return .None }
+    if !f.contains("files") && !f.contains("path") { return .None }
+    .Some([Release { version: version.clone(), shown: version, least: f.get_cloned("minimumSystemVersion") ?? "", file: true }])
+}
+/// Digits and dots, so a test version is never offered.
+fn is_final(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) && s.byte(i) != '.' { return false } }
+    s != "" && s.byte(0) != '.'
+}
+/// The number an app compares its feed with. Nothing when it is a test version.
+pub fn mine(a: core.releases.Here, flat: bool) -> str {
+    let v = if !flat && a.build != "" { a.build.clone() } else { a.version.clone() }
+    if is_final(v) { v } else { "" }
+}
+/// The newest release that runs on this Mac. The flat lists name the kernel's version instead of macOS's.
+pub fn update(a: core.releases.Here, all: Vec<Release>, flat: bool, os: str, kernel: str, chip: str) -> Option<core.releases.Update> {
+    let here = mine(a, flat)
+    if here == "" { return .None }
+    let system = if flat { kernel.clone() } else { os.clone() }
+    let best: Option<Release> = .None
+    for r in all {
+        let shown = if r.shown == "" { r.version.clone() } else { r.shown.clone() }
+        if !r.file || r.channel != "" || !is_final(shown) || !is_final(r.version) || r.system != "" && r.system != "macos" || r.chip != "" && r.chip != chip { continue }
+        if r.least != "" && core.releases.compare(system, r.least) == .Less || r.most != "" && core.releases.compare(system, r.most) == .Greater || r.from != "" && core.releases.compare(here, r.from) == .Less { continue }
+        if !core.releases.is_newer(r.version, if flat { core.releases.number_of(a, r.version, false) } else { here.clone() }) { continue }
+        let better = if best is .Some(b) { core.releases.compare(b.version, r.version) == .Less } else { true }
+        if better { best = .Some(r.clone()) }
+    }
+    let r = if best is .Some(b) { b } else { return .None }
+    let shown = if r.shown == "" { r.version.clone() } else { r.shown.clone() }
+    let same = core.releases.compare(shown, a.version) == .Equal
+    .Some(core.releases.Update { id: "onlineCatalog:${a.path}", from: "online", name: a.name.clone(), here: if same { "${a.version} ($here)" } else { a.version.clone() }, next: if same { "$shown (${r.version})" } else { shown.clone() }, path: a.path.clone(), bundle: a.bundle.clone() })
+}
+
+// Appcasts. A small reader of its own: it knows elements, attributes, text and CDATA, takes nothing from outside the text and
+// gives up on anything that declares entities.
+
+const SPARKLE: str = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+struct Open { name: str, full: str, space: str, spaces: u64 }
+struct Reading { at: u64 = 0, bad: bool = false, open: Vec<Open> = [], spaces: Vec<(str, str)> = [], text: str = "", item: Option<Release> = .None, out: Vec<Release> = [], fed: bool = false, done: bool = false }
+
+fn is_gap(b: u8) -> bool { b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+fn is_named(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' || b == '-' || b == '.' || b == ':' || b >= 0x80 }
+fn xml_name(s: str, mut r: Reading) -> str {
+    let from = r.at
+    while r.at < s.len() && is_named(s.byte(r.at)) { r.at += 1 }
+    if r.at == from || std.text.is_ascii_digit(s.byte(from)) || s.byte(from) == '-' || s.byte(from) == '.' {
+        r.bad = true
+        return ""
+    }
+    s[from..r.at].clone()
+}
+fn xml_gap(s: str, mut r: Reading) { while r.at < s.len() && is_gap(s.byte(r.at)) { r.at += 1 } }
+/// Moves past the next `end`.
+fn xml_past(s: str, mut r: Reading, end: str) -> str {
+    let from = r.at
+    let f: Option<u64> = try s[from..s.len()].find(end)
+    if f is .Some(i) {
+        r.at = from + i + end.len()
+        return s[from..from + i].clone()
+    }
+    r.bad = true
+    ""
+}
+/// Text with its `&amp;` and the like written out.
+fn spelled(s: str, mut r: Reading) -> str {
+    if !s.contains("&") { return s.clone() }
+    let out = ""
+    let at: u64 = 0
+    while at < s.len() {
+        let f: Option<u64> = try s[at..s.len()].find("&")
+        let i = if f is .Some(i) { at + i } else {
+            out.push(s[at..s.len()])
+            break
+        }
+        out.push(s[at..i])
+        let e: Option<u64> = try s[i..s.len()].find(";")
+        let end = if e is .Some(k) { i + k } else {
+            r.bad = true
+            return ""
+        }
+        let name = s[i + 1..end].clone()
+        match name {
+            "amp" => out.push("&")
+            "lt" => out.push("<")
+            "gt" => out.push(">")
+            "quot" => out.push("\"")
+            "apos" => out.push("'")
+            _ => {
+                let n: Option<u64> = if name.starts_with("#x") { try std.num.parse_u64_radix(name[2..name.len()].clone(), 16) } else if name.starts_with("#") { try std.num.parse_u64(name[1..name.len()].clone()) } else { .None }
+                let c = n ?? 0
+                if c < 0x20 && c != 9 && c != 10 && c != 13 || c > 0x10FFFF || c >= 0xD800 && c < 0xE000 || c == 0xFFFE || c == 0xFFFF {
+                    r.bad = true
+                    return ""
+                }
+                out.push(std.text.from_scalar(c.to_u32()))
+            }
+        }
+        at = end + 1
+    }
+    out
+}
+fn split_name(full: str) -> (str, str) {
+    let c: Option<u64> = try full.find(":")
+    if c is .Some(i) { if i > 0 && i + 1 < full.len() { return (full[0..i].clone(), full[i + 1..full.len()].clone()) } }
+    ("", full.clone())
+}
+fn is_at(r: Reading, path: Vec<str>) -> bool {
+    if r.open.len() != path.len() { return false }
+    for i in 0..path.len() { if r.open[i].name != path[i] { return false } }
+    true
+}
+fn attribute(all: Vec<(str, str)>, key: str) -> Option<str> {
+    for (k, v) in all { if k == "sparkle:$key" { return .Some(v.clone()) } }
+    for (k, v) in all { if k.ends_with(":$key") { return .Some(v.clone()) } }
+    .None
+}
+fn opened(mut r: Reading, all: Vec<(str, str)>) {
+    if r.open.len() > 32 || r.out.len() >= 4096 { r.bad = true }
+    r.text = ""
+    if is_at(r, ["rss", "channel"]) { r.fed = true }
+    if is_at(r, ["rss", "channel", "item"]) { r.item = .Some(Release {}) }
+    if !is_at(r, ["rss", "channel", "item", "enclosure"]) { return }
+    let i = if r.item is .Some(x) { x.clone() } else { return }
+    let system = attribute(all, "os")
+    i.system = system.clone() ?? ""
+    let url = ""
+    for (k, v) in all { if k == "url" { url = v.clone() } }
+    if attribute(all, "deltaFrom") is .None && (i.system == "" && system is .None || i.system == "macos") && is_public(url) {
+        i.file = true
+        if i.version == "" { i.version = attribute(all, "version") ?? "" }
+        if i.shown == "" { i.shown = attribute(all, "shortVersionString") ?? "" }
+    }
+    r.item = .Some(i)
+}
+fn closed(mut r: Reading) {
+    let was: Option<Open> = try r.open.pop()
+    let e = if was is .Some(o) { o } else { return }
+    let depth = r.open.len() + 1
+    let value = std.text.trim(std.mem.replace(mut r.text, "")).clone()
+    if r.item is .Some(x) {
+        let i = x.clone()
+        if depth == 4 {
+            if e.space == SPARKLE {
+                match e.name {
+                    "version" => { i.version = value }
+                    "shortVersionString" => { i.shown = value }
+                    "minimumSystemVersion" => { i.least = value }
+                    "maximumSystemVersion" => { i.most = value }
+                    "minimumUpdateVersion" => { i.from = value }
+                    "channel" => { i.channel = value }
+                    "hardwareRequirements" => { i.chip = value }
+                    _ => {}
+                }
+            } else if e.name == "link" && is_public(value) { i.file = true }
+            r.item = .Some(i)
+        } else if depth == 3 && e.name == "item" && r.open[0].name == "rss" && r.open[1].name == "channel" {
+            if i.version != "" { r.out.push(i) }
+            r.item = .None
+        }
+    }
+    while r.spaces.len() > e.spaces { let _ = try r.spaces.pop() }
+    if r.open.is_empty() { r.done = true }
+}
+fn heard(mut r: Reading, s: str) {
+    if r.open.len() != 4 { return }
+    match r.open[3].name { "version" | "shortVersionString" | "minimumSystemVersion" | "maximumSystemVersion" | "minimumUpdateVersion" | "channel" | "hardwareRequirements" | "link" => {}, _ => { return } }
+    if r.text.len() + s.len() > 65536 { r.bad = true }
+    r.text.push(s)
+}
+fn tag(s: str, mut r: Reading) {
+    let full = xml_name(s, mut r)
+    let all: Vec<(str, str)> = []
+    let spaces = r.spaces.len()
+    let alone = false
+    while !r.bad {
+        let from = r.at
+        xml_gap(s, mut r)
+        if r.at >= s.len() {
+            r.bad = true
+            break
+        }
+        if s.byte(r.at) == '>' {
+            r.at += 1
+            break
+        }
+        if s.byte(r.at) == '/' {
+            r.at += 1
+            if r.at >= s.len() || s.byte(r.at) != '>' { r.bad = true }
+            r.at += 1
+            alone = true
+            break
+        }
+        if from == r.at { r.bad = true }
+        let (k, v) = pair(s, mut r)
+        for (o, _) in all { if o == k { r.bad = true } }
+        if k == "xmlns" { r.spaces.push(("", v)) } else if k.starts_with("xmlns:") { r.spaces.push((k[6..k.len()].clone(), v)) } else { all.push((k, v)) }
+    }
+    if r.bad { return }
+    let (prefix, name) = split_name(full)
+    let space = ""
+    for (p, u) in r.spaces { if p == prefix { space = u.clone() } }
+    r.open.push(Open { name, full, space, spaces })
+    opened(mut r, all)
+    if alone { closed(mut r) }
+}
+/// The name after `<!DOCTYPE` and the first letter of what follows.
+fn split_doctype(s: str) -> (str, str) {
+    let r = Reading {}
+    xml_gap(s, mut r)
+    let name = xml_name(s, mut r)
+    let end = r.at
+    xml_gap(s, mut r)
+    if r.bad || r.at >= s.len() { return (name, "!") }
+    let b = s.byte(r.at)
+    let after = match b { '[' => "[", '>' => ">", 'P' => "P", 'S' => "S", _ => "!" }
+    if r.at == end && (after == "P" || after == "S") { (name, "!") } else { (name, after) }
+}
+/// `version`, then maybe `encoding` and `standalone`.
+fn header(s: str, mut r: Reading) {
+    let next: u64 = 0
+    while !r.bad {
+        let from = r.at
+        xml_gap(s, mut r)
+        if s[r.at..s.len()].starts_with("?>") {
+            r.at += 2
+            if next == 0 { r.bad = true }
+            return
+        }
+        if from == r.at { r.bad = true }
+        let (k, v) = pair(s, mut r)
+        let at: u64 = match k { "version" => 1, "encoding" => 2, "standalone" => 3, _ => 0 }
+        if at <= next || next == 0 && at != 1 { r.bad = true }
+        next = at
+        let low = std.text.lower(v).replace("-", "")
+        if at == 1 && !(v.starts_with("1.") && v.len() == 3 && std.text.is_ascii_digit(v.byte(2))) || at == 3 && v != "yes" && v != "no" { r.bad = true }
+        if at == 2 && low != "utf8" && low != "usascii" && low != "ascii" && low != "iso88591" { r.bad = true }
+    }
+}
+/// One `name="value"`.
+fn pair(s: str, mut r: Reading) -> (str, str) {
+    let k = xml_name(s, mut r)
+    xml_gap(s, mut r)
+    if r.at >= s.len() || s.byte(r.at) != '=' { r.bad = true }
+    r.at += 1
+    xml_gap(s, mut r)
+    if r.bad || r.at >= s.len() || s.byte(r.at) != '"' && s.byte(r.at) != '\'' {
+        r.bad = true
+        return ("", "")
+    }
+    let q = if s.byte(r.at) == '"' { "\"" } else { "'" }
+    r.at += 1
+    let raw = xml_past(s, mut r, q)
+    if raw.contains("<") { r.bad = true }
+    (k, spelled(raw.replace("\r\n", " ").replace("\n", " ").replace("\t", " ").replace("\r", " "), mut r))
+}
+fn appcast(s: str) -> Option<Vec<Release>> {
+    let r = Reading {}
+    if s.starts_with("\u{feff}") { r.at = 3 }
+    if s[r.at..s.len()].starts_with("<?xml") {
+        r.at += 5
+        header(s, mut r)
+    }
+    while r.at < s.len() && !r.bad {
+        if s.byte(r.at) != '<' {
+            let from = r.at
+            while r.at < s.len() && s.byte(r.at) != '<' { r.at += 1 }
+            let raw = s[from..r.at].clone()
+            if r.open.is_empty() {
+                if std.text.trim(raw) != "" { r.bad = true }
+            } else {
+                if raw.contains("]]>") { r.bad = true }
+                let t = spelled(raw, mut r)
+                heard(mut r, t)
+            }
+            continue
+        }
+        let rest = s[r.at..std.num.min(r.at + 9, s.len())].clone()
+        if rest.starts_with("<!--") {
+            r.at += 4
+            let _ = xml_past(s, mut r, "--")
+            if r.at >= s.len() || s.byte(r.at) != '>' { r.bad = true }
+            r.at += 1
+        } else if rest == "<![CDATA[" {
+            if r.open.is_empty() { r.bad = true }
+            r.at += 9
+            let c = xml_past(s, mut r, "]]>")
+            heard(mut r, c)
+        } else if rest == "<!DOCTYPE" {
+            let from = r.at
+            let depth: i64 = 0
+            while r.at < s.len() {
+                let b = s.byte(r.at)
+                r.at += 1
+                if b == '[' { depth += 1 } else if b == ']' { depth -= 1 } else if b == '>' && depth == 0 { break }
+            }
+            let (_, after) = split_doctype(s[from + 9..r.at].clone())
+            if after != "" && after != "[" && after != ">" && after != "P" && after != "S" { r.bad = true }
+            // Only plain declarations; one that defines a word of its own could mean anything.
+            for d in s[from + 2..r.at].clone().split("<!")[1..].to_vec() { if !d.starts_with("ELEMENT") && !d.starts_with("ATTLIST") && !d.starts_with("NOTATION") && !d.starts_with("--") { r.bad = true } }
+            if r.done || !r.open.is_empty() { r.bad = true }
+        } else if rest.starts_with("<?") {
+            r.at += 2
+            let name = xml_name(s, mut r)
+            if std.text.lower(name) == "xml" || r.at < s.len() && !is_gap(s.byte(r.at)) && s.byte(r.at) != '?' { r.bad = true }
+            let _ = xml_past(s, mut r, "?>")
+        } else if rest.starts_with("</") {
+            r.at += 2
+            let full = xml_name(s, mut r)
+            xml_gap(s, mut r)
+            if r.at >= s.len() || s.byte(r.at) != '>' || r.open.is_empty() { r.bad = true } else if r.open[r.open.len() - 1].full != full { r.bad = true }
+            r.at += 1
+            if !r.bad { closed(mut r) }
+        } else {
+            if r.done { r.bad = true }
+            r.at += 1
+            tag(s, mut r)
+        }
+    }
+    if r.bad || !r.done || !r.fed || r.out.is_empty() { .None } else { .Some(r.out) }
 }

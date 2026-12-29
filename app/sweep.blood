@@ -45,6 +45,7 @@ fn rooms() -> Vec<Tab> {
     [
         Tab { title: CLEAN, symbol: "sparkles", tint: "teal" }
         Tab { title: REMOVE, symbol: "trash.fill", tint: "red" }
+        Tab { title: NEWS, symbol: "arrow.down", tint: "blue" }
         Tab { title: BREW, symbol: "mug.fill", tint: "orange" }
     ]
 }
@@ -64,7 +65,7 @@ fn fill_tools(mut a: App, keep: bool) needs { mac.Mac } {
     a.tools.list(a.target, rows, a.tool)
     let p = mac.page(mac.PAGE_W, a.target)
     p.title(all[a.tool].title)
-    let under: (str, Vec<(mac.Obj, f64, f64)>) = if all[a.tool].title == REMOVE { fill_remove(mut p, mut a) } else if all[a.tool].title == BREW { fill_brew(mut p, mut a) } else { fill_clean(mut p, a) }
+    let under: (str, Vec<(mac.Obj, f64, f64)>) = if all[a.tool].title == REMOVE { fill_remove(mut p, mut a) } else if all[a.tool].title == NEWS { fill_news(mut p, mut a) } else if all[a.tool].title == BREW { fill_brew(mut p, mut a) } else { fill_clean(mut p, a) }
     a.tools.under(a.target, under.0, under.1)
     let (typing, unfinished) = a.tools.typing()
     // A letter that is still being put together would be lost.

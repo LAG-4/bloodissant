@@ -100,7 +100,7 @@ pub fn command_line(brew: str, args: Vec<str>) -> str {
     for a in args { out.push(" ${quote(a)}") }
     out
 }
-fn last(path: str) -> str {
+pub fn last(path: str) -> str {
     let r: Option<u64> = try path.rfind("/")
     if r is .Some(i) { path[i + 1..path.len()].clone() } else { path.clone() }
 }
@@ -137,8 +137,8 @@ pub fn shell_setup(brew: str, home: str, shell: str) -> str {
 pub const INSTALLER: str = "/bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
 
 /// JSON values that may be missing or of another kind.
-fn member(c: std.json.Value, key: str) -> Option<view std.json.Value> from { c } { c.get_view(key) }
-fn word(c: std.json.Value, key: str) -> Option<str> { if c.get_view(key) is .Some(v) { v.as_str() } else { .None } }
+pub fn member(c: std.json.Value, key: str) -> Option<view std.json.Value> from { c } { c.get_view(key) }
+pub fn word(c: std.json.Value, key: str) -> Option<str> { if c.get_view(key) is .Some(v) { v.as_str() } else { .None } }
 /// Yes and no may also be written as 1 and 0.
 fn truth(c: std.json.Value, key: str) -> Option<bool> {
     let v = if c.get_view(key) is .Some(x) { x } else { return .None }
@@ -146,7 +146,7 @@ fn truth(c: std.json.Value, key: str) -> Option<bool> {
     v.as_bool()
 }
 /// Items that are all objects. One of another kind spoils the list, as a mistake in the answer would.
-fn objects(c: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+pub fn objects(c: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
     let v = if c.get_view(key) is .Some(x) { x } else { return .None }
     if !v.is_array() { return .None }
     let out: Vec<std.json.Value> = []
@@ -156,7 +156,7 @@ fn objects(c: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
     } }
     .Some(out)
 }
-fn words_at(c: std.json.Value, key: str) -> Option<Vec<str>> {
+pub fn words_at(c: std.json.Value, key: str) -> Option<Vec<str>> {
     let v = if c.get_view(key) is .Some(x) { x } else { return .None }
     if !v.is_array() { return .None }
     let out: Vec<str> = []

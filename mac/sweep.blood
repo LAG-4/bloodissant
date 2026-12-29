@@ -352,6 +352,13 @@ pub fn date_text(at: f64) -> str needs { Rt } {
     Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("dMMMyyyy"))
     text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), at)))
 }
+/// "5 minutes ago".
+pub fn ago_text(at: f64) -> str needs { Rt } {
+    let f = new(c"NSRelativeDateTimeFormatter")
+    Rt.v_i(f, Rt.sel(c"setDateTimeStyle:"), 1)
+    let d = Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), std.f64.min(at, now_seconds()))
+    text(Rt.o_oo(f, Rt.sel(c"localizedStringForDate:relativeToDate:"), d, Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date"))))
+}
 pub fn moment_text(at: f64) -> str needs { Rt } {
     let f = new(c"NSDateFormatter")
     Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("EEEjmm"))

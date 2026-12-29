@@ -19,9 +19,13 @@ fn package_of(s: str) -> core.brew.Package {
 fn stage_name(s: Option<core.brew.Stage>) -> str {
     if s is .Some(x) { match x { .Preparing => "preparing", .Downloading => "downloading", .Installing => "installing", .Removing => "removing", .Updating => "updating", .Finishing => "finishing", .Refreshing => "refreshing" } } else { "-" }
 }
+fn is_hex(s: str) -> bool {
+    for i in 1..s.len() { if !std.text.is_ascii_hexdigit(s.byte(i)) { return false } }
+    s.len() % 2 == 1
+}
 fn readable(v: Vec<str>) -> str {
     let out: Vec<str> = []
-    for s in v { out.push(if s.starts_with("x") { unhex(s).replace("\u{1}", " / ").replace("\u{2}", ";") } else { s.clone() }) }
+    for s in v { out.push(if s.starts_with("x") && is_hex(s) { unhex(s).replace("\u{1}", " / ").replace("\u{2}", ";") } else { s.clone() }) }
     std.text.join(out, " | ")
 }
 fn names_of(at: Vec<u64>, all: Vec<core.brew.Package>, with: str) -> str {

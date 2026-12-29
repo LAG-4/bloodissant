@@ -476,7 +476,8 @@ pub fn cap(target: Obj, command: str, sign: str, says: str, on: bool) -> (Obj, f
 /// The one button a page is about: filled, and pressed by Return.
 pub fn main_button(target: Obj, command: str, words: str, on: bool) -> (Obj, f64, f64) needs { Rt, Draw, Win } {
     let (v, w, _) = button(target, command, words)
-    Rt.v_o(v, Rt.sel(c"setKeyEquivalent:"), ns("\r"))
+    // Coloured by hand: a default button would also answer to Return, and a Return meant for another window mustn't update or remove anything.
+    if on { Rt.v_o(v, Rt.sel(c"setBezelColor:"), Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"controlAccentColor"))) }
     Rt.v_i(v, Rt.sel(c"setControlSize:"), 3)
     Rt.v_b(v, Rt.sel(c"setEnabled:"), on)
     (v, w + 24.0, 32.0)
@@ -503,6 +504,8 @@ pub fn sign(target: Obj, command: str, symbol: str, says: str) -> (Obj, f64, f64
     (v, 22.0, 22.0)
 }
 pub fn view_of(image: Obj, side: f64) -> (Obj, f64, f64) needs { Rt } { (Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), image), side, side) }
+/// Nothing, as wide as a tick, so that lines without one still line up.
+pub fn space(side: f64) -> (Obj, f64, f64) needs { Rt } { (Rt.o(Rt.o(alloc(Rt.cls(c"NSView")), Rt.sel(c"init")), Rt.sel(c"autorelease")), side, side) }
 /// The icon the Finder shows for a file.
 pub fn file_icon(path: str, side: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
     let i = Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(path))

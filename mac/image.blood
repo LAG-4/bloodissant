@@ -131,6 +131,17 @@ pub fn choose_path(folders: bool, prompt: str) -> str needs { Rt } {
     text(Rt.o(Rt.o(p, Rt.sel(c"URL")), Rt.sel(c"path")))
 }
 
+/// Asks for an app, starting in Applications.
+pub fn choose_app(prompt: str) -> str needs { Rt } {
+    let p = Rt.o(Rt.cls(c"NSOpenPanel"), Rt.sel(c"openPanel"))
+    Rt.v_o(p, Rt.sel(c"setAllowedFileTypes:"), array([ns("com.apple.application-bundle")]))
+    Rt.v_o(p, Rt.sel(c"setDirectoryURL:"), file_url("/Applications"))
+    Rt.v_o(p, Rt.sel(c"setPrompt:"), ns(prompt))
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    if Rt.i(p, Rt.sel(c"runModal")) != 1 { return "" }
+    text(Rt.o(Rt.o(p, Rt.sel(c"URL")), Rt.sel(c"path")))
+}
+
 fn support_folder(name: str) -> str needs { Rt } {
     let f = "${home()}/Library/Application Support/Bloodissant/$name"
     let _ = Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(f), true, 0, 0)

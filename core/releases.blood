@@ -1,0 +1,792 @@
+/// Which installed apps have a newer version waiting: comparing versions, matching apps with what Homebrew, the App Store and
+/// a public catalog say, and one list out of all that.
+namespace core.releases
+
+/// An app on this Mac. A copy that is left out still counts when telling whose app is whose.
+@derive(Eq)
+pub struct Here {
+    pub name: str
+    pub bundle: str
+    pub path: str
+    pub version: str
+    pub store: bool = false
+    pub build: str = ""
+    pub store_id: str = ""
+    pub feed: Option<core.feeds.Feed> = .None
+    pub left_out: bool = false
+}
+/// Named and numbered well enough to ask about.
+pub fn Here.askable(h: Here) -> bool { !h.left_out && std.text.trim(h.bundle) != "" && std.text.trim(h.version) != "" }
+
+/// An update waiting. `from` is `brew`, `store` or `online`; `page` is the app's page in the App Store.
+@derive(std.Json, Eq)
+pub struct Update {
+    pub id: str, pub from: str, pub name: str, pub here: str, pub next: str
+    pub token: str = "", pub path: str = "", pub page: str = "", pub bundle: str = ""
+}
+/// Something the person said about one app: skip this version, or with no version never look.
+@derive(Eq)
+pub struct Rule { pub bundle: str, pub name: str, pub version: Option<str> = .None }
+
+pub fn rules(json: str) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    let all = if v is .Some(x) { x } else { return out }
+    if !all.is_array() { return out }
+    for i in 0..all.len() { if all.at_view(i) is .Some(o) {
+        let bundle = core.brew.word(o, "bundleID")
+        let name = core.brew.word(o, "name")
+        let version = core.brew.word(o, "version")
+        let odd = if version is .Some(_) { false } else if core.brew.member(o, "version") is .Some(x) { !x.is_null() } else { false }
+        if odd { return [] }
+        if bundle is .Some(b) { if name is .Some(n) {
+            let hollow = if version is .Some(x) { is_wordless(x) } else { false }
+            let twice = false
+            for r in out { if r.bundle == b { twice = true } }
+            if may_be_kept(b, n) && !hollow && !twice { out.push(Rule { bundle: b, name: n, version }) }
+            continue
+        } }
+        return []
+    } }
+    out
+}
+pub fn may_be_kept(bundle: str, name: str) -> bool {
+    if bundle == "" || bundle.contains("/") || std.text.trim(name) == "" { return false }
+    for c in bundle.chars() { if std.text.is_whitespace(c) { return false } }
+    true
+}
+pub fn rules_text(all: Vec<Rule>) -> str {
+    let out: Vec<str> = []
+    for r in all { out.push("{\"bundleID\":${std.json.encode(r.bundle)},\"name\":${std.json.encode(r.name)}${if r.version is .Some(v) { ",\"version\":${std.json.encode(v)}" } else { "" }}}") }
+    "[${std.text.join(out, ",")}]"
+}
+pub fn left_out(all: Vec<Rule>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in all { if r.version is .None { out.push(r.bundle.clone()) } }
+    out
+}
+pub fn wanted(all: Vec<Update>, by: Vec<Rule>) -> Vec<Update> {
+    let out: Vec<Update> = []
+    for u in all {
+        let hidden = false
+        for r in by { if r.bundle == u.bundle { if r.version is .Some(v) { if core_of(v) == core_of(u.next) { hidden = true } } else { hidden = true } } }
+        if !hidden { out.push(u.clone()) }
+    }
+    out
+}
+
+/// The part of a version that lines up with what an app says of itself: no `v` in front, nothing after a comma.
+pub fn core_of(version: str) -> str {
+    let s = std.text.trim(version).clone()
+    if s.len() > 1 && (s.byte(0) == 'v' || s.byte(0) == 'V') && digit(s.byte(1)) { s = s[1..s.len()].clone() }
+    let r: Option<u64> = try s.find(",")
+    if r is .Some(i) { s[0..i].clone() } else { s }
+}
+/// "latest" and nothing at all can't be compared.
+pub fn is_wordless(version: str) -> bool {
+    let v = std.text.lower(core_of(version))
+    v == "" || v == "latest"
+}
+fn digit(b: u8) -> bool { b >= '0' && b <= '9' }
+fn is_number(s: str) -> bool {
+    for i in 0..s.len() { if !digit(s.byte(i)) { return false } }
+    s != ""
+}
+fn has_digit(s: str) -> bool {
+    for i in 0..s.len() { if digit(s.byte(i)) { return true } }
+    false
+}
+fn parts(version: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let one = ""
+    for c in version.chars() {
+        if std.text.is_alphanumeric(c) { one.push_char(c) } else if one != "" { out.push(std.mem.replace(mut one, "")) }
+    }
+    if one != "" { out.push(one) }
+    out
+}
+/// Compares two versions part by part, numbers as numbers. A missing part is a zero.
+pub fn compare(a: str, b: str) -> std.Ordering {
+    let l = parts(a)
+    let r = parts(b)
+    for i in 0..std.num.max(l.len(), r.len()) {
+        let o = part_against(if i < l.len() { l[i].clone() } else { "" }, if i < r.len() { r[i].clone() } else { "" })
+        if o != .Equal { return o }
+    }
+    .Equal
+}
+pub fn is_newer(next: str, here: str) -> bool { compare(core_of(next), core_of(here)) == .Greater }
+fn part_against(a: str, b: str) -> std.Ordering {
+    if is_number(a) && is_number(b) { return digits_against(a, b) }
+    if a == "" { return if is_number(b) && bare(b) == "" { .Equal } else { .Less } }
+    if b == "" { return if is_number(a) && bare(a) == "" { .Equal } else { .Greater } }
+    if a == b { return .Equal }
+    // The number in front decides first; after that the bare part is the release and "5beta" came before it.
+    let x = lead(a)
+    let y = lead(b)
+    if (x == "") != (y == "") { return if x == "" { .Less } else { .Greater } }
+    if x != "" {
+        let o = digits_against(x, y)
+        if o != .Equal { return o }
+        if (x.len() == a.len()) != (y.len() == b.len()) { return if x.len() == a.len() { .Greater } else { .Less } }
+    }
+    let l = runs(std.text.lower(a))
+    let r = runs(std.text.lower(b))
+    for i in 0..std.num.min(l.len(), r.len()) {
+        if l[i] == r[i] { continue }
+        if !is_number(l[i]) || !is_number(r[i]) { return l[i].cmp(r[i]) }
+        let o = digits_against(l[i], r[i])
+        if o != .Equal { return o }
+    }
+    l.len().cmp(r.len())
+}
+fn lead(s: str) -> str {
+    let end: u64 = 0
+    while end < s.len() && digit(s.byte(end)) { end += 1 }
+    s[0..end].clone()
+}
+/// "beta10" as "beta" and "10".
+fn runs(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 1..s.len() { if digit(s.byte(i)) != digit(s.byte(i - 1)) {
+        out.push(s[from..i].clone())
+        from = i
+    } }
+    if from < s.len() { out.push(s[from..s.len()].clone()) }
+    out
+}
+/// Numbers of any length.
+fn digits_against(a: str, b: str) -> std.Ordering {
+    let x = bare(a)
+    let y = bare(b)
+    if x.len() != y.len() { x.len().cmp(y.len()) } else { x.cmp(y) }
+}
+fn bare(s: str) -> str {
+    let from: u64 = 0
+    while from < s.len() && s.byte(from) == '0' { from += 1 }
+    s[from..s.len()].clone()
+}
+
+/// The release and build an editor built on another one keeps beside its code.
+pub fn product(json: str) -> Option<(str, str)> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    let o = if v is .Some(x) { x } else { return .None }
+    let version = core.brew.word(o, "positronVersion") ?? ""
+    if !has_digit(version) { return .None }
+    let build = core.brew.word(o, "positronBuildNumber") ?? ""
+    if build == "" { if core.brew.member(o, "positronBuildNumber") is .Some(n) { if n.as_f64() is .Some(f) { build = "${f.to_i64()}" } } }
+    .Some((version, build))
+}
+
+// Homebrew.
+
+fn file_of(path: str) -> str { core.brew.last(core.brew.straight(path)) }
+fn folder_of(path: str) -> str {
+    let p = core.brew.straight(path)
+    let name = core.brew.last(p)
+    if p.len() > name.len() + 1 { p[0..p.len() - name.len() - 1].clone() } else { "/" }
+}
+/// Its installer puts a settings app in Applications under a name of its own.
+fn is_karabiner(c: core.brew.Cask) -> bool { c.name == "karabiner-elements" && c.title == "Karabiner Elements" && c.paths.is_empty() && c.files.is_empty() }
+fn names_of(c: core.brew.Cask) -> Vec<str> {
+    if !c.files.is_empty() { return c.files.clone() }
+    if c.title == "" { return [] }
+    let out: Vec<str> = ["${c.title}.app"]
+    if is_karabiner(c) { out.push("Karabiner-Elements.app") }
+    out
+}
+/// The one app a cask of Homebrew's put here, as a place in `apps`.
+pub fn bundle_of(c: core.brew.Cask, apps: Vec<Here>, home: str) -> Option<u64> {
+    let fit: Vec<u64> = []
+    if !c.paths.is_empty() {
+        let paths: Vec<str> = []
+        for p in c.paths { paths.push(core.brew.straight(p)) }
+        for i in 0..apps.len() { if paths.contains(core.brew.straight(apps[i].path)) { fit.push(i) } }
+        return if fit.len() == 1 { .Some(fit[0]) } else { .None }
+    }
+    let names = names_of(c)
+    for i in 0..apps.len() {
+        let at = folder_of(apps[i].path)
+        if names.contains(file_of(apps[i].path)) && (at == "/Applications" || at == core.brew.straight("$home/Applications")) { fit.push(i) }
+    }
+    if fit.len() != 1 { return .None }
+    let a = apps[fit[0]]
+    if is_karabiner(c) && (a.store || a.bundle != "org.pqrs.Karabiner-Elements.Settings" || folder_of(a.path) != "/Applications") { return .None }
+    .Some(fit[0])
+}
+/// The paths of the apps Homebrew looks after.
+pub fn brewed(all: Vec<core.brew.Cask>, apps: Vec<Here>, home: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for c in all { if bundle_of(c, apps, home) is .Some(i) { if !out.contains(apps[i].path) { out.push(apps[i].path.clone()) } } }
+    out
+}
+/// The only cask that claims an app. A path counts before a file name, and that before a guess from the title.
+fn claimant(path: str, all: Vec<core.brew.Cask>) -> Option<str> {
+    let at = core.brew.straight(path)
+    let name = core.brew.last(at)
+    let by_path: Vec<str> = []
+    let by_name: Vec<str> = []
+    let by_guess: Vec<str> = []
+    for c in all {
+        if c.paths.is_empty() && c.files.is_empty() {
+            if names_of(c).contains(name) && !by_guess.contains(c.name) { by_guess.push(c.name.clone()) }
+            continue
+        }
+        let placed = false
+        for p in c.paths {
+            let q = core.brew.straight(p)
+            if q == at && !by_path.contains(c.name) { by_path.push(c.name.clone()) }
+            if core.brew.last(q) == name { placed = true }
+        }
+        if c.files.contains(name) && !placed && !by_name.contains(c.name) { by_name.push(c.name.clone()) }
+    }
+    let l = if !by_path.is_empty() { by_path } else if !by_name.is_empty() { by_name } else { by_guess }
+    if l.len() == 1 { .Some(l[0].clone()) } else { .None }
+}
+/// Homebrew's list says what it would install; the app itself says what is here, since many update themselves.
+pub fn from_brew(news: Vec<core.brew.Newer>, all: Vec<core.brew.Cask>, apps: Vec<Here>, home: str, but: Vec<str>) -> Vec<Update> {
+    let out: Vec<Update> = []
+    for n in news {
+        if !n.id.starts_with("cask:") || n.pinned || is_wordless(n.next) { continue }
+        let token = n.id[5..n.id.len()].clone()
+        if but.contains(token) { continue }
+        let mine: Vec<u64> = []
+        for i in 0..all.len() { if all[i].name == token { mine.push(i) } }
+        if mine.len() != 1 { continue }
+        let a = if bundle_of(all[mine[0]], apps, home) is .Some(i) { apps[i].clone() } else { continue }
+        if a.store || !a.askable() || claimant(a.path, all) != .Some(token.clone()) || !is_newer(n.next, a.version) { continue }
+        out.push(Update { id: "packageManager:$token", from: "brew", name: a.name, here: a.version, next: core_of(n.next), token, path: a.path, bundle: a.bundle })
+    }
+    out
+}
+
+// The App Store.
+
+pub fn for_store(apps: Vec<Here>, brewed: Vec<str>) -> Vec<Here> {
+    let out: Vec<Here> = []
+    for a in apps {
+        if !a.store || !a.askable() || brewed.contains(a.path) { continue }
+        let twice = false
+        for o in out { if o.bundle == a.bundle { twice = true } }
+        if !twice { out.push(a.clone()) }
+    }
+    out
+}
+/// How many apps one question to the App Store may name.
+pub const STORE_BATCH: u64 = 20
+fn in_query(s: str) -> str {
+    let out = ""
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if std.text.is_ascii_alnum(b) || b == '-' || b == '.' || b == '_' || b == '~' || b == ',' { out.push(s[i..i + 1]) } else {
+            let hex = "0123456789ABCDEF"
+            out.push("%${hex[(b / 16).to_u64()..(b / 16).to_u64() + 1]}${hex[(b % 16).to_u64()..(b % 16).to_u64() + 1]}")
+        }
+    }
+    out
+}
+pub fn store_by_name(bundles: Vec<str>, country: str) -> str {
+    if bundles.is_empty() { return "" }
+    "https://itunes.apple.com/lookup?bundleId=${in_query(std.text.join(bundles, ","))}&entity=macSoftware${if country == "" { "" } else { "&country=${in_query(country)}" }}"
+}
+pub fn store_by_number(ids: Vec<str>, country: str) -> str {
+    for i in ids { if !is_number(i) { return "" } }
+    if ids.is_empty() { return "" }
+    "https://uclient-api.itunes.apple.com/WebObjects/MZStorePlatform.woa/wa/lookup?id=${std.text.join(ids, ",")}&version=2&p=mdm-lockup&caller=MDM&platform=macappstore${if country == "" { "" } else { "&cc=${in_query(country)}" }}"
+}
+/// An app as the App Store has it now.
+@derive(Eq)
+pub struct Shelved { pub bundle: str, pub version: str, pub needs_os: str = "", pub page: str = "" }
+fn put(mut out: Vec<Shelved>, move s: Shelved) {
+    for i in 0..out.len() { if out[i].bundle == s.bundle {
+        out[i] = s
+        return
+    } }
+    out.push(s)
+}
+/// The answer to `store_by_number`, which tells the Mac's version apart from the phone's.
+pub fn shelved_by_number(json: str) -> Vec<Shelved> {
+    let out: Vec<Shelved> = []
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    let root = if v is .Some(x) { x } else { return out }
+    let results = if core.brew.member(root, "results") is .Some(r) { r } else { return out }
+    let all: Vec<std.json.Value> = []
+    if results is std.json.Value.Object { keys, .. } { for i in 0..keys.len() { if core.brew.member(results, keys[i]) is .Some(r) {
+        if !r.is_object() { return out }
+        all.push(r.to_owned())
+    } } }
+    for r in all {
+        if !(core.brew.words_at(r, "deviceFamilies") ?? []).contains("mac") { continue }
+        let bundle = core.brew.word(r, "bundleId") ?? ""
+        let needs_os = core.brew.word(r, "minimumOSVersion") ?? ""
+        if bundle == "" || needs_os == "" { continue }
+        let best = ""
+        for o in core.brew.objects(r, "offers") ?? [] {
+            let mac = false
+            for a in core.brew.objects(o, "assets") ?? [] { if core.brew.word(a, "flavor") == .Some("macSoftware") { mac = true } }
+            let shown = if core.brew.member(o, "version") is .Some(x) { core.brew.word(x, "display") ?? "" } else { "" }
+            if mac && shown != "" && (best == "" || compare(best, shown) == .Less) { best = shown }
+        }
+        if best != "" { put(mut out, Shelved { bundle, version: best, needs_os, page: core.brew.word(r, "url") ?? "" }) }
+    }
+    out
+}
+/// The answer to `store_by_name`. It may hold another platform's app, which is passed over.
+pub fn shelved_by_name(json: str) -> Vec<Shelved> {
+    let out: Vec<Shelved> = []
+    let v: Option<std.json.Value> = try std.json.Value.parse(json)
+    let root = if v is .Some(x) { x } else { return out }
+    for r in core.brew.objects(root, "results") ?? [] {
+        if core.brew.word(r, "kind") != .Some("mac-software") { continue }
+        let version = core.brew.word(r, "version") ?? ""
+        if core.brew.word(r, "bundleId") is .Some(b) { if version != "" { put(mut out, Shelved { bundle: b, version, needs_os: core.brew.word(r, "minimumOsVersion") ?? "", page: core.brew.word(r, "trackViewUrl") ?? "" }) } }
+    }
+    out
+}
+pub fn from_store(apps: Vec<Here>, shelf: Vec<Shelved>, os: str) -> Vec<Update> {
+    let out: Vec<Update> = []
+    for a in apps { for s in shelf {
+        if s.bundle != a.bundle { continue }
+        if (s.needs_os == "" || compare(os, s.needs_os) != .Less) && is_newer(s.version, a.version) { out.push(Update { id: "appStore:${a.bundle}", from: "store", name: a.name.clone(), here: a.version.clone(), next: s.version.clone(), path: a.path.clone(), page: s.page.clone(), bundle: a.bundle.clone() }) }
+        break
+    } }
+    out
+}
+
+// The public catalog.
+
+pub const CATALOG: str = "https://formulae.brew.sh/api/cask.json"
+@derive(Eq)
+pub struct Listed { pub token: str, pub version: str, pub files: Vec<str>, pub bundles: Vec<str>, pub least: Vec<str>, pub exact: Vec<str>, pub odd: bool }
+
+/// Walks through JSON text without building it, since the catalog is 20 MB and little of it matters.
+struct Walk { at: u64 = 0, bad: bool = false }
+fn gap(s: str, mut w: Walk) { while w.at < s.len() && (s.byte(w.at) == ' ' || s.byte(w.at) == '\n' || s.byte(w.at) == '\t' || s.byte(w.at) == '\r') { w.at += 1 } }
+fn next(s: str, mut w: Walk) -> u8 {
+    gap(s, mut w)
+    if w.at < s.len() { s.byte(w.at) } else { 0 }
+}
+fn take(s: str, mut w: Walk, b: u8) { if next(s, mut w) == b { w.at += 1 } else { w.bad = true } }
+/// Moves to the next item before `close`, over the comma between.
+fn another(s: str, mut w: Walk, close: u8, mut first: bool) -> bool {
+    if w.bad { return false }
+    if next(s, mut w) == close {
+        w.at += 1
+        return false
+    }
+    if first { first = false } else { take(s, mut w, ',') }
+    !w.bad
+}
+fn quoted(s: str, mut w: Walk) -> str {
+    take(s, mut w, '"')
+    let from = w.at
+    let plain = true
+    while w.at < s.len() && s.byte(w.at) != '"' {
+        if s.byte(w.at) == '\\' {
+            plain = false
+            w.at += 1
+        } else if s.byte(w.at) < ' ' { w.bad = true }
+        w.at += 1
+    }
+    if w.at >= s.len() || w.bad {
+        w.bad = true
+        return ""
+    }
+    w.at += 1
+    if plain { return s[from..w.at - 1].clone() }
+    let r: Option<str> = try std.json.decode<str>(s[from - 1..w.at].clone())
+    if r is .None { w.bad = true }
+    r ?? ""
+}
+fn over(s: str, mut w: Walk) {
+    let b = next(s, mut w)
+    if w.at >= s.len() {
+        w.at = s.len()
+        w.bad = true
+    } else if b == '"' {
+        w.at += 1
+        while w.at < s.len() && s.byte(w.at) != '"' { w.at += if s.byte(w.at) == '\\' { 2 } else { 1 } }
+        if w.at >= s.len() { w.bad = true }
+        w.at += 1
+    } else if b == '[' {
+        w.at += 1
+        let first = true
+        while another(s, mut w, ']', mut first) { over(s, mut w) }
+    } else if b == '{' {
+        w.at += 1
+        let first = true
+        while another(s, mut w, '}', mut first) {
+            if next(s, mut w) != '"' { w.bad = true }
+            over(s, mut w)
+            take(s, mut w, ':')
+            over(s, mut w)
+        }
+    } else {
+        let from = w.at
+        while w.at < s.len() && (std.text.is_ascii_alnum(s.byte(w.at)) || s.byte(w.at) == '-' || s.byte(w.at) == '+' || s.byte(w.at) == '.') { w.at += 1 }
+        let word = s[from..w.at]
+        if !is_amount(word) && word != "true" && word != "false" && word != "null" { w.bad = true }
+    }
+}
+/// A number as JSON writes them.
+fn is_amount(s: view str) -> bool {
+    let i: u64 = 0
+    if i < s.len() && s.byte(i) == '-' { i += 1 }
+    let from = i
+    while i < s.len() && digit(s.byte(i)) { i += 1 }
+    if i == from || i > from + 1 && s.byte(from) == '0' { return false }
+    if i < s.len() && s.byte(i) == '.' {
+        let dot = i
+        i += 1
+        while i < s.len() && digit(s.byte(i)) { i += 1 }
+        if i == dot + 1 { return false }
+    }
+    if i < s.len() && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        i += 1
+        if i < s.len() && (s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
+        let e = i
+        while i < s.len() && digit(s.byte(i)) { i += 1 }
+        if i == e { return false }
+    }
+    i == s.len()
+}
+fn key(s: str, mut w: Walk) -> str {
+    let k = quoted(s, mut w)
+    take(s, mut w, ':')
+    k
+}
+fn empty_here(s: str, mut w: Walk) -> bool {
+    if next(s, mut w) != 'n' { return false }
+    over(s, mut w)
+    true
+}
+fn quotes(s: str, mut w: Walk) -> Vec<str> {
+    let out: Vec<str> = []
+    take(s, mut w, '[')
+    let first = true
+    while another(s, mut w, ']', mut first) { out.push(quoted(s, mut w)) }
+    out
+}
+/// One text or a list of them; anything else is none.
+fn loose(s: str, mut w: Walk) -> Vec<str> {
+    let b = next(s, mut w)
+    if b == '"' { return [quoted(s, mut w)] }
+    let from = w.at
+    over(s, mut w)
+    if b != '[' || w.bad { return [] }
+    let again = Walk { at: from }
+    let l = quotes(s, mut again)
+    if again.bad { [] } else { l }
+}
+fn add(mut to: Vec<str>, s: str) { if s != "" && !to.contains(s) { to.push(s.clone()) } }
+/// Reads the catalog. Nothing when any of it is not as expected, since then it proves nothing.
+pub fn catalog(s: str) -> Option<Vec<Listed>> {
+    let out: Vec<Listed> = []
+    let w = Walk {}
+    take(s, mut w, '[')
+    let first = true
+    while another(s, mut w, ']', mut first) {
+        let token: Option<str> = .None
+        let version: Option<str> = .None
+        let l = Listed { token: "", version: "", files: [], bundles: [], least: [], exact: [], odd: false }
+        let named: Vec<str> = []
+        let told = false
+        take(s, mut w, '{')
+        let f = true
+        while another(s, mut w, '}', mut f) {
+            match key(s, mut w) {
+                "token" => { token = .Some(quoted(s, mut w)) }
+                "version" => { version = .Some(quoted(s, mut w)) }
+                "artifacts" => {
+                    told = true
+                    take(s, mut w, '[')
+                    let g = true
+                    while another(s, mut w, ']', mut g) { artifact(s, mut w, mut l) }
+                }
+                "depends_on" => if !empty_here(s, mut w) {
+                    take(s, mut w, '{')
+                    let g = true
+                    while another(s, mut w, '}', mut g) {
+                        if key(s, mut w) != "macos" { over(s, mut w) } else if !empty_here(s, mut w) {
+                            take(s, mut w, '{')
+                            let h = true
+                            while another(s, mut w, '}', mut h) {
+                                match key(s, mut w) {
+                                    ">=" => { l.least = quotes(s, mut w) }
+                                    "==" => { l.exact = quotes(s, mut w) }
+                                    _ => {
+                                        l.odd = true
+                                        let _ = quotes(s, mut w)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => over(s, mut w)
+            }
+        }
+        if token is .None || version is .None || !told { return .None }
+        l.token = token ?? ""
+        l.version = version ?? ""
+        if !l.files.is_empty() || !l.bundles.is_empty() { out.push(l) }
+    }
+    if w.bad || next(s, mut w) != 0 || w.at < s.len() { .None } else { .Some(out) }
+}
+fn artifact(s: str, mut w: Walk, mut l: Listed) {
+    let sources: Vec<str> = []
+    let targets: Vec<str> = []
+    let target: Option<str> = .None
+    let removed: Vec<str> = []
+    let app = false
+    take(s, mut w, '{')
+    let f = true
+    while another(s, mut w, '}', mut f) {
+        match key(s, mut w) {
+            "target" => if !empty_here(s, mut w) { target = .Some(quoted(s, mut w)) }
+            "app" => if !empty_here(s, mut w) {
+                app = true
+                take(s, mut w, '[')
+                let g = true
+                while another(s, mut w, ']', mut g) {
+                    if next(s, mut w) == '"' { sources.push(quoted(s, mut w)) } else {
+                        let to: Option<str> = .None
+                        take(s, mut w, '{')
+                        let h = true
+                        while another(s, mut w, '}', mut h) { if key(s, mut w) == "target" { to = .Some(quoted(s, mut w)) } else { over(s, mut w) } }
+                        if to is .Some(t) { targets.push(t) } else { w.bad = true }
+                    }
+                }
+            }
+            "uninstall" => if !empty_here(s, mut w) {
+                take(s, mut w, '[')
+                let g = true
+                while another(s, mut w, ']', mut g) {
+                    take(s, mut w, '{')
+                    let h = true
+                    while another(s, mut w, '}', mut h) {
+                        match key(s, mut w) {
+                            "quit" => { for b in loose(s, mut w) { add(mut l.bundles, b) } }
+                            // An installer often names its app only where it is removed.
+                            "delete" => { for p in loose(s, mut w) {
+                                let r: Option<u64> = try p.rfind("/")
+                                let at = if r is .Some(i) { if p.starts_with("/") { core.brew.straight(p[0..i].clone()) } else { p[0..i].clone() } } else { "" }
+                                if (at == "/Applications" || at == "~/Applications") && p.ends_with(".app") && !p.contains("*") && !p.contains("?") && !p.contains("[") && !p.contains("]") { removed.push(core.brew.last(p)) }
+                            } }
+                            _ => over(s, mut w)
+                        }
+                    }
+                }
+            }
+            _ => over(s, mut w)
+        }
+    }
+    let whole: Option<str> = if target is .Some(t) { if t.ends_with(".app") { .Some(t.clone()) } else { .None } } else { .None }
+    let names = if targets.is_empty() { sources } else { targets }
+    if app { if whole is .Some(t) { names = [t.clone()] } }
+    for n in names { add(mut l.files, file_of(n)) }
+    for n in removed { add(mut l.files, n) }
+}
+pub fn for_catalog(apps: Vec<Here>, brewed: Vec<str>) -> Vec<Here> {
+    let out: Vec<Here> = []
+    for a in apps { if !a.store && a.askable() && !brewed.contains(a.path) { out.push(a.clone()) } }
+    out
+}
+fn split_at_last(s: str, b: str) -> Option<(str, str)> {
+    let r: Option<u64> = try s.rfind(b)
+    if r is .Some(i) { .Some((s[0..i].clone(), s[i + 1..s.len()].clone())) } else { .None }
+}
+/// "2026.1.4" as its numbers, or nothing when any part isn't one.
+fn numbers(version: str) -> Option<Vec<str>> {
+    let out = version.split(".")
+    for p in out { if !is_number(p) { return .None } }
+    .Some(out)
+}
+/// A commit after the last dash or notes after a plus name a build without placing it. A plain number after a plus is a build.
+fn unlabelled(version: str) -> str {
+    let s = version.clone()
+    let r: Option<u64> = try s.find("+")
+    if r is .Some(i) { if has_digit(s[0..i].clone()) {
+        let rest = s[i + 1..s.len()].clone()
+        s = if is_number(rest) { "${s[0..i]}-$rest" } else { s[0..i].clone() }
+    } }
+    if split_at_last(s, "-") is .Some(p) {
+        let hash = p.1.len() >= 7
+        let letters = false
+        for i in 0..p.1.len() {
+            let b = p.1.byte(i)
+            if b >= 'a' && b <= 'f' { letters = true } else if !digit(b) { hash = false }
+        }
+        if hash && letters && has_digit(p.1) { return p.0.clone() }
+    }
+    s
+}
+/// What to compare an app with: a build after a dash counts only when the app numbers its builds the same way and is behind.
+pub fn release_of(listed: str, here: str, build: str) -> str {
+    let all = unlabelled(listed)
+    let installed = core_of(here)
+    if installed.contains("-") { return all }
+    let (release, count) = if split_at_last(all, "-") is .Some(p) { p } else { return all }
+    let r = if numbers(release) is .Some(n) { n } else { return all }
+    if count.len() < 3 || !is_number(count) || r.len() < 2 { return all }
+    let p = parts(installed)
+    for i in r.len()..p.len() { if !is_number(p[i]) || bare(p[i]) != "" { return all } }
+    let own = std.text.trim(build).clone()
+    if numbers(own) is .Some(n) { if n.len() == r.len() + 1 && same_start(r, n) { own = n[r.len()].clone() } }
+    if is_number(own) && bare(own).len() == bare(count).len() && digits_against(count, own) == .Greater { return all }
+    release
+}
+fn same_start(short: Vec<str>, long: Vec<str>) -> bool {
+    for i in 0..std.num.min(short.len(), long.len()) { if digits_against(short[i], long[i]) != .Equal { return false } }
+    true
+}
+/// The version every new project starts with, never changed.
+fn is_template(a: Here) -> bool { compare(core_of(a.version), "0") == .Equal || compare(core_of(a.version), "1") == .Equal && std.text.trim(a.build) == "1" }
+/// The build is the catalog's own number, whatever version the app shows. Short numbers could agree by chance.
+pub fn is_built_as(a: Here, listed: str) -> bool {
+    let build = core_of(a.build)
+    let shown = parts(core_of(a.version))
+    is_telling(build, shown) && is_telling(listed, shown) && compare(build, listed) == .Equal
+}
+fn is_telling(version: str, shown: Vec<str>) -> bool {
+    let p = parts(version)
+    if p.len() != 1 { return p.len() >= 3 }
+    let n = bare(p[0]).len()
+    is_number(p[0]) && (n >= 5 || n >= 3 && shown.contains(p[0]))
+}
+/// The app's version with the one further number a release has, when its build proves that number.
+pub fn number_of(a: Here, release: str, guess: bool) -> str {
+    let shown = core_of(a.version)
+    let build = std.text.trim(a.build).clone()
+    let s = if numbers(shown) is .Some(n) { n } else { return a.version.clone() }
+    let b = if numbers(build) is .Some(n) { n } else { return a.version.clone() }
+    let r = if numbers(release) is .Some(n) { n } else { return a.version.clone() }
+    if r.len() != s.len() + 1 || !same_start(s, r) { return a.version.clone() }
+    // 26.218.1108 may be built as 26218.1108.0006.
+    if s.len() == 3 && b.len() == 3 {
+        let head = bare(b[0])
+        if head.len() == 5 && digits_against(head[0..2].clone(), s[0]) == .Equal && digits_against(head[2..5].clone(), s[1]) == .Equal && digits_against(b[1], s[2]) == .Equal { return "$shown.${b[2]}" }
+    }
+    let count = bare(r[r.len() - 1]).len()
+    if !guess || count < 3 { return a.version.clone() }
+    if b.len() == r.len() && same_start(s, b) && bare(b[b.len() - 1]).len() == count { return build }
+    if b.len() == 1 && bare(build).len() == count { "$shown.$build" } else { a.version.clone() }
+}
+/// The catalog's number only goes further in parts the app never shows, so the app can't say which of those it is.
+fn only_adds(listed: str, here: str) -> bool {
+    let installed = core_of(here)
+    if installed.contains("-") { return false }
+    let i = if numbers(installed) is .Some(n) { n } else { return false }
+    if split_at_last(listed, "-") is .Some(p) { return (p.1.len() == 1 || p.1.len() == 2) && is_number(p.1) && (numbers(p.0) ?? []).len() > 1 && compare(p.0, installed) == .Equal }
+    let c = if numbers(listed) is .Some(n) { n } else { return false }
+    let build = c.len() == i.len() + 1 && bare(c[i.len()]).len() >= 3
+    (c.len() >= i.len() + 2 || build) && same_start(i, c)
+}
+pub fn is_beyond(a: Here, release: str) -> bool {
+    if !has_digit(core_of(a.version)) { return true }
+    if is_template(a) { return compare(release, core_of(a.version)) != .Equal }
+    let here = number_of(a, release, true)
+    is_newer(release, here) && only_adds(release, here)
+}
+fn runs_on(l: Listed, os: str) -> bool {
+    if l.odd { return false }
+    for v in l.least { if compare(os, v) == .Less { return false } }
+    for v in l.exact { if compare(os, v) == .Equal || os.starts_with("$v.") { return true } }
+    l.exact.is_empty()
+}
+/// What the catalog knows: updates, the paths it could check, and the apps whose version can't be compared with it.
+pub struct Known { pub news: Vec<Update> = [], pub checked: Vec<str> = [], pub beyond: Vec<Here> = [] }
+pub fn from_catalog(apps: Vec<Here>, all: Vec<Listed>, os: str, but: Vec<str>) -> Known {
+    let by_file: Map<str, Vec<u64>> = Map.new()
+    let by_bundle: Map<str, Vec<u64>> = Map.new()
+    let files: Set<str> = Set.new()
+    let bundles: Set<str> = Set.new()
+    for a in apps {
+        let _ = files.insert(file_of(a.path))
+        let _ = bundles.insert(a.bundle.clone())
+    }
+    // Only what is installed here matters.
+    for i in 0..all.len() {
+        if but.contains(all[i].token) { continue }
+        for n in all[i].files { if files.contains(n) {
+            let l = by_file.get_cloned(n) ?? []
+            l.push(i)
+            by_file.insert(n.clone(), l)
+        } }
+        // A longer list may name helpers that have to quit too.
+        if all[i].bundles.len() == 1 && bundles.contains(all[i].bundles[0]) {
+            let l = by_bundle.get_cloned(all[i].bundles[0]) ?? []
+            l.push(i)
+            by_bundle.insert(all[i].bundles[0].clone(), l)
+        }
+    }
+    let k = Known {}
+    for a in apps {
+        let named = by_file.get_cloned(file_of(a.path)) ?? []
+        let fit: Vec<u64> = []
+        if named.is_empty() { fit = by_bundle.get_cloned(a.bundle) ?? [] } else { for i in named { if all[i].bundles.is_empty() || all[i].bundles.contains(a.bundle) { fit.push(i) } } }
+        if fit.len() != 1 { continue }
+        let l = all[fit[0]]
+        if is_wordless(l.version) || !runs_on(l, os) { continue }
+        let next = core_of(l.version)
+        if is_built_as(a, next) {
+            add(mut k.checked, a.path)
+            continue
+        }
+        let release = release_of(next, a.version, a.build)
+        if is_beyond(a, release) {
+            k.beyond.push(a.clone())
+            continue
+        }
+        if !is_wordless(a.version) { add(mut k.checked, a.path) }
+        if is_newer(release, number_of(a, release, true)) { k.news.push(Update { id: "onlineCatalog:${a.path}", from: "online", name: a.name.clone(), here: a.version.clone(), next, path: a.path.clone(), bundle: a.bundle.clone() }) }
+    }
+    k
+}
+
+// One list.
+
+fn place(from: str) -> u64 { match from { "brew" => 0, "store" => 1, _ => 2 } }
+/// What can be updated here first, then the App Store's, then the rest, each by name.
+pub fn merged(all: Vec<Update>) -> Vec<Update> {
+    let out: Vec<Update> = []
+    let seen: Set<str> = Set.new()
+    for u in all { if seen.insert(u.id.clone()) { out.push(u.clone()) } }
+    out.sort_by({ a, b => if a.from != b.from { place(a.from).cmp(place(b.from)) } else { std.text.lower(a.name).cmp(std.text.lower(b.name)) } })
+    out
+}
+/// The ticks after the list changed: what is gone loses its tick, what is new arrives with one.
+pub fn ticks(before: Vec<str>, known: Vec<str>, all: Vec<Update>) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in all { if u.from != "online" && (before.contains(u.id) || !known.contains(u.id)) { out.push(u.id.clone()) } }
+    out
+}
+pub fn tokens(all: Vec<Update>, ticked: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for u in all { if u.token != "" && ticked.contains(u.id) { out.push(u.token.clone()) } }
+    out
+}
+/// Where to go for the ticked App Store apps: the page of the only one, or its list of updates. Nothing when none is ticked.
+pub fn store_page(all: Vec<Update>, ticked: Vec<str>) -> str {
+    let n: u64 = 0
+    let page = ""
+    for u in all { if u.from == "store" && ticked.contains(u.id) {
+        n += 1
+        page = u.page.clone()
+    } }
+    if n == 0 { "" } else if n == 1 && page != "" { page } else { STORE_LIST.clone() }
+}
+pub const STORE_LIST: str = "macappstore://showUpdatesPage"
+
+/// Seconds after starting or waking before a check that was missed.
+pub const CATCH_UP: f64 = 180.0
+/// An answer older than this is asked for again when the page opens.
+const STALE: f64 = 600.0
+pub fn interval(often: str) -> f64 { match often { "daily" => 86400.0, "weekly" => 604800.0, _ => 0.0 } }
+pub fn next_check(last: f64, often: str, now: f64) -> f64 {
+    let every = interval(often)
+    if every == 0.0 { return 0.0 }
+    if last > 0.0 && last + every > now { last + every } else { now + CATCH_UP }
+}
+pub fn is_stale(asked: bool, sent: bool, last: f64, now: f64) -> bool { sent || !asked || last <= 0.0 || now - last >= STALE }

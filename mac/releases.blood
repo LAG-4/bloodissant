@@ -1,0 +1,238 @@
+/// Finds which installed apps have a newer version: reads the apps, then asks Homebrew, the App Store, the apps' own lists
+/// and the public catalog, all at once where one doesn't need another's answer.
+namespace mac
+
+const OURS: str = "io.github.lag-4.bloodissant"
+
+fn app_places(mut out: Vec<str>, folder: str, deeper: u64) needs { Rt, Dust } {
+    for n in names_in(folder) {
+        let p = "$folder/$n"
+        let kind = kind_at(p)
+        if std.text.lower(n).ends_with(".app") { if kind == 2 || kind == 3 { out.push(p) } } else if kind == 2 && deeper > 1 { app_places(mut out, p, deeper - 1) }
+    }
+}
+/// The apps in the Applications folders, and those near the top of the home folder that Spotlight knows.
+fn app_list() -> Vec<str> needs { Rt, Dust, Seek, Ev } {
+    let all: Vec<str> = []
+    for r in ["/Applications", "${home()}/Applications"] { app_places(mut all, r, 9) }
+    let listed = all.len()
+    for p in found_by("kMDItemContentType == \"com.apple.application-bundle\"", [home()], 5000) { all.push(p.clone()) }
+    let base = "${real_path(file_url(home()))}/"
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let at = real_path(file_url(all[i]))
+        if !std.text.lower(at).ends_with(".app") || std.text.lower(parent(at)).ends_with(".app") || std.text.lower(at).contains(".app/") || at.starts_with("/System/") || at.starts_with("/Library/Apple/") { continue }
+        if i >= listed {
+            if !at.starts_with(base) { continue }
+            let way = at[base.len()..at.len()].clone().split("/")
+            let hidden = false
+            for k in 0..way.len() - 1 { if way[k].starts_with(".") { hidden = true } }
+            if way.len() > 3 || hidden || std.text.lower(way[0]) == "library" { continue }
+        }
+        if seen.insert(at.clone()) { out.push(at) }
+    }
+    out
+}
+/// A small file's text, or nothing.
+fn small_file(path: str, most: i64) -> str needs { Rt } {
+    let size = number(field(Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0), "NSFileSize")) ?? most + 1
+    if size > most { "" } else { file_text(path) }
+}
+/// An app as it describes itself. `feeds` asks where it lists its newer versions as well.
+fn here_at(path: str, feeds: bool, left_out: Vec<str>) -> Option<core.releases.Here> needs { Rt, Dust, Seek, Ev } {
+    let info = plist_at("$path/Contents/Info.plist")
+    let bundle = field(info, "CFBundleIdentifier")
+    if !info.ok() || !bundle.ok() || word_in(info, "CFBundleIdentifier") == OURS { return .None }
+    let shown = word_in(info, "CFBundleShortVersionString")
+    let build = word_in(info, "CFBundleVersion")
+    let told = word_in(info, "CFBundleDisplayName")
+    let file = core.brew.last(path)
+    // File names may hold accents as separate marks.
+    let a = core.releases.Here { name: if told != "" { told } else { file[0..file.len() - 4].clone() }, bundle: text(bundle), path: path.clone(), version: if field(info, "CFBundleShortVersionString").ok() { shown } else { build.clone() }, store: is_file("$path/Contents/_MASReceipt/receipt"), build }
+    if left_out.contains(a.bundle) {
+        a.left_out = true
+        a.build = ""
+        return .Some(a)
+    }
+    if a.store {
+        let i = Seek.item(NIL, ns(path))
+        if i.ok() {
+            let n = Seek.told(i, ns("kMDItemAppStoreAdamID"))
+            if n.ok() {
+                a.store_id = "${Rt.i(n, Rt.sel(c"longLongValue"))}"
+                Ev.release(n)
+            }
+            Ev.release(i)
+        }
+    } else if feeds { a.feed = core.feeds.feed_of(word_in(info, "SUFeedURL"), small_file("$path/Contents/Resources/app-update.yml", 65536)) }
+    if core.releases.product(small_file("$path/Contents/Resources/app/product.json", 262144)) is .Some(p) {
+        a.version = p.0.clone()
+        a.build = p.1.clone()
+    }
+    .Some(a)
+}
+
+/// What to ask, and which apps to leave out.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Asking { pub brew: bool, pub store: bool, pub online: bool, pub left_out: Vec<str> }
+/// An app named in a warning.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Named { pub name: str, pub bundle: str }
+/// What a check found. A source that is false couldn't be asked in full; `unasked` names the apps that leaves open, and
+/// `beyond` those whose version can't be compared with the catalog's.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Checked { pub news: Vec<core.releases.Update> = [], pub has_brew: bool = true, pub store: bool = true, pub online: bool = true, pub unasked: Vec<Named> = [], pub beyond: Vec<Named> = [], pub problem: str = "" }
+
+fn os_text() -> str needs { Rt } {
+    let words = text(Rt.o(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"operatingSystemVersionString")))
+    // "Version 26.1 (Build 25B78)"
+    let out = ""
+    for i in 0..words.len() {
+        let b = words.byte(i)
+        if b >= '0' && b <= '9' || b == '.' && out != "" { out.push(words[i..i + 1]) } else if out != "" { break }
+    }
+    out
+}
+fn named(all: Vec<core.releases.Here>, but: Vec<str>) -> Vec<Named> {
+    let out: Vec<Named> = []
+    for a in all {
+        let n = Named { name: a.name.clone(), bundle: a.bundle.clone() }
+        if !but.contains(a.path) && !out.contains(n) { out.push(n) }
+    }
+    out.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    out
+}
+/// Asks the App Store about some apps, by number where macOS knows it and by name otherwise.
+struct Shelf { page: u64, numbered: bool }
+fn ask_store(apps: Vec<core.releases.Here>, by_number: bool, country: str) -> Vec<Shelf> needs { Rt, Beside } {
+    let out: Vec<Shelf> = []
+    for numbered in [true, false] {
+        let words: Vec<str> = []
+        for a in apps { if (by_number && a.store_id != "") == numbered { words.push(if numbered { a.store_id.clone() } else { a.bundle.clone() }) } }
+        let at: u64 = 0
+        while at < words.len() {
+            let some = words[at..std.num.min(at + core.releases.STORE_BATCH, words.len())].to_vec()
+            at += core.releases.STORE_BATCH
+            let url = if numbered { core.releases.store_by_number(some, country) } else { core.releases.store_by_name(some, country) }
+            out.push(Shelf { page: if url == "" { 0 } else { fetch_ahead(url, "", 10.0, 20.0, 8388608, false) }, numbered })
+        }
+    }
+    out
+}
+fn from_shelf(all: Vec<Shelf>, mut to: Vec<core.releases.Shelved>) needs { Beside } {
+    for s in all {
+        let (_, words) = fetched(s.page)
+        let found = if words is .Some(w) { if s.numbered { core.releases.shelved_by_number(w) } else { core.releases.shelved_by_name(w) } } else { [] }
+        for f in found {
+            let known = false
+            for k in to { if k.bundle == f.bundle { known = true } }
+            if !known { to.push(f.clone()) }
+        }
+    }
+}
+fn on_shelf(all: Vec<core.releases.Shelved>, bundle: str) -> bool {
+    for s in all { if s.bundle == bundle { return true } }
+    false
+}
+
+pub fn check_apps(q: Asking) -> Checked needs { Rt, Dust, Seek, Ev, Beside, Sys } {
+    let r = Checked {}
+    // The catalog is the longest wait and needs nothing else, so it starts first. It is 20 MB, so it may take a minute.
+    let page = if q.online { fetch_ahead(core.releases.CATALOG, "", 15.0, 60.0, 134217728, false) } else { 0 }
+    let apps: Vec<core.releases.Here> = []
+    for p in app_list() {
+        let pool = Rt.pool()
+        if here_at(p, q.online, q.left_out) is .Some(a) { apps.push(a) }
+        Rt.drain(pool)
+    }
+    let os = os_text()
+    let country = text(Rt.o(Rt.o(Rt.cls(c"NSLocale"), Rt.sel(c"currentLocale")), Rt.sel(c"countryCode")))
+    // What Homebrew has an update for is never from the App Store, so this needn't wait for it.
+    let shop = if q.store { core.releases.for_store(apps, []) } else { [] }
+    let first = ask_store(shop, true, country)
+
+    let casks: Vec<core.brew.Cask> = []
+    let brewed: Vec<str> = []
+    let whole = true
+    let has = brew_path() != ""
+    r.has_brew = has || !q.brew
+    if has && (q.brew || q.online) {
+        let s = brew_ask(core.brew.arguments("list", true, ""))
+        whole = s.code == 0
+        if whole {
+            casks = core.brew.casks(s.words) ?? []
+            brewed = core.releases.brewed(casks, apps, home())
+        } else { r.problem = core.brew.problem(s.words) }
+    }
+    let others = if q.online { core.releases.for_catalog(apps, brewed) } else { [] }
+
+    // Apps that share a list are answered by one page.
+    let feeds: Vec<core.feeds.Feed> = []
+    if whole { for a in others { if a.feed is .Some(f) { if !feeds.contains(f) { feeds.push(f.clone()) } } } }
+    let pages: Vec<u64> = []
+    for f in feeds { pages.push(fetch_ahead(f.url, "", 10.0, 20.0, core.feeds.LIMIT, true)) }
+
+    let news: Vec<core.releases.Update> = []
+    if has && q.brew && whole {
+        let s = brew_ask(core.brew.arguments("outdated-apps", true, ""))
+        if s.code == 0 { for u in core.releases.from_brew(core.brew.newer(s.words) ?? [], casks, apps, home(), ["bloodissant"]) { news.push(u.clone()) } } else { r.problem = core.brew.problem(s.words) }
+    }
+
+    let shelf: Vec<core.releases.Shelved> = []
+    from_shelf(first, mut shelf)
+    // A number the App Store doesn't know may still have a name it does.
+    let missing: Vec<core.releases.Here> = []
+    for a in shop { if a.store_id != "" && !on_shelf(shelf, a.bundle) { missing.push(a.clone()) } }
+    from_shelf(ask_store(missing, false, country), mut shelf)
+    for u in core.releases.from_store(shop, shelf, os) { news.push(u.clone()) }
+    let open: Vec<core.releases.Here> = []
+    for a in shop { if !on_shelf(shelf, a.bundle) {
+        open.push(a.clone())
+        r.store = false
+    } }
+
+    let kernel = ctl_text(c"kern.osrelease")
+    let chip = if ctl_text(c"hw.machine") == "x86_64" { "x86_64" } else { "arm64" }
+    let checked: Vec<str> = []
+    let absent: Vec<core.releases.Here> = []
+    for i in 0..feeds.len() {
+        let (status, words) = fetched(pages[i])
+        let list: Option<Vec<core.feeds.Release>> = if words is .Some(w) { core.feeds.releases(w, feeds[i].flat) } else { .None }
+        for a in others {
+            if a.feed != .Some(feeds[i].clone()) { continue }
+            if status == 404 || status == 410 {
+                absent.push(a.clone())
+                continue
+            }
+            if list is .Some(l) { if core.feeds.mine(a, feeds[i].flat) != "" {
+                checked.push(a.path.clone())
+                if core.feeds.update(a, l, feeds[i].flat, os, kernel, chip) is .Some(u) { news.push(u) }
+                continue
+            } }
+            r.online = false
+            open.push(a.clone())
+        }
+    }
+    if q.online {
+        let (_, words) = fetched(page)
+        let all: Option<Vec<core.releases.Listed>> = if words is .Some(w) { core.releases.catalog(w) } else { .None }
+        let known = if all is .Some(l) { if whole { core.releases.from_catalog(others, l, os, ["bloodissant"]) } else { core.releases.Known {} } } else { core.releases.Known {} }
+        if !whole || all is .None && !others.is_empty() {
+            r.online = false
+            for a in others { open.push(a.clone()) }
+        }
+        for u in known.news { if !checked.contains(u.path) { news.push(u.clone()) } }
+        r.beyond = named(known.beyond, checked)
+        // The catalog may answer for an app whose own list is gone.
+        for a in absent { if !known.checked.contains(a.path) && !known.beyond.contains(a) {
+            open.push(a.clone())
+            r.online = false
+        } }
+    }
+    r.unasked = named(open, checked)
+    r.news = core.releases.merged(news)
+    r
+}
+/// An app's name and identifier.
+pub fn app_card(path: str) -> (str, str) needs { Rt, Dust, Seek, Ev } { if here_at(path, false, []) is .Some(a) { (a.name, a.bundle) } else { ("", "") } }
