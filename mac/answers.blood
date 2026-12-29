@@ -1,0 +1,347 @@
+/// What the search panel asks macOS: dates, places, System Settings pages, files, emoji and the front app's menus.
+namespace mac
+
+pub extern service Seek {
+    fn create(from: Obj, words: Obj, a: Obj, b: Obj) -> Obj = "MDQueryCreate";
+    fn most(q: Obj, n: i64) -> () = "MDQuerySetMaxCount";
+    fn within(q: Obj, folders: Obj, options: u32) -> () = "MDQuerySetSearchScope";
+    fn run(q: Obj, how: u64) -> bool = "MDQueryExecute";
+    fn count(q: Obj) -> i64 = "MDQueryGetResultCount";
+    fn result(q: Obj, i: i64) -> Obj = "MDQueryGetResultAtIndex";
+    fn told(item: Obj, name: Obj) -> Obj = "MDItemCopyAttribute";
+}
+
+fn moment() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")) }
+/// 0 to 4: none, short, medium, long, full.
+fn dated(d: Obj, day: i64, time: i64, zone: Obj) -> str needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    Rt.v_i(f, Rt.sel(c"setDateStyle:"), day)
+    Rt.v_i(f, Rt.sel(c"setTimeStyle:"), time)
+    if zone.ok() { Rt.v_o(f, Rt.sel(c"setTimeZone:"), zone) }
+    text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), d))
+}
+fn calendar() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSCalendar"), Rt.sel(c"currentCalendar")) }
+fn order_of_date() -> bool needs { Rt } {
+    let f = text(Rt.o_oio(Rt.cls(c"NSDateFormatter"), Rt.sel(c"dateFormatFromTemplate:options:locale:"), ns("yMd"), 0, Rt.o(Rt.cls(c"NSLocale"), Rt.sel(c"currentLocale"))))
+    (f.find("d") ?? 0) < (f.find("M") ?? 0)
+}
+/// A short date, or a day and month alone for the next time it comes round.
+fn read_date(s: str) -> Obj needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    Rt.v_i(f, Rt.sel(c"setDateStyle:"), 1)
+    let d = Rt.o_o(f, Rt.sel(c"dateFromString:"), ns(s))
+    if d.ok() { return d }
+    let parts: Vec<i64> = []
+    let n = ""
+    for i in 0..s.len() + 1 {
+        if i < s.len() && std.text.is_ascii_digit(s.byte(i)) {
+            n.push(s[i..i + 1])
+            continue
+        }
+        if n != "" { parts.push(std.num.parse_i64(n) ?? 0) }
+        n = ""
+    }
+    if parts.len() != 2 { return NIL }
+    let first = order_of_date()
+    let day = if first { parts[0] } else { parts[1] }
+    let month = if first { parts[1] } else { parts[0] }
+    if day < 1 || day > 31 || month < 1 || month > 12 { return NIL }
+    let c = calendar()
+    let today = Rt.o_o(c, Rt.sel(c"startOfDayForDate:"), moment())
+    let year = Rt.i_io(c, Rt.sel(c"component:fromDate:"), 4, today)
+    for y in 0i64..9 {
+        let p = new(c"NSDateComponents")
+        Rt.v_i(p, Rt.sel(c"setYear:"), year + y)
+        Rt.v_i(p, Rt.sel(c"setMonth:"), month)
+        Rt.v_i(p, Rt.sel(c"setDay:"), day)
+        let d = Rt.o_o(c, Rt.sel(c"dateFromComponents:"), p)
+        // 29 February waits for a leap year.
+        if d.ok() && Rt.i_io(c, Rt.sel(c"component:fromDate:"), 8, d) == month && Rt.f_o(d, Rt.sel(c"timeIntervalSinceDate:"), today) >= 0.0 { return d }
+    }
+    NIL
+}
+/// The answer and a word more about it.
+pub fn answer_date(q: core.when.Ask) -> Option<(str, str)> needs { Rt } {
+    match q {
+        .Nothing => .None
+        .After { n, unit } => {
+            let p = new(c"NSDateComponents")
+            Rt.v_i(p, Rt.sel(match unit { "day" => c"setDay:", "week" => c"setWeekOfYear:", "month" => c"setMonth:", _ => c"setYear:" }), n)
+            let d = Rt.o_ooi(calendar(), Rt.sel(c"dateByAddingComponents:toDate:options:"), p, moment(), 0)
+            if !d.ok() { return .None }
+            let f = new(c"NSDateFormatter")
+            Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("EEEE"))
+            .Some((dated(d, 3, 0, NIL), text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), d))))
+        }
+        .Until { date } => {
+            let d = read_date(date)
+            if !d.ok() { return .None }
+            let c = calendar()
+            let from = Rt.o_o(c, Rt.sel(c"startOfDayForDate:"), moment())
+            let to = Rt.o_o(c, Rt.sel(c"startOfDayForDate:"), d)
+            let days = Rt.i(Rt.o_iooi(c, Rt.sel(c"components:fromDate:toDate:options:"), 16, from, to, 0), Rt.sel(c"day"))
+            if days < 0 { days = 0 - days }
+            .Some((if days == 1 { "1 day" } else { "$days days" }, dated(d, 3, 0, NIL)))
+        }
+        .There { place, last } => {
+            let all = texts(Rt.o(Rt.cls(c"NSTimeZone"), Rt.sel(c"knownTimeZoneNames")))
+            for want in [core.when.city(place), core.when.city(last)] {
+                for id in all {
+                    let f = id.split("/")
+                    let name = std.text.replace(f[f.len() - 1], "_", " ")
+                    if std.text.lower(name) == want { return .Some((dated(moment(), 0, 1, zone_named(id)), "$name, ${dated(moment(), 4, 0, zone_named(id))}")) }
+                }
+            }
+            .None
+        }
+    }
+}
+
+/// The marks this Mac writes numbers with, read off two numbers it writes.
+pub fn number_marks() -> core.calc.Marks needs { Rt } {
+    let f = new(c"NSNumberFormatter")
+    Rt.v_i(f, Rt.sel(c"setNumberStyle:"), 1)
+    let m = core.calc.Marks {}
+    for c in text(Rt.o(f, Rt.sel(c"decimalSeparator"))).chars() { m.decimal = c + 0 }
+    let group = text(Rt.o(f, Rt.sel(c"groupingSeparator")))
+    m.grouping = 0
+    for c in group.chars() { if m.grouping == 0 { m.grouping = c + 0 } }
+    if text(Rt.o_o(f, Rt.sel(c"stringFromNumber:"), boxed(1234))) == "1234" { m.least = 5 }
+    if Rt.i(f, Rt.sel(c"secondaryGroupingSize")) == 2 { m.rest = 2 }
+    m
+}
+
+fn told(d: Obj, key: str) -> Obj needs { Rt } { if d.ok() && Rt.b_o(d, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSDictionary")) { Rt.o_o(d, Rt.sel(c"objectForKey:"), ns(key)) } else { NIL } }
+fn names_in(folder: str) -> Vec<str> needs { Rt } { texts(Rt.o_oe(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"contentsOfDirectoryAtPath:error:"), ns(folder), 0)) }
+/// System Settings' pages: what to open, the name, and words that find it.
+pub fn settings_pages() -> Vec<(str, str, str)> needs { Rt, Ev, Sys, Power } {
+    let root = "/System/Library/ExtensionKit/Extensions"
+    let out: Vec<(str, str, str)> = []
+    for n in names_in(root) {
+        if !n.ends_with(".appex") { continue }
+        let b = Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns("$root/$n"))
+        let info = Rt.o(b, Rt.sel(c"infoDictionary"))
+        let s = told(told(info, "EXAppExtensionAttributes"), "SettingsExtensionAttributes")
+        let open = told(s, "allowsXAppleSystemPreferencesURLScheme")
+        if !open.ok() || !Rt.b(open, Rt.sel(c"boolValue")) { continue }
+        let name = text(Rt.o_o(b, Rt.sel(c"objectForInfoDictionaryKey:"), ns("CFBundleDisplayName")))
+        if name == "" { name = text(told(info, "CFBundleName")) }
+        if name == "" { name = n[0..n.len() - 6].clone() }
+        // Some call themselves something else depending on the Mac.
+        let faces = told(s, "representations")
+        for i in 0..count(faces) {
+            let title = text(told(at(faces, i), "sidebar-name"))
+            if title != "" && fits(text(told(at(faces, i), "predicate"))) { name = text(Rt.o_ooo(b, Rt.sel(c"localizedStringForKey:value:table:"), ns(title), NIL, NIL)) }
+        }
+        let words = search_words("$root/$n")
+        if words == "" {
+            let old = text(told(s, "legacyPrefPaneBundleName"))
+            if old != "" { words = search_words("/System/Library/PreferencePanes/$old") }
+        }
+        out.push((text(Rt.o(b, Rt.sel(c"bundleIdentifier"))), name, words))
+    }
+    out
+}
+/// Whether a page's own condition holds, where it only asks about a battery.
+fn fits(rule: str) -> bool needs { Rt, Ev, Sys, Power } {
+    let has = if power_source() is .Some(p) { p.1 >= 0 } else { false }
+    match rule { "powersource.battery == YES" => has, "powersource.battery != YES" => !has, _ => false }
+}
+fn search_words(bundle: str) -> str needs { Rt } {
+    let folder = "$bundle/Contents/Resources/en.lproj"
+    let out = ""
+    let n: u64 = 0
+    let seen: Map<str, bool> = Map.new()
+    for file in names_in(folder) {
+        if !file.ends_with(".searchTerms") { continue }
+        let d = Rt.o_o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithContentsOfFile:"), ns("$folder/$file"))
+        for key in texts(Rt.o_o(Rt.o(d, Rt.sel(c"allKeys")), Rt.sel(c"sortedArrayUsingDescriptors:"), array([]))) {
+            let list = told(told(d, key), "localizableStrings")
+            for i in 0..count(list) {
+                let e = at(list, i)
+                for w in "${text(told(e, "title"))},${text(told(e, "index"))}".split(",") {
+                    let t = std.text.trim(w)
+                    let small = std.text.lower(t)
+                    if t == "" || std.text.char_count(t) > 40 || seen.contains(small) || n >= 160 { continue }
+                    seen.insert(small, true)
+                    if n > 0 { out.push(" ") }
+                    out.push(t)
+                    n += 1
+                }
+            }
+        }
+        if n > 0 { return out }
+    }
+    out
+}
+
+fn is_package(path: str) -> bool needs { Rt } { Rt.b_o(workspace(), Rt.sel(c"isFilePackageAtPath:"), ns(path)) }
+pub fn home() -> str needs { Rt } { text(Rt.o(ns("~"), Rt.sel(c"stringByExpandingTildeInPath"))) }
+/// Files whose names hold every word, from Spotlight's index. Nothing inside apps, hidden folders or `skip`.
+pub fn find_files(typed: str, folders: Vec<str>, skip: Vec<str>) -> Vec<str> needs { Rt, Ev, Seek } {
+    let words = core.files.query(typed)
+    let scopes: Vec<Obj> = []
+    for f in folders {
+        if f != "~" {
+            scopes.push(ns(text(Rt.o(ns(f), Rt.sel(c"stringByExpandingTildeInPath")))))
+            continue
+        }
+        // The Library is full of files nobody named.
+        for n in names_in(home()) { if n != "Library" && !n.starts_with(".") && !is_package("${home()}/$n") { scopes.push(ns("${home()}/$n")) } }
+    }
+    let found: Vec<str> = []
+    if words == "" || scopes.is_empty() { return found }
+    let q = Seek.create(NIL, ns(words), NIL, NIL)
+    if !q.ok() { return found }
+    Seek.most(q, 1000)
+    Seek.within(q, array(scopes), 0)
+    if Seek.run(q, 1) {
+        for i in 0..Seek.count(q) {
+            let p = Seek.told(Seek.result(q, i), ns("kMDItemPath"))
+            if p.ok() {
+                found.push(text(p))
+                Ev.release(p)
+            }
+        }
+    }
+    Ev.release(q)
+    let known: Map<str, bool> = Map.new()
+    let out: Vec<str> = []
+    for p in found {
+        if out.len() == 200 { break }
+        if core.files.hidden(p) || core.files.ignored(p, skip) { continue }
+        let inside = false
+        for up in core.files.parents(p) {
+            if !known.contains(up) { known.insert(up.clone(), is_package(up)) }
+            if known.get_cloned(up) ?? false { inside = true }
+        }
+        if !inside { out.push(p.clone()) }
+    }
+    out
+}
+pub fn open_file(path: str) -> bool needs { Rt } { is_file(path) && Rt.b_o(workspace(), Rt.sel(c"openURL:"), file_url(path)) }
+pub fn reveal(path: str) needs { Rt } { Rt.v_o(workspace(), Rt.sel(c"activateFileViewerSelectingURLs:"), array([file_url(path)])) }
+
+/// The address typed, if all of it is one that belongs in a browser.
+pub fn typed_address(s: str) -> Option<str> needs { Rt } {
+    let t = std.text.trim(s).clone()
+    if t == "" || !t.contains(".") && !t.contains("://") { return .None }
+    let d = Rt.o_ie(Rt.cls(c"NSDataDetector"), Rt.sel(c"dataDetectorWithTypes:error:"), 32, 0)
+    let len = std.utf16.utf8_to_utf16(t).len()
+    let hits = Rt.seek_all(d, Rt.sel(c"matchesInString:options:range:"), ns(t), 0, 0, len)
+    if count(hits) != 1 { return .None }
+    let r = Rt.group(at(hits, 0), Rt.sel(c"rangeAtIndex:"), 0)
+    let scheme = std.text.lower(text(Rt.o(Rt.o(at(hits, 0), Rt.sel(c"URL")), Rt.sel(c"scheme"))))
+    if r.at != 0 || r.len != len || (scheme != "http" && scheme != "https") { return .None }
+    let small = std.text.lower(t)
+    .Some(if small.starts_with("http://") || small.starts_with("https://") { t } else { "https://$t" })
+}
+
+/// Unicode's own name for a character, such as `grinning face`.
+fn unicode_name(c: u32) -> str needs { Rt } {
+    let s = ""
+    s.push_scalar(c)
+    // \N{GRINNING FACE}
+    let n = text(Rt.o_ob(ns(s), Rt.sel(c"stringByApplyingTransform:reverse:"), ns("Any-Name"), false))
+    if n.len() > 4 && n.starts_with("\\N{") { std.text.lower(n[3..n.len() - 1]) } else { "" }
+}
+/// Every emoji of one character, with its name: the well known ones first.
+pub fn emoji() -> Vec<(str, str)> needs { Rt } {
+    let out: Vec<(str, str)> = []
+    let seen: Map<str, bool> = Map.new()
+    for e in core.emoji.popular() {
+        let first: u32 = 0
+        for c in e.chars() { if first == 0 { first = c + 0 } }
+        out.push((e.clone(), unicode_name(first)))
+        seen.insert(core.emoji.bare(e), true)
+    }
+    let rest: Vec<(str, str)> = []
+    let all = ""
+    for r in core.emoji.ranges() { for c in r.0..r.1 + 1 { all.push_scalar(c) } }
+    // Which of these are emoji, and which need a mark to be drawn in color, is for macOS to say.
+    for (pattern, mark) in [("\\p{Emoji_Presentation}", ""), ("[\\p{Emoji}--\\p{Emoji_Presentation}]", "\u{FE0F}")] {
+        let x = Rt.o_oie(Rt.cls(c"NSRegularExpression"), Rt.sel(c"regularExpressionWithPattern:options:error:"), ns(pattern), 0, 0)
+        let hits = Rt.seek_all(x, Rt.sel(c"matchesInString:options:range:"), ns(all), 0, 0, std.utf16.utf8_to_utf16(all).len())
+        for i in 0..count(hits) {
+            let r = Rt.group(at(hits, i), Rt.sel(c"rangeAtIndex:"), 0)
+            let e = text(Rt.part(ns(all), Rt.sel(c"substringWithRange:"), r.at, r.len))
+            if seen.contains(e) || core.emoji.part_only(e) { continue }
+            let first: u32 = 0
+            for c in e.chars() { first = c + 0 }
+            let name = unicode_name(first)
+            if name != "" { rest.push(("$e$mark", name)) }
+        }
+    }
+    rest.sort_by { a, b => a.1.cmp(b.1) }
+    for r in rest { out.push(r.clone()) }
+    out
+}
+
+/// The front app's menu items that can be chosen now: the way to each, split by \x1F, and its shortcut.
+pub fn menu_items(pid: i64) -> Vec<(str, str)> needs { Rt, Ax, Ev } {
+    let out: Vec<(str, str)> = []
+    if pid <= 0 || pid == Ev.getpid().to_i64() { return out }
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.35)
+    let bar = ax_get(app, "AXMenuBar")
+    if bar.ok() {
+        let tops = ax_get(bar, "AXChildren")
+        // The first is the Apple menu.
+        for i in 1..std.num.max(count(tops), 1) { walk_menu(mut out, at(tops, i), "", 0) }
+        if tops.ok() { Ev.release(tops) }
+        Ev.release(bar)
+    }
+    Ev.release(app)
+    out
+}
+fn walk_menu(mut out: Vec<(str, str)>, e: Obj, way: str, depth: u64) needs { Rt, Ax, Ev } {
+    if depth > 7 || out.len() >= 400 { return }
+    let menu = ax_text(e, "AXRole") == "AXMenu"
+    let title = if menu { "" } else { ax_text(e, "AXTitle") }
+    if !menu && title == "" { return }
+    if depth == 0 && (title == "Window" || title == "Help") { return }
+    let path = if menu { way.clone() } else if way == "" { title } else { "$way\u{1F}$title" }
+    let inside = ax_get(e, "AXChildren")
+    let n = if inside.ok() { count(inside) } else { 0 }
+    for i in 0..n { walk_menu(mut out, at(inside, i), path, depth + 1) }
+    if inside.ok() { Ev.release(inside) }
+    if n > 0 || menu || depth == 0 || ax_maybe(e, "AXEnabled") == .Some(false) { return }
+    let key = ax_text(e, "AXMenuItemCmdChar")
+    let keys = ""
+    if key != "" {
+        let m: i64 = 0
+        let v = ax_get(e, "AXMenuItemCmdModifiers")
+        if v.ok() {
+            m = unboxed(v)
+            Ev.release(v)
+        }
+        keys = "${if m & 4 != 0 { "⌃" } else { "" }}${if m & 2 != 0 { "⌥" } else { "" }}${if m & 1 != 0 { "⇧" } else { "" }}${if m & 8 == 0 { "⌘" } else { "" }}${std.text.upper(key)}"
+    }
+    out.push((path, keys))
+}
+/// Chooses the item at the end of this way, if it is still there.
+pub fn press_menu(pid: i64, way: Vec<str>) -> bool needs { Rt, Ax, Ev } {
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.35)
+    let bar = ax_get(app, "AXMenuBar")
+    let done = bar.ok() && press_under(bar, way, 0)
+    if bar.ok() { Ev.release(bar) }
+    Ev.release(app)
+    done
+}
+fn press_under(e: Obj, way: Vec<str>, k: u64) -> bool needs { Rt, Ax, Ev } {
+    if k == way.len() { return Ax.act(e, ns("AXPress")) == 0 }
+    let inside = ax_get(e, "AXChildren")
+    if !inside.ok() { return false }
+    let done = false
+    for i in 0..count(inside) {
+        if done { break }
+        let c = at(inside, i)
+        if ax_text(c, "AXRole") == "AXMenu" { done = press_under(c, way, k) } else if ax_text(c, "AXTitle") == way[k] { done = press_under(c, way, k + 1) }
+    }
+    Ev.release(inside)
+    done
+}
+pub fn quit_app(pid: i64) needs { Rt } { let _ = Rt.b(app_of(pid), Rt.sel(c"terminate")) }
+pub fn clipboard_text() -> str needs { Rt } { text(read_text(clipboard(), TEXT)) }
+pub fn open_place(path: str) -> bool needs { Rt } { open_file(text(Rt.o(ns(std.text.trim(path)), Rt.sel(c"stringByExpandingTildeInPath")))) }

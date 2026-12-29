@@ -1,0 +1,309 @@
+/// The command bar: everything that can be typed for, in one list, with answers on top.
+namespace app
+
+const USAGE: str = "commandBarUsage"
+const QUICK: str = "commandBarLinks"
+const PLACES: str = "commandBarFileScopes"
+const SKIPPED: str = "commandBarFileIgnores"
+
+/// Looks up what may have changed since the panel was last open.
+fn gather(mut a: App) needs { mac.Mac } {
+    a.files = []
+    a.files_for = ""
+    a.menus = []
+    send(a, "apps")
+    if a.pages.is_empty() { send(a, "pages") }
+    if a.trusted || mac.trusted() { send(a, "menus|${mac.front_app()}") }
+}
+/// Counts things that are done, not answers, files or copied text.
+fn count_use(command: str) needs { mac.Mac } {
+    let kind = command.split("|")[0]
+    if !(kind == "launch" || kind == "layout" || kind == "awake" || kind == "mic" || kind == "scan" || kind == "color" || kind == "shot" || kind == "history" || kind == "snippets" || kind == "sound" || kind == "dark" || kind == "lock" || kind == "display" || kind == "settings" || kind == "open" || kind == "quick" || kind == "insert") { return }
+    let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
+    core.usage.add(mut used, command, mac.now())
+    mac.save_text(USAGE, core.usage.write(used))
+}
+
+/// What the text comes to, if it asks something.
+fn answers(mut a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
+    a.again = ""
+    let q = std.text.trim(typed).clone()
+    if q == "" { return [] }
+    if core.calc.evaluate(a.book, q, a.marks) is .Some(r) {
+        a.again = r.again.clone()
+        // Brackets left open are closed, and shown so.
+        let sum = if q.ends_with("=") { std.text.trim(q[0..q.len() - 1]).clone() } else { q.clone() }
+        return [mac.Offer { title: r.shown.clone(), detail: if r.closing != "" { "$sum${r.closing}" } else { "Copy" }, symbol: "equal", tint: "orange", command: "answer|${r.shown}" }]
+    }
+    if core.color.convert(q) is .Some(c) { return [mac.Offer { title: c.1.clone(), detail: "Copy", symbol: "", tint: core.color.write(c.0, "hex", false, true), command: "answer|${c.1}" }] }
+    if core.color.parse(q) is .Some(c) { return [mac.Offer { title: core.color.write(c, "rgb", false, false), detail: core.color.write(c, "hsl", false, false), symbol: "", tint: core.color.write(c, "hex", false, true), command: "answer|${core.color.write(c, "rgb", false, false)}" }] }
+    if mac.answer_date(core.when.ask(q)) is .Some(d) { return [mac.Offer { title: d.0.clone(), detail: d.1.clone(), symbol: "calendar", tint: "red", command: "answer|${d.0}" }] }
+    if mac.typed_address(q) is .Some(u) { return [mac.Offer { title: q, detail: "Open in browser", symbol: "globe", tint: "blue", command: "open|$u" }] }
+    []
+}
+
+fn quick_offers(typed: str) -> (Vec<mac.Offer>, Vec<mac.Offer>) needs { mac.Mac } {
+    let first: Vec<mac.Offer> = []
+    let rest: Vec<mac.Offer> = []
+    for q in core.quick.read(mac.stored_data(QUICK)) {
+        if q.name == "" || q.destination == "" { continue }
+        let symbol = match q.kind { "place" => "folder.fill", "script" => "terminal.fill", _ => "link" }
+        let o = mac.Offer { title: q.name.clone(), detail: match q.kind { "place" => "Folder", "script" => "Command", _ => "Link" }, symbol, tint: "indigo", command: "quick|go|${q.id}|" }
+        if core.quick.rest(typed, q.name) is .Some(r) {
+            o.title = "${q.name}: $r"
+            o.command = "quick|go|${q.id}|$r"
+            first.push(o)
+        } else { rest.push(o) }
+    }
+    (first, rest)
+}
+/// Everything at once: answers, apps, tools, layouts, pages, menus and files.
+fn bar(mut a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
+    let blank = core.search.normal(typed) == ""
+    let out = answers(mut a, typed)
+    let (named, links) = quick_offers(typed)
+    if blank {
+        let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
+        let everything = things(a)
+        for l in links { everything.push(l.clone()) }
+        // What is used most comes first, then the tools and every app by name.
+        let often: Vec<(i64, u64)> = []
+        for i in 0..everything.len() { if used.get_cloned(everything[i].command) is .Some(u) { often.push((0 - core.usage.boost(u, mac.now()), i)) } }
+        often.sort()
+        for k in 0..std.num.min(often.len(), 5) {
+            let o = everything[often[k].1].clone()
+            o.section = "Used most"
+            out.push(o)
+        }
+        for o in tools(a) {
+            let t = o.clone()
+            t.section = "Tools"
+            out.push(t)
+        }
+        for o in a.apps { out.push(o.clone()) }
+        return out
+    }
+    for q in named { out.push(q.clone()) }
+    let ending = ends(typed)
+    if !ending.is_empty() {
+        for o in ending { out.push(o.clone()) }
+        return out
+    }
+    let all = things(a)
+    for l in links { all.push(l.clone()) }
+    for o in ranked(all, typed) { out.push(o.clone()) }
+    seek(mut a, typed)
+    for i in 0..std.num.min(a.files.len(), 30) { out.push(a.files[i].clone()) }
+    out
+}
+/// Rows that can be found by name.
+fn things(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
+    let all: Vec<mac.Offer> = []
+    for o in a.apps { all.push(o.clone()) }
+    for o in tools(a) { all.push(o.clone()) }
+    all.push(mac.Offer { title: "Emoji", symbol: "face.smiling.inverse", tint: "yellow", command: "open|emoji" })
+    for l in core.layout.actions() { all.push(mac.Offer { title: l.title.clone(), detail: "Window layout", symbol: "rectangle.split.2x2.fill", tint: "purple", command: "layout|${l.id}" }) }
+    let pages = tabs()
+    for i in 0..pages.len() { all.push(mac.Offer { title: pages[i].title.clone(), detail: "Settings", symbol: pages[i].symbol.clone(), tint: pages[i].tint.clone(), command: "settings|$i" }) }
+    for h in core.shortcut.hotkeys() { if h.command.starts_with("quitall") { all.push(mac.Offer { title: h.title.clone(), symbol: "xmark.circle.fill", tint: "red", command: h.command.clone() }) } }
+    // Every switch, with what it is now.
+    for g in core.settings.groups() { for t in g.toggles { all.push(switch_offer(t, g.title)) } }
+    for t in core.settings.clipboard_toggles() { all.push(switch_offer(t, CLIPBOARD)) }
+    for t in core.settings.sound_toggles() { all.push(switch_offer(t, SOUND)) }
+    for r in mac.regular_apps() { all.push(mac.Offer { title: "Quit ${r.name}", detail: "Open app", symbol: "xmark.circle.fill", tint: "gray", command: "quitapp|${r.pid}" }) }
+    for f in ["Downloads", "Documents", "Desktop", "Movies", "Pictures", "Music"] { all.push(folder_offer(f, "${mac.home()}/$f")) }
+    all.push(folder_offer("Home folder", mac.home()))
+    all.push(folder_offer("Applications", "/Applications"))
+    for o in a.pages { all.push(o.clone()) }
+    for o in a.menus { all.push(o.clone()) }
+    for o in facts(a) { all.push(o.clone()) }
+    all
+}
+fn switch_offer(t: core.settings.Toggle, group: str) -> mac.Offer needs { mac.Mac } {
+    let on = core.settings.on(t.key)
+    mac.Offer { title: t.title.clone(), detail: if on { "On" } else { "Off" }, symbol: if on { "checkmark.circle.fill" } else { "circle" }, tint: if on { "green" } else { "gray" }, words: group.clone(), command: "toggle|${t.key}" }
+}
+fn folder_offer(name: str, path: str) -> mac.Offer { mac.Offer { title: name.clone(), detail: "Folder", symbol: "folder.fill", tint: "blue", command: "launch|$path" } }
+/// The battery, memory, disk, date and time, to read or copy.
+fn facts(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
+    let out: Vec<mac.Offer> = []
+    let mark = if a.marks.decimal == ',' { "," } else { "." }
+    if mac.power_source() is .Some(p) { if p.1 >= 0 { out.push(fact("Battery", "${p.1}%", "battery.75percent", "green")) } }
+    if a.monitor.memory() is .Some(m) { out.push(fact("Memory in use", "${core.monitor.bytes(m.used.to_f64(), mark)} of ${core.monitor.bytes(m.total.to_f64(), mark)}", "memorychip.fill", "blue")) }
+    out.push(fact("Free disk space", core.monitor.disk_bytes(mac.disk_free(), mark), "internaldrive.fill", "gray"))
+    out.push(fact("Today", mac.now_text("EEEE d MMMM yyyy"), "calendar", "red"))
+    out.push(fact("Time", mac.now_text("time"), "clock.fill", "orange"))
+    out
+}
+fn fact(title: str, value: str, symbol: str, tint: str) -> mac.Offer { mac.Offer { title: title.clone(), detail: value.clone(), symbol: symbol.clone(), tint: tint.clone(), command: "answer|$value" } }
+/// `end chrome` lists the processes it could mean.
+fn ends(typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
+    let q = core.search.normal(typed)
+    let out: Vec<mac.Offer> = []
+    let name = if q.starts_with("end ") { q[4..q.len()].clone() } else if q.starts_with("kill ") { q[5..q.len()].clone() } else { return out }
+    for p in mac.processes() {
+        if out.len() == 30 { break }
+        if core.search.normal(p.name).contains(name) || "${p.pid}" == name { out.push(mac.Offer { title: "End ${p.name}", detail: "${p.pid}, ${core.monitor.bytes(p.memory.to_f64(), ".")}", symbol: "xmark.octagon.fill", tint: "red", command: "end|${p.pid}|${p.started}|0|${p.name}" }) }
+    }
+    out
+}
+
+/// Asks for files once the last search is back.
+fn seek(mut a: App, typed: str) needs { mac.Mac } {
+    let q = std.text.trim(typed).clone()
+    if core.settings.Store.list(PLACES).is_empty() || q == a.files_for || std.text.char_count(q) < 2 { return }
+    if a.seeking { return }
+    a.seeking = true
+    send(a, "files|$q")
+}
+
+fn emoji_offers(a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
+    if core.search.normal(typed) != "" { return ranked(a.emoji, typed) }
+    let out: Vec<mac.Offer> = []
+    for i in 0..std.num.min(a.emoji.len(), 200) { out.push(a.emoji[i].clone()) }
+    out
+}
+
+/// The panel's work on other threads. Fields are split by tabs and rows by lines, as names may hold anything else.
+fn bar_work(job: str, f: Vec<str>) -> Option<str> needs { mac.Mac } {
+    match f[0] {
+        "pages" => {
+            let out = "pages"
+            for (id, name, words) in mac.settings_pages() { out.push("\n$id\t$name\t$words") }
+            .Some(out)
+        }
+        "menus" => {
+            let out = "menus"
+            for (path, keys) in mac.menu_items(number(f[1])) { out.push("\n${f[1]}\t$path\t$keys") }
+            .Some(out)
+        }
+        "press" => .Some(if mac.press_menu(number(f[1]), job[7 + f[1].len()..job.len()].clone().split("\u{1F}")) { "" } else { "say|That menu item isn't there now" })
+        "files" => {
+            let q = job[6..job.len()].clone()
+            let out = "files\n$q"
+            let skip = core.settings.Store.list(SKIPPED)
+            if skip.is_empty() { for n in core.files.NOISE { skip.push(n.clone()) } }
+            for p in mac.find_files(q, core.settings.Store.list(PLACES), skip) { out.push("\n$p") }
+            .Some(out)
+        }
+        "emoji" => {
+            let out = "emoji"
+            for (e, name) in mac.emoji() { out.push("\n$e\t$name") }
+            .Some(out)
+        }
+        "type" => {
+            mac.insert_text(job[6 + f[1].len()..job.len()], number(f[1]))
+            .Some("")
+        }
+        "script" => {
+            let (code, said) = mac.run_text("/bin/zsh", ["-lc", job[7..job.len()].clone()])
+            let line = core.history.brief(std.text.trim(said))
+            .Some(if code != 0 { "say|The command failed" } else if line == "" { "say|Done" } else { "say|$line" })
+        }
+        _ => .None
+    }
+}
+fn bar_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    let rows = result.split("\n")
+    let out: Vec<mac.Offer> = []
+    match rows[0] {
+        "pages" => {
+            for i in 1..rows.len() {
+                let f = rows[i].split("\t")
+                out.push(mac.Offer { title: f[1].clone(), detail: "System Settings", symbol: "gearshape.fill", tint: "gray", words: f[2].clone(), command: "open|x-apple.systempreferences:${f[0]}" })
+            }
+            a.pages = out
+        }
+        "menus" => {
+            for i in 1..rows.len() {
+                let f = rows[i].split("\t")
+                let path = f[1].split("\u{1F}")
+                let way = ""
+                for k in 0..path.len() - 1 { way.push(if k == 0 { path[k].clone() } else { " › ${path[k]}" }) }
+                out.push(mac.Offer { title: path[path.len() - 1].clone(), detail: if f[2] == "" { way } else { "$way  ${f[2]}" }, symbol: "filemenu.and.selection", tint: "gray", command: "press|${f[0]}|${f[1]}" })
+            }
+            a.menus = out
+        }
+        "files" => {
+            let home = mac.home()
+            for i in 2..rows.len() { out.push(mac.Offer { title: core.files.name(rows[i]), detail: core.files.folder(rows[i], home), path: rows[i].clone(), section: "Files", command: "file|${rows[i]}" }) }
+            a.files = out
+            a.files_for = rows[1].clone()
+            a.seeking = false
+        }
+        "emoji" => {
+            for i in 1..rows.len() {
+                let f = rows[i].split("\t")
+                out.push(mac.Offer { title: f[1].clone(), glyph: f[0].clone(), words: core.emoji.words(f[0]), command: "type|${f[0]}" })
+            }
+            a.emoji = out
+        }
+        _ => { return false }
+    }
+    if a.picker.shown() && a.picking == (if rows[0] == "emoji" { "emoji" } else { "bar" }) { refresh_picker(mut a) }
+    true
+}
+
+/// The page for all this.
+fn fill_search(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    let on = !core.settings.Store.list(PLACES).is_empty()
+    p.row("Find files in the home folder", [mac.switch_(t, "quick|files||", on, "Find files in the home folder")], false)
+    p.note("Names come from Spotlight. The Library, hidden files and what is inside apps are left out.")
+    p.heading("Quick links")
+    for q in core.quick.read(mac.stored_data(QUICK)) {
+        if q.id != a.editing {
+            p.row(if q.name == "" { "New link" } else { q.name.clone() }, [mac.button(t, "quick|edit|${q.id}|", "Edit")], false)
+            continue
+        }
+        p.row("Name", [mac.entry(t, "quick|name|${q.id}", q.name, "Wiki", 280.0)], false)
+        p.row("Kind", [mac.popup(t, [("Web address", "quick|kind|${q.id}|link", q.kind == "link"), ("Folder or file", "quick|kind|${q.id}|place", q.kind == "place"), ("Command", "quick|kind|${q.id}|script", q.kind == "script")], 280.0)], false)
+        p.row(match q.kind { "place" => "Path", "script" => "Command", _ => "Address" }, [mac.entry(t, "quick|destination|${q.id}", q.destination, match q.kind { "place" => "~/Projects", "script" => "say {query}", _ => "wikipedia.org/w/index.php?search={query}" }, 280.0)], false)
+        p.row("", [mac.button(t, "quick|delete|${q.id}|", "Delete…"), mac.button(t, "quick|edit||", "Done")], false)
+    }
+    p.row("", [mac.button(t, "quick|new||", "New link")], false)
+    p.note("Type a link's name in the search panel, then what to look for. {query} is what you type after the name, and {clipboard} and {date} are filled in too.")
+}
+/// `quick|what|id|value`
+fn quick_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    let id = f[2].clone()
+    let value = if command.len() > 8 + f[1].len() + id.len() { command[8 + f[1].len() + id.len()..command.len()].clone() } else { "" }
+    let list = core.quick.read(mac.stored_data(QUICK))
+    match f[1] {
+        "files" => {
+            mac.save_list(PLACES, if core.settings.Store.list(PLACES).is_empty() { ["~"] } else { [] })
+            return
+        }
+        "edit" => {
+            a.editing = id
+            return
+        }
+        "go" => {
+            for q in list {
+                if q.id != id { continue }
+                let to = core.quick.fill(q, core.quick.Fill { query: value.clone(), clipboard: if q.destination.contains("{clipboard}") { mac.clipboard_text() } else { "" }, date: mac.now_text("date") })
+                match q.kind { "script" => send(a, "script|$to"), "place" => if !mac.open_place(to) { say(mut a, "${q.name} isn't there") }, _ => mac.open_url(to) }
+            }
+            return
+        }
+        "new" => {
+            id = mac.new_id()
+            a.editing = id.clone()
+            list.push(core.quick.Quick { id: id.clone() })
+        }
+        _ => {}
+    }
+    let kept: Vec<core.quick.Quick> = []
+    for q in list {
+        let n = q.clone()
+        if q.id == id { match f[1] {
+            "delete" => { continue }
+            "name" => { n.name = value.trim() }
+            "kind" => { n.kind = value.clone() }
+            "destination" => { n.destination = value.trim() }
+            _ => {}
+        } }
+        kept.push(n)
+    }
+    mac.save_data(QUICK, core.quick.write(kept))
+}

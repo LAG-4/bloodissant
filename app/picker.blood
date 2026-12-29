@@ -1,7 +1,7 @@
 /// What the search panel offers: the app's own tools, apps and pages, copied text, and snippets.
 namespace app
 
-/// Which list is open: `tools`, `clips`, `snippets` or `bar`.
+/// Which list is open: `tools`, `clips`, `snippets`, `emoji` or `bar`.
 fn open_picker(mut a: App, kind: str) needs { mac.Mac } {
     // The same shortcut closes it again.
     if a.picker.shown() {
@@ -10,29 +10,32 @@ fn open_picker(mut a: App, kind: str) needs { mac.Mac } {
     }
     a.picking = kind.clone()
     a.picked = 0
-    a.picker.open(a.target, match kind { "tools" => "Tools", "clips" => "Search copied text", "snippets" => "Search snippets", _ => "Search apps, tools and settings" })
-    if kind == "bar" { send(a, "apps") }
+    a.picker.open(a.target, match kind { "tools" => "Tools", "clips" => "Search copied text", "snippets" => "Search snippets", "emoji" => "Search emoji", _ => "Search apps, tools and settings" })
+    if kind == "bar" { gather(mut a) }
+    if kind == "emoji" && a.emoji.is_empty() { send(a, "emoji") }
     refresh_picker(mut a)
 }
+/// How many tiles stand side by side; one means rows.
+fn across(kind: str) -> u64 { match kind { "tools" => 4, "emoji" => 10, _ => 1 } }
 fn refresh_picker(mut a: App) needs { mac.Mac } {
     let typed = a.picker.typed()
-    let fresh = match a.picking { "tools" => ranked(tools(a), typed), "clips" => clips(a, typed), "snippets" => snippet_offers(typed), _ => bar(a, typed) }
+    let fresh = match a.picking { "tools" => ranked(tools(a), typed), "clips" => clips(a, typed), "snippets" => snippet_offers(typed), "emoji" => emoji_offers(a, typed), _ => bar(mut a, typed) }
     a.offers = fresh
     if a.picked >= a.offers.len() { a.picked = 0 }
     let empty = if typed != "" { "Nothing matches" } else { match a.picking { "clips" => if core.settings.on(HISTORY_ON) { "Nothing copied yet" } else { "The clipboard history is off" }, "snippets" => "No snippets yet. Add them in Settings.", _ => "" } }
-    a.picker.fill(a.target, a.offers, a.picked, if a.picking == "tools" { 4 } else { 1 }, empty)
+    a.picker.fill(a.target, a.offers, a.picked, across(a.picking), empty)
 }
 /// A key the search field passed on, or `typed` when its text changed.
 fn picker_key(mut a: App, key: str) needs { mac.Mac, Hooks } {
     if !a.picker.shown() { return }
     let n = a.offers.len()
-    let columns: u64 = if a.picking == "tools" { 4 } else { 1 }
+    let columns = across(a.picking)
     match key {
         "typed" => {
             a.picked = 0
             // In the grid a digit picks a tile.
             let t = a.picker.typed()
-            if columns > 1 && t.len() == 1 && std.text.is_ascii_digit(t.byte(0)) && t != "0" {
+            if a.picking == "tools" && t.len() == 1 && std.text.is_ascii_digit(t.byte(0)) && t != "0" {
                 a.picker.clear()
                 choose_offer(mut a, (t.byte(0) - '1').to_u64())
                 return
@@ -46,8 +49,14 @@ fn picker_key(mut a: App, key: str) needs { mac.Mac, Hooks } {
             a.picker.close()
             return
         }
+        "insertTab:" if a.picked == 0 && a.again != "" => {
+            // Goes on with the answer.
+            a.picker.put(a.again)
+            picker_key(mut a, "typed")
+            return
+        }
         "moveDown:" | "insertTab:" => if a.picked + columns < n { a.picked += columns } else if columns == 1 { a.picked = 0 }
-        "moveUp:" => if a.picked >= columns { a.picked -= columns } else if columns == 1 && n > 0 { a.picked = n - 1 }
+        "moveUp:" | "insertBacktab:" => if a.picked >= columns { a.picked -= columns } else if columns == 1 && n > 0 { a.picked = n - 1 }
         "moveRight:" => if columns > 1 && a.picked + 1 < n { a.picked += 1 }
         "moveLeft:" => if columns > 1 && a.picked > 0 { a.picked -= 1 }
         _ => {}
@@ -57,6 +66,7 @@ fn picker_key(mut a: App, key: str) needs { mac.Mac, Hooks } {
 fn choose_offer(mut a: App, i: u64) needs { mac.Mac, Hooks } {
     if i >= a.offers.len() { return }
     let command = a.offers[i].command.clone()
+    count_use(command)
     a.picker.close()
     act(mut a, command)
 }
@@ -69,8 +79,10 @@ fn ranked(list: Vec<mac.Offer>, typed: str) -> Vec<mac.Offer> needs { mac.Mac } 
         for o in list { out.push(o.clone()) }
         return out
     }
+    let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
+    let now = mac.now()
     let rows: Vec<core.search.Row> = []
-    for o in list { rows.push(core.search.Row { title: core.search.normal(o.title), words: core.search.normal("${o.section} ${o.detail}") }) }
+    for o in list { rows.push(core.search.Row { title: core.search.normal(o.title), words: core.search.normal("${o.section} ${o.detail} ${o.words}"), boost: if used.get_cloned(o.command) is .Some(u) { core.usage.boost(u, now) } else { 0 } }) }
     for i in core.search.rank(rows, q) {
         // By quality now, so the sections no longer hold together.
         let o = list[i].clone()
@@ -119,20 +131,4 @@ fn snippet_offers(typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
         for i in s.items { out.push(mac.Offer { title: plain_name(list[i]), detail: list[i].trigger.clone(), symbol: "text.badge.plus", tint: "orange", section: if s.folder == "" && folders { "Others" } else { s.folder.clone() }, command: "insert|${list[i].id}" }) }
     }
     out
-}
-/// Everything at once: apps, tools, layouts and settings pages.
-fn bar(a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
-    let all: Vec<mac.Offer> = []
-    for o in a.apps { all.push(o.clone()) }
-    for o in tools(a) {
-        let t = o.clone()
-        t.section = "Tools"
-        all.push(t)
-    }
-    if core.search.normal(typed) == "" { return all }
-    for l in core.layout.actions() { all.push(mac.Offer { title: l.title.clone(), detail: "Window layout", symbol: "rectangle.split.2x2.fill", tint: "purple", command: "layout|${l.id}" }) }
-    let pages = tabs()
-    for i in 0..pages.len() { all.push(mac.Offer { title: pages[i].title.clone(), detail: "Settings", symbol: pages[i].symbol.clone(), tint: pages[i].tint.clone(), command: "settings|$i" }) }
-    for h in core.shortcut.hotkeys() { if h.command.starts_with("quitall") { all.push(mac.Offer { title: h.title.clone(), symbol: "xmark.circle.fill", tint: "red", command: h.command.clone() }) } }
-    ranked(all, typed)
 }

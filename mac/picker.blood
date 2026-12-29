@@ -8,24 +8,27 @@ pub extern service Pick {
     fn class_of(o: Obj) -> Obj = "object_getClass";
 }
 
-/// One thing to choose. Its picture is `path`'s icon, or a symbol on a coloured tile.
-pub struct Offer { pub title: str, pub detail: str = "", pub symbol: str = "", pub tint: str = "gray", pub path: str = "", pub section: str = "", pub command: str }
+/// One thing to choose. Its picture is `path`'s icon, an emoji in `glyph`, or a symbol on a coloured tile. `words` only help find it.
+pub struct Offer { pub title: str, pub detail: str = "", pub symbol: str = "", pub tint: str = "gray", pub path: str = "", pub glyph: str = "", pub words: str = "", pub section: str = "", pub command: str }
 
 @derive(Copy)
-pub struct Picker { pub window: Obj = NIL, field: Obj = NIL, scroll: Obj = NIL }
+pub struct Picker { pub window: Obj = NIL, field: Obj = NIL, scroll: Obj = NIL, says: Obj = NIL }
 const PICK_W: f64 = 620.0
 const FIELD_H: f64 = 56.0
 const PICK_ROW: f64 = 40.0
 const PICK_HEAD: f64 = 28.0
 const PICK_MOST: f64 = 400.0
 const TILE_H: f64 = 96.0
+/// Tiles with nothing but a picture; the name of the marked one is beside the search field.
+const BARE_H: f64 = 58.0
+const NAME_W: f64 = 240.0
 
 /// Keys the search field passes on: they arrive as `pick:` with the method's name.
 @c_fn("bl_field_key")
 pub fn field_key(this: Obj, _cmd: Sel, field: Obj, _view: Obj, what: Sel) -> bool {
     provide { Rt } {
         let name = selector(what)
-        let ours = match name { "moveUp:" | "moveDown:" | "insertNewline:" | "cancelOperation:" | "insertTab:" => true, "moveLeft:" | "moveRight:" => control_text(field) == "", _ => false }
+        let ours = match name { "moveUp:" | "moveDown:" | "insertNewline:" | "cancelOperation:" | "insertTab:" => true, "moveLeft:" | "moveRight:" => control_text(field) == "", "insertBacktab:" => true, _ => false }
         if ours { on_main(this, c"pick:", ns(name)) }
         ours
     }
@@ -81,6 +84,10 @@ pub fn Picker.open(mut p: Picker, target: Obj, hint: str) needs { Rt, Draw, Win,
         Rt.v_o(glass, Rt.sel(c"addSubview:"), f)
         let s = scroller(0.0, PICK_W, 10.0, 0)
         Rt.v_o(glass, Rt.sel(c"addSubview:"), s)
+        let name = label("", 13.0, false, "dim")
+        Rt.v_i(name, Rt.sel(c"setAlignment:"), 2)
+        Rt.v_o(glass, Rt.sel(c"addSubview:"), name)
+        p.says = name
         p.window = w
         p.field = f
         p.scroll = s
@@ -94,6 +101,12 @@ pub fn Picker.close(p: Picker) needs { Rt } { if p.window.ok() { Rt.v_o(p.window
 pub fn Picker.typed(p: Picker) -> str needs { Rt } { if p.field.ok() { control_text(p.field) } else { "" } }
 pub fn Picker.clear(p: Picker) needs { Rt } { Rt.v_o(p.field, Rt.sel(c"setStringValue:"), ns("")) }
 
+/// Puts words in the field with the cursor after them, to go on typing.
+pub fn Picker.put(p: Picker, words: str) needs { Rt } {
+    Rt.v_o(p.field, Rt.sel(c"setStringValue:"), ns(words))
+    Rt.v_o(Rt.o(p.field, Rt.sel(c"currentEditor")), Rt.sel(c"moveToEndOfDocument:"), NIL)
+}
+
 fn icon_of(o: Offer, side: f64) -> Obj needs { Rt, Draw, Win } {
     if o.path == "" { return tile(o.symbol, o.tint, side) }
     let i = Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(o.path))
@@ -101,6 +114,15 @@ fn icon_of(o: Offer, side: f64) -> Obj needs { Rt, Draw, Win } {
     i
 }
 fn picture_view(o: Offer, side: f64) -> Obj needs { Rt, Draw, Win } { Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), icon_of(o, side)) }
+fn picture_in(p: Page, o: Offer, x: f64, y: f64, side: f64) needs { Rt, Draw, Win } {
+    if o.glyph == "" {
+        place(p, picture_view(o, side), x, y, side, side)
+        return
+    }
+    let l = label(o.glyph, side * 0.82, false, "")
+    Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
+    place(p, l, x - 6.0, y - 1.0, side + 12.0, side + 4.0)
+}
 fn marker(tint: str) -> Obj needs { Rt } {
     let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
     Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
@@ -125,18 +147,25 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
     let mark: (f64, f64) = (0.0, 0.0)
     let section = ""
     let step = (PICK_W - 20.0) / columns.to_f64()
+    let bare = columns > 6
+    let tall = if bare { BARE_H } else { TILE_H }
     for i in 0..offers.len() {
         let o = offers[i]
         let strong = if i == at { "white" } else { "" }
         let soft = if i == at { "white" } else { "dim" }
         if columns > 1 {
             let x = 10.0 + (i % columns).to_f64() * step
-            let y = list.y + (i / columns).to_f64() * TILE_H
+            let y = list.y + (i / columns).to_f64() * tall
             if i == at {
-                place(list, marker("accent"), x + 3.0, y + 2.0, step - 6.0, TILE_H - 4.0)
-                mark = (y, y + TILE_H)
+                place(list, marker("accent"), x + 3.0, y + 2.0, step - 6.0, tall - 4.0)
+                mark = (y, y + tall)
             }
-            place(list, picture_view(o, 36.0), x + (step - 36.0) / 2.0, y + 14.0, 36.0, 36.0)
+            if bare {
+                picture_in(list, o, x + (step - 36.0) / 2.0, y + (tall - 38.0) / 2.0, 36.0)
+                cover(list, i, o.title, x, y, step, tall)
+                continue
+            }
+            picture_in(list, o, x + (step - 36.0) / 2.0, y + 14.0, 36.0)
             let l = label(o.title, 12.0, false, strong)
             Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
             Rt.v_i(l, Rt.sel(c"setMaximumNumberOfLines:"), 2)
@@ -154,7 +183,7 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
             place(list, marker("accent"), 10.0, list.y, PICK_W - 20.0, PICK_ROW)
             mark = (list.y, list.y + PICK_ROW)
         }
-        place(list, picture_view(o, 24.0), 20.0, list.y + 8.0, 24.0, 24.0)
+        picture_in(list, o, 20.0, list.y + 8.0, 24.0)
         let d = label(o.detail, 12.0, false, soft)
         let dw = std.f64.min(Win.size(d, Rt.sel(c"intrinsicContentSize")).x + 4.0, 260.0)
         if o.detail != "" { place(list, d, PICK_W - 20.0 - dw, list.y + 12.0, dw, 16.0) } else { dw = 0.0 }
@@ -162,7 +191,7 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
         cover(list, i, o.title, 10.0, list.y, PICK_W - 20.0, PICK_ROW)
         list.y += PICK_ROW
     }
-    if columns > 1 { list.y += ((offers.len() + columns - 1) / columns).to_f64() * TILE_H }
+    if columns > 1 { list.y += ((offers.len() + columns - 1) / columns).to_f64() * tall }
     if offers.is_empty() && empty != "" {
         place(list, label(empty, 13.0, false, "dim"), 20.0, list.y + 10.0, PICK_W - 40.0, 18.0)
         list.y += PICK_ROW
@@ -176,7 +205,9 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
     let x = if shown { was.x } else { screen.x + (screen.w - PICK_W) / 2.0 }
     let top = if shown { was.y + was.h } else { screen.y + screen.h * 0.78 }
     Win.v_rect(p.window, Rt.sel(c"setFrame:display:"), x, top - FIELD_H - h, PICK_W, FIELD_H + h, true)
-    Draw.frame(p.field, Rt.sel(c"setFrame:"), 18.0, h + 15.0, PICK_W - 36.0, 26.0)
+    Draw.frame(p.field, Rt.sel(c"setFrame:"), 18.0, h + 15.0, PICK_W - 36.0 - if bare { NAME_W } else { 0.0 }, 26.0)
+    Rt.v_o(p.says, Rt.sel(c"setStringValue:"), ns(if bare && at < offers.len() { offers[at].title.clone() } else { "" }))
+    Draw.frame(p.says, Rt.sel(c"setFrame:"), PICK_W - 20.0 - NAME_W, h + 18.0, NAME_W, 18.0)
     Draw.frame(p.scroll, Rt.sel(c"setFrame:"), 0.0, 0.0, PICK_W, h)
     fill(p.scroll, list, true)
     if mark.1 > 0.0 { let _ = Draw.reveal(list.view, Rt.sel(c"scrollRectToVisible:"), 0.0, mark.0 - 6.0, PICK_W, mark.1 - mark.0 + 12.0) }

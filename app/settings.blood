@@ -14,6 +14,7 @@ fn tabs() -> Vec<Tab> {
         Tab { title: "Windows and Dock", symbol: "macwindow", tint: "teal" }
         Tab { title: LAYOUTS, symbol: "rectangle.split.2x2.fill", tint: "purple" }
         Tab { title: CLIPBOARD, symbol: "doc.on.clipboard.fill", tint: "green" }
+        Tab { title: SEARCH, symbol: "magnifyingglass", tint: "blue" }
         Tab { title: SNIPPETS, symbol: "text.badge.plus", tint: "orange" }
         Tab { title: SOUND, symbol: "speaker.wave.2.fill", tint: "pink" }
         Tab { title: MENU_BAR, symbol: "menubar.rectangle", tint: "gray" }
@@ -67,6 +68,7 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
             for l in core.layout.actions() { p.row(l.title, [mac.recorder(a.target, "keys|layout|${l.key()}", if core.settings.layout_key(l) is .Some(s) { s.title() } else { "" })], false) }
         }
         x if x == CLIPBOARD => for t in core.settings.clipboard_toggles() { add_row(mut p, a, t) }
+        x if x == SEARCH => fill_search(mut p, a)
         x if x == SNIPPETS => fill_snippets(mut p, a)
         x if x == SOUND => {
             for t in core.settings.sound_toggles() { add_row(mut p, a, t) }
@@ -144,6 +146,7 @@ fn new_keys(mut a: App, f: Vec<str>) needs { mac.Mac, Hooks } {
 }
 
 /// Titles used only here.
+const SEARCH: str = "Search panel"
 const SNIPPETS: str = "Text snippets"
 const MENU_BAR: str = "Menu bar"
 const SHORTCUTS: str = "Shortcuts"

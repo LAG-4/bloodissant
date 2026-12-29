@@ -45,8 +45,19 @@ linear struct App {
     picking: str = ""
     offers: Vec<mac.Offer> = []
     picked: u64 = 0
-    /// Installed apps, looked up when the panel opens.
+    /// Installed apps, System Settings' pages and the front app's menus, looked up when the panel opens.
     apps: Vec<mac.Offer> = []
+    pages: Vec<mac.Offer> = []
+    menus: Vec<mac.Offer> = []
+    emoji: Vec<mac.Offer> = []
+    /// Files found, and the words they were found by. One search runs at a time.
+    files: Vec<mac.Offer> = []
+    files_for: str = ""
+    seeking: bool = false
+    book: core.calc.Book
+    marks: core.calc.Marks = core.calc.Marks {}
+    /// The answer on top, as text to go on with.
+    again: str = ""
     /// Counts notices, so an old timer doesn't hide a newer one.
     notices: i64 = 0
     placed: Vec<Placed> = []
@@ -281,6 +292,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             if mac.confirm("Empty the Trash?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { mac.in_background(this, c"work:", mac.ns("trash")) }
             return
         }
+        if command.starts_with("quick|delete") && !mac.confirm("Delete this link?", "You can't undo this.", "Delete") { return }
         if command.starts_with("snip|delete") && !mac.confirm("Delete this snippet?", "You can't undo this.", "Delete") { return }
         let id = mac.state_of(this)
         let a = std.hot.box_take<App>(id)
@@ -446,7 +458,7 @@ pub fn main() {
         }
         let _ = mac.shared_app()
         let menu = mac.menu("Bloodissant")
-        let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor() }
+        let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), marks: mac.number_marks() }
         let id: u64 = match std.hot.try_box_new<App>(move a) { .Ok(id) => id, .Err(b) => {
             let App { input, .. } = move b
             stop_input(move input)

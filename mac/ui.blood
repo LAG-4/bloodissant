@@ -43,6 +43,7 @@ fn recorder_class() -> Obj needs { Rt, Draw } {
 }
 fn alloc(class: Obj) -> Obj needs { Rt } { Rt.o(class, Rt.sel(c"alloc")) }
 fn color(name: str) -> Obj needs { Rt } {
+    if core.color.parse(name) is .Some(c) { return Rt.o_ffff(Rt.cls(c"NSColor"), Rt.sel(c"colorWithSRGBRed:green:blue:alpha:"), c.r, c.g, c.b, c.a) }
     match name {
         "blue" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemBlueColor")), "orange" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemOrangeColor"))
         "green" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemGreenColor")), "red" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemRedColor"))

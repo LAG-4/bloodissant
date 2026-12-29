@@ -27,6 +27,8 @@ pub layer Calendar: core.snippets.Dates needs { Rt } {
     fn known(zone: str) -> bool { zone_named(zone).ok() }
 }
 fn zone_named(zone: str) -> Obj needs { Rt } { if zone == "" { NIL } else { Rt.o_o(Rt.cls(c"NSTimeZone"), Rt.sel(c"timeZoneWithName:"), ns(zone)) } }
+/// Now, as `date` or `time` in the Mac's own short form, or by a pattern.
+pub fn now_text(kind: str) -> str needs { Rt } { provide { Calendar } { if kind == "date" || kind == "time" { core.snippets.Dates.plain(kind) } else { core.snippets.Dates.styled(kind, "") } } }
 /// The Finder's idea of order, and searching that ignores case and accents.
 pub layer Sorted: core.snippets.Sorting needs { Rt } {
     fn before(a: str, b: str) -> bool { Rt.i_o(ns(a), Rt.sel(c"localizedStandardCompare:"), ns(b)) < 0 }

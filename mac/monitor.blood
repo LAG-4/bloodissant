@@ -484,6 +484,11 @@ pub fn Monitor.read(mut m: Monitor, w: Want) -> Reading needs { Rt, Sys, Ev } {
     out
 }
 
+/// Room left on the startup disk, in bytes.
+pub fn disk_free() -> u64 needs { Rt } {
+    let space = Rt.o_oe(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"attributesOfFileSystemForPath:error:"), ns("/"), 0)
+    (number(field(space, "NSFileSystemFreeSize")) ?? 0).to_u64()
+}
 fn uptime() -> i64 needs { Sys, Rt } {
     let boot: [u8; 16] = [0; 16]
     let size: u64 = 16
