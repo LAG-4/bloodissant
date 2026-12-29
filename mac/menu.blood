@@ -17,6 +17,12 @@ pub layer Defaults: core.settings.Store needs { Rt } {
     /// Program paths come back with links followed, the way `running` reports them.
     fn list(key: str) -> Vec<str> {
         let out: Vec<str> = []
+        // A dictionary reads as `key=value` pairs.
+        let d = Rt.o_o(prefs(), Rt.sel(c"dictionaryForKey:"), ns(key))
+        if d.ok() {
+            for k in texts(Rt.o(d, Rt.sel(c"allKeys"))) { out.push("$k=${text(field(d, k))}") }
+            return out
+        }
         for s in texts(Rt.o_o(prefs(), Rt.sel(c"stringArrayForKey:"), ns(key))) {
             out.push(if s.starts_with("/") { real_path(Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"fileURLWithPath:"), ns(s))) } else { s.clone() })
         }
@@ -66,6 +72,14 @@ pub fn clock_text(t: f64) -> str needs { Rt } {
 }
 pub fn save_text(key: str, s: str) needs { Rt } { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), ns(s), ns(key)) }
 
+/// Sets one entry of a stored dictionary, or removes it when `value` is "".
+pub fn save_entry(key: str, name: str, value: str) needs { Rt } {
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    let old = Rt.o_o(prefs(), Rt.sel(c"dictionaryForKey:"), ns(key))
+    if old.ok() { Rt.v_o(d, Rt.sel(c"addEntriesFromDictionary:"), old) }
+    if value == "" { Rt.v_o(d, Rt.sel(c"removeObjectForKey:"), ns(name)) } else { Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), ns(value), ns(name)) }
+    Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), d, ns(key))
+}
 pub fn save_list(key: str, items: Vec<str>) needs { Rt } {
     let a = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
     for s in items { Rt.v_o(a, Rt.sel(c"addObject:"), ns(s)) }

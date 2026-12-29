@@ -4,6 +4,7 @@ namespace mac
 pub extern service Win {
     fn set(e: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue";
     fn settable(e: Obj, name: Obj, mut yes: bool) -> i32 = "AXUIElementIsAttributeSettable";
+    fn everything() -> Obj = "AXUIElementCreateSystemWide";
     fn at(app: Obj, x: f32, y: f32, mut out: Obj) -> i32 = "AXUIElementCopyElementAtPosition";
     fn pair(kind: u32, p: Point) -> Obj = "AXValueCreate";
     fn unpair(v: Obj, kind: u32, mut p: Point) -> bool = "AXValueGetValue";
@@ -203,6 +204,12 @@ pub fn front_window(full: bool) -> Option<Window> needs { Rt, Ax, Ev, Win, Dl } 
     Ev.release(app)
     hit
 }
+/// A window as text, for handing it from one thread to another together with the duty to drop it.
+pub fn Window.pass(w: Window) -> str { "${w.ax.raw}/${w.id}/${w.pid}" }
+pub fn window_from(s: str) -> Window {
+    let f = s.split("/")
+    Window { ax: Obj { raw: std.num.parse_u64(f[0]) ?? 0 }, id: std.num.parse_i64(f[1]) ?? 0, pid: std.num.parse_i64(f[2]) ?? 0 }
+}
 pub fn drop_window(w: Window) needs { Ev } { Ev.release(w.ax) }
 
 fn get_pair(w: Window, name: str, kind: u32) -> Option<Point> needs { Rt, Ax, Ev, Win } {
@@ -225,6 +232,11 @@ pub fn Window.frame(w: Window, top: f64) -> Option<core.layout.Rect> needs { Rt,
         if get_pair(w, "AXSize", 2) is .Some(s) { return .Some(core.layout.Rect { x: p.x, y: top - p.y - s.y, w: s.x, h: s.y }) }
     }
     .None
+}
+/// Whether the window still is where it was put.
+pub fn Window.near(w: Window, r: core.layout.Rect) -> bool needs { Rt, Ax, Ev, Win } {
+    let (whole, _) = displays()
+    if w.frame(whole[0].y + whole[0].h) is .Some(now) { now.near(r, 8.0) } else { false }
 }
 fn put(w: Window, r: core.layout.Rect, top: f64) needs { Rt, Ev, Win } { set_pair(w, "AXPosition", 1, r.x, top - r.y - r.h) }
 /// Moves a window to where `a` wants it. A window that refuses the size stays against the same edges.

@@ -1,0 +1,141 @@
+/// Clicks that mean something else: the green button and the Dock. The input thread keeps a click that might be one of these,
+/// and the work here asks the other app away from it, so a slow app can't hold up the mouse.
+namespace mac
+
+fn hit(x: f64, y: f64) -> Obj needs { Win, Ax, Ev } {
+    let all = Win.everything()
+    let _ = Ax.patience(all, 0.35)
+    let out = NIL
+    let ok = Win.at(all, x.to_f32(), y.to_f32(), mut out) == 0
+    Ev.release(all)
+    if ok { out } else { NIL }
+}
+fn frame_of(e: Obj) -> Option<core.layout.Rect> needs { Rt, Ax, Ev, Win } {
+    let w = Window { ax: e, id: 0, pid: 0 }
+    if get_pair(w, "AXPosition", 1) is .Some(p) { if get_pair(w, "AXSize", 2) is .Some(s) { return .Some(core.layout.Rect { x: p.x, y: p.y, w: s.x, h: s.y }) } }
+    .None
+}
+fn holds(r: core.layout.Rect, x: f64, y: f64, slack: f64) -> bool { x >= r.x - slack && y >= r.y - slack && x <= r.x + r.w + slack && y <= r.y + r.h + slack }
+fn window_of(e: Obj) -> Obj needs { Rt, Ax, Ev } {
+    if ax_text(e, "AXRole") == "AXWindow" { return Ev.retain(e) }
+    for name in ["AXWindow", "AXTopLevelUIElement"] {
+        let w = ax_get(e, name)
+        if w.ok() && ax_text(w, "AXRole") == "AXWindow" { return w }
+        if w.ok() { Ev.release(w) }
+    }
+    NIL
+}
+/// The window whose green button is at this point of the screen, unless it is in full screen.
+pub fn green_at(x: f64, y: f64, pid: i64) -> Option<Window> needs { Rt, Win, Ax, Ev, Dl } {
+    let e = hit(x, y)
+    if !e.ok() { return .None }
+    let w = window_of(e)
+    Ev.release(e)
+    if !w.ok() { return .None }
+    let _ = Ax.patience(w, 0.35)
+    let on = false
+    for name in ["AXZoomButton", "AXFullScreenButton"] {
+        if on { continue }
+        let b = ax_get(w, name)
+        if !b.ok() { continue }
+        if ax_flag(b, "AXEnabled") { if frame_of(b) is .Some(r) { on = holds(r, x, y, 3.0) } }
+        Ev.release(b)
+    }
+    let moves = false
+    let sizes = false
+    let free = Win.settable(w, ns("AXPosition"), mut moves) == 0 && moves && Win.settable(w, ns("AXSize"), mut sizes) == 0 && sizes
+    let id = window_id(w)
+    if on && free && id != 0 && !ax_flag(w, "AXFullScreen") { return .Some(Window { ax: w, id, pid }) }
+    Ev.release(w)
+    .None
+}
+
+/// Whether the front app shows an ordinary window, asked of the window server, which answers at once.
+fn ordinary(pid: i64) -> Vec<i64> needs { Rt, Win, Ev } {
+    let out: Vec<i64> = []
+    // On screen, front to back, without the desktop.
+    let list = Win.windows(1 | 16, 0)
+    if !list.ok() { return out }
+    for i in 0..count(list) {
+        let w = at(list, i)
+        if listed_window(w, "kCGWindowOwnerPID") != pid || listed_window(w, "kCGWindowLayer") != 0 { continue }
+        out.push(listed_window(w, "kCGWindowNumber"))
+    }
+    Ev.release(list)
+    out
+}
+/// The app whose Dock icon is at this point; 0 for anything else in the Dock.
+fn dock_app(x: f64, y: f64) -> i64 needs { Rt, Win, Ax, Ev } {
+    let e = hit(x, y)
+    if !e.ok() { return 0 }
+    let pid: i64 = 0
+    if ax_text(e, "AXSubrole") == "AXApplicationDockItem" {
+        let u = ax_get(e, "AXURL")
+        if u.ok() {
+            let path = real_path(u)
+            let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+            for i in 0..count(list) {
+                let app = at(list, i)
+                if Rt.i(app, Rt.sel(c"activationPolicy")) != 0 { continue }
+                if path != "" && real_path(Rt.o(app, Rt.sel(c"bundleURL"))) == path { pid = Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64() }
+            }
+            Ev.release(u)
+        }
+    }
+    Ev.release(e)
+    pid
+}
+fn set_flag(e: Obj, name: str, on: bool) needs { Rt, Win } { let _ = Win.set(e, ns(name), Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithBool:"), if on { 1 } else { 0 })) }
+/// An app's windows, as a click on its Dock icon sees them. The caller releases both.
+struct Seen { app: Obj, list: Obj, open: Vec<Obj> = [], away: Vec<Obj> = [], turns: Vec<Obj> = [], full: bool = false }
+fn seen(pid: i64) -> Seen needs { Rt, Win, Ax, Ev, Dl } {
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.7)
+    let s = Seen { app, list: ax_get(app, "AXWindows") }
+    if is_list(s.list) {
+        for i in 0..count(s.list) {
+            let w = at(s.list, i)
+            let small = ax_flag(w, "AXMinimized")
+            if ax_text(w, "AXSubrole") != "AXStandardWindow" && !small { continue }
+            if ax_flag(w, "AXFullScreen") { s.full = true }
+            if small { s.away.push(w) } else { s.open.push(w) }
+        }
+    }
+    // Front to back, so raising the last one goes round all of them.
+    for id in ordinary(pid) { for w in s.open { if window_id(w) == id { s.turns.push(w) } } }
+    s
+}
+fn unseen(s: Seen) needs { Ev } {
+    if s.list.ok() { Ev.release(s.list) }
+    Ev.release(s.app)
+}
+/// What a click at this point of the Dock should do, and to which app. `front` is in front now, and `ours` is the app whose
+/// windows the last such click minimized.
+pub fn dock_look(x: f64, y: f64, p: core.dock.Prefs, front: i64, ours: i64) -> str needs { Rt, Win, Ax, Ev, Dl } {
+    let pid = dock_app(x, y)
+    if pid == 0 || pid == Ev.getpid().to_i64() || (pid != front && pid != ours) { return "|0" }
+    let s = seen(pid)
+    let what = core.dock.act(p, core.dock.Now { front: front == pid, open: !s.open.is_empty(), minimized: !s.away.is_empty(), full: s.full, turns: s.turns.len().to_i64(), ours: ours == pid })
+    unseen(s)
+    "${match what { .Minimize => "minimize", .Restore => "restore", .Hide => "hide", .Cycle => "cycle", .Nothing => "" }}|$pid"
+}
+pub fn dock_act(what: str, pid: i64) needs { Rt, Win, Ax, Ev, Dl } {
+    if what == "hide" {
+        let _ = Rt.b(Rt.o_i32(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationWithProcessIdentifier:"), pid.to_i32()), Rt.sel(c"hide"))
+        return
+    }
+    let s = seen(pid)
+    match what {
+        "minimize" => for w in s.open { set_flag(w, "AXMinimized", true) }
+        "restore" => for w in s.away { set_flag(w, "AXMinimized", false) }
+        "cycle" => {
+            if !s.turns.is_empty() {
+                let w = s.turns[s.turns.len() - 1]
+                set_flag(w, "AXMain", true)
+                let _ = Ax.act(w, ns("AXRaise"))
+            }
+        }
+        _ => {}
+    }
+    unseen(s)
+}

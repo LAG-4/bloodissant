@@ -25,3 +25,9 @@ word bl_touch_address(void) { return (word)bl_touch; }
 // Display brightness goes through functions found with dlsym that take a float. -1 when the display has none.
 int bl_set_brightness(int (*f)(unsigned, float), unsigned display, float level) { return f(display, level); }
 float bl_brightness(int (*f)(unsigned, float *), unsigned display) { float v = -1; return f(display, &v) == 0 ? v : -1; }
+
+// A system shortcut's key in the low half and its modifiers in the high half. 0 when it has none.
+word bl_symbolic(int (*f)(int, unsigned *, unsigned *, unsigned *), int id) {
+    unsigned options = 0, key = 0, mods = 0;
+    return f(id, &options, &key, &mods) == 0 && key != 0 ? ((word)mods << 32) | key : 0;
+}

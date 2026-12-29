@@ -27,6 +27,11 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             mac.save_list(f[1], kept)
             sync(mut a)
         }
+        // One button's shortcut, or none.
+        "bind" => {
+            mac.save_entry("mouseButtonShortcuts", f[1], f[2])
+            sync(mut a)
+        }
         "awake" => awake_command(mut a, f)
         "sound" => sound_command(mut a, command, f)
         "mic" => mute(mut a, !core.settings.on("micMuteActive"))
@@ -74,7 +79,12 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 /// Runs on another thread. Returns the job's name, with what went wrong after a `!`.
 fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
+    if finder_work(f) is .Some(result) { return result }
     match f[0] {
+        "key" => {
+            mac.press_in(number(f[1]), number(f[2]), number(f[3]).to_u64())
+            ""
+        }
         // A new copy: clean its link, then hand back what to remember.
         "copied" => {
             let b = mac.clipboard()
@@ -130,6 +140,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
+    if finder_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("say|") { say(mut a, result[4..result.len()].clone()) }

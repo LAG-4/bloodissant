@@ -26,12 +26,25 @@ pub struct HandPrefs {
     pub close: core.guard.Rule = core.guard.Rule {}
     pub quit_code: i64 = 12
     pub close_code: i64 = 13
+    /// What the keyboard does in the Finder. `finder` is its process, 0 when nothing here needs it.
+    pub finder: i64 = 0
+    pub cuts: bool = false
+    pub pictures: bool = false
+    pub rename: Option<core.shortcut.Shortcut> = .None
+    pub cut_code: i64 = 7
+    pub copy_code: i64 = 8
+    pub paste_code: i64 = 9
+    /// The green button fills the screen instead of taking it over.
+    pub green: bool = false
+    /// The Dock's process while clicks on its icons mean more; 0 is off.
+    pub dock: i64 = 0
     /// Milliseconds the pointer rests before its window gets the focus; 0 is off.
     pub hover_ms: i64 = 0
     pub to: Obj = NIL
 }
 fn HandPrefs.guards(p: HandPrefs) -> bool { p.quit.on || p.close.on }
-fn HandPrefs.acts(p: HandPrefs) -> bool { p.middle || p.sides || p.guards() }
+fn HandPrefs.clicks(p: HandPrefs) -> bool { p.green || p.dock != 0 }
+fn HandPrefs.acts(p: HandPrefs) -> bool { p.middle || p.sides || p.guards() || p.finder != 0 || p.clicks() }
 pub fn HandPrefs.wanted(p: HandPrefs) -> bool { p.acts() || p.hover_ms != 0 }
 
 /// What the trackpad last said, shared between its thread and the input thread. Times are in ns.
@@ -129,8 +142,17 @@ fn pads_stop(list: Obj) needs { Rt, Dl, Hand, Ev } {
     Ev.release(list)
 }
 
+/// A press that is kept until it is clear what it is.
+@derive(Copy)
+struct Press { on: bool = false, x: f64 = 0.0, y: f64 = 0.0, to: i64 = 0, count: i64 = 1, dock: bool = false }
+
 linear struct Hands {
     p: HandPrefs
+    map: core.buttons.Map
+    /// The press that may change Spaces, and how far it has been dragged.
+    held: Obj = NIL
+    drag: core.buttons.Drag = core.buttons.Drag.start(0.0, 0.0)
+    press: Press = Press {}
     skip: core.apps.Skips
     buttons: core.touch.Buttons = core.touch.Buttons {}
     /// Side buttons whose press was kept, one bit each.
@@ -168,7 +190,7 @@ fn settle_guard(h: Hands, a: core.guard.Act, was: bool) -> bool needs { Rt } {
 }
 
 /// Returns whether to deliver the event.
-fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand } {
+fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Win } {
     let source = Ev.get_i(e, F_SOURCE_PID)
     let to = Ev.get_i(e, F_TARGET_PID)
     let now = clock(h.base)
@@ -178,6 +200,7 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand } {
     }
     match kind {
         KEY_DOWN | KEY_UP => {
+            if kind == KEY_DOWN && to == h.p.finder && to > 0 && on_finder(h, e, to) { return false }
             if !h.p.guards() { return true }
             let code = Ev.get_i(e, F_KEY)
             let which: Option<core.guard.Which> = if code == h.p.quit_code { .Some(.Quit) } else if code == h.p.close_code { .Some(.Close) } else { .None }
@@ -193,6 +216,7 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand } {
         }
         OTHER_DOWN | OTHER_UP | OTHER_DRAG => {
             let button = Ev.get_i(e, F_BUTTON)
+            if on_extra(mut h, kind, e, button, source, to) is .Some(pass) { return pass }
             let key = if core.sides.key(button) is .Some(k) { k } else { return true }
             let bit: u64 = 1 << button.to_u64()
             if kind != OTHER_DOWN {
@@ -205,9 +229,147 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand } {
             tell(h, c"side:", "side|$key|$to|$button")
             false
         }
-        _ => on_button(mut h, kind, e, source, to, now)
+        _ => {
+            if on_press(mut h, kind, e, to) is .Some(pass) { return pass }
+            on_button(mut h, kind, e, source, to, now)
+        }
     }
 }
+
+/// Keeps a key the Finder features may want. Whether a name is being typed takes a question to the Finder, so another thread
+/// asks and gives the key back if it is.
+fn on_finder(h: Hands, e: Obj, to: i64) -> bool needs { Rt, Ev } {
+    let code = Ev.get_i(e, F_KEY)
+    let flags = Ev.flags(e)
+    let what = ""
+    if h.p.rename is .Some(k) { if k.pressed(code, flags) { what = "rename" } }
+    // Command, perhaps with Shift, and nothing else.
+    if what == "" && flags & 0x1C0000 == 0x100000 {
+        if h.p.cuts && code == h.p.cut_code { what = "cut" }
+        if h.p.cuts && code == h.p.copy_code {
+            tell(h, c"side:", "uncut")
+            return false
+        }
+        if code == h.p.paste_code && (h.p.cuts || (h.p.pictures && flags & 0x20000 == 0)) { what = "paste" }
+    }
+    if what == "" { return false }
+    tell(h, c"side:", "finder-key|$what|$to|$code|${flags & 0x1E0000}")
+    true
+}
+
+/// Mapped buttons and the one that changes Spaces. `.None` when this button is neither.
+fn on_extra(mut h: Hands, kind: u32, e: Obj, button: i64, source: i64, to: i64) -> Option<bool> needs { Rt, Ev, Hand, Ax } {
+    if button < 0 || button > 63 { return .None }
+    let bit: u64 = 1 << button.to_u64()
+    if kind == OTHER_DOWN {
+        if to == h.me || h.skip.buttons.has(source, to) { return .None }
+        if button == h.map.drag {
+            let copy = Ev.copy(e)
+            if !copy.ok() { return .None }
+            if h.held.ok() { Ev.release(h.held) }
+            h.held = copy
+            let at = Ev.location(e)
+            h.drag = core.buttons.Drag.start(at.x, at.y)
+            return .Some(false)
+        }
+        let keys = if h.map.keys(button) is .Some(k) { k } else { return .None }
+        h.kept = h.kept | bit
+        press(keys)
+        return .Some(false)
+    }
+    if h.held.ok() && button == h.map.drag {
+        if kind == OTHER_DRAG {
+            let at = Ev.location(e)
+            if h.drag.move_to(at.x, at.y, clock(h.base).to_f64() / 1e9, h.map.follow) is .Some(go) {
+                // macOS's own numbers for these shortcuts.
+                let id = match go { .Left => "79", .Right => "81", .Overview => "32", .Windows => "33" }
+                tell(h, c"side:", "space|$id")
+            }
+            return .Some(false)
+        }
+        give_back(mut h, Ev.location(e))
+        return .Some(false)
+    }
+    .None
+}
+/// Ends the held press. One that never became a drag is delivered as the click it was.
+fn give_back(mut h: Hands, at: Point) needs { Ev, Hand } {
+    if !h.held.ok() { return }
+    let button = Ev.get_i(h.held, F_BUTTON).to_u32()
+    let count = Ev.get_i(h.held, F_CLICKS)
+    Ev.release(h.held)
+    h.held = NIL
+    if h.drag.fired { return }
+    for kind in [OTHER_DOWN, OTHER_UP] {
+        let e = Hand.mouse(NIL, kind, Point { x: at.x, y: at.y }, button)
+        if !e.ok() { return }
+        Ev.set_i(e, F_CLICKS, count)
+        Ev.post(STAGE_SESSION, e)
+        Ev.release(e)
+    }
+}
+
+/// How far a press may move and still be a click.
+const SLOP: f64 = 6.0
+/// Left clicks that may be on a green button or a Dock icon. `.None` when this one can't be.
+fn on_press(mut h: Hands, kind: u32, e: Obj, to: i64) -> Option<bool> needs { Rt, Ev, Hand, Win } {
+    if !h.p.clicks() { return .None }
+    let at = Ev.location(e)
+    match kind {
+        LEFT_DOWN => {
+            h.press = Press {}
+            if Ev.flags(e) & 0x1E0000 != 0 || to <= 0 || to == h.me { return .None }
+            let dock = to == h.p.dock
+            if !dock && !(h.p.green && !h.skip.green.has(0, to) && in_corner(Ev.get_i(e, F_UNDER), to, at)) { return .None }
+            h.press = Press { on: true, x: at.x, y: at.y, to, count: Ev.get_i(e, F_CLICKS), dock }
+            // The Dock still gets its click, and acts when the button comes up. The look at the app's windows is taken before that.
+            if dock { tell(h, c"side:", "dock-down|${at.x}|${at.y}") }
+            .Some(dock)
+        }
+        LEFT_DRAG => {
+            if !h.press.on { return .None }
+            if std.f64.hypot(at.x - h.press.x, at.y - h.press.y) <= SLOP { return .Some(h.press.dock) }
+            h.press.on = false
+            if !h.press.dock {
+                let d = Hand.mouse(NIL, LEFT_DOWN, Point { x: h.press.x, y: h.press.y }, 0)
+                if d.ok() {
+                    Ev.set_i(d, F_CLICKS, h.press.count)
+                    Ev.post(STAGE_SESSION, d)
+                    Ev.release(d)
+                }
+            }
+            .Some(true)
+        }
+        LEFT_UP => {
+            if !h.press.on { return .None }
+            h.press.on = false
+            tell(h, c"side:", if h.press.dock { "dock-up" } else { "green|${at.x}|${at.y}|${h.press.to}|${h.press.count}" })
+            .Some(h.press.dock)
+        }
+        _ => .None
+    }
+}
+/// Whether a point is where the green button usually is. The window server answers this one, so no app is waited for.
+fn in_corner(window: i64, pid: i64, at: Point) -> bool needs { Rt, Win, Ev } {
+    if window <= 0 { return false }
+    let pool = Rt.pool()
+    let list = Win.windows(8, window.to_u32())
+    let yes = false
+    if list.ok() {
+        for i in 0..count(list) {
+            let w = at_index(list, i)
+            if listed_window(w, "kCGWindowNumber") != window || listed_window(w, "kCGWindowOwnerPID") != pid { continue }
+            let b = field(w, "kCGWindowBounds")
+            let x = at.x - listed_window(b, "X").to_f64()
+            let y = at.y - listed_window(b, "Y").to_f64()
+            yes = x >= 40.0 && x <= 92.0 && y >= 4.0 && y <= 44.0
+        }
+        Ev.release(list)
+    }
+    Rt.drain(pool)
+    yes
+}
+fn at_index(list: Obj, i: i64) -> Obj needs { Rt } { at(list, i) }
 
 fn on_button(mut h: Hands, kind: u32, e: Obj, source: i64, to: i64, now: u64) -> bool needs { Rt, Ev, Hand } {
     if !h.p.middle { return true }
@@ -242,7 +404,7 @@ fn let_go(mut h: Hands, now: u64) needs { Ev, Hand } { if h.buttons.reset(now) {
 
 @c_fn("bl_hands")
 pub fn hands_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
-    provide { Rt, Ev, Hand } {
+    provide { Rt, Ev, Hand, Ax, Win } {
         let h = std.hot.box_take<Hands>(user)
         let keep = true
         if kind == OFF_TIMEOUT || kind == OFF_USER {
@@ -250,6 +412,8 @@ pub fn hands_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
             if core.guard.waiting(h.guard) { tell(h, c"notice:", "") }
             h.guard = core.guard.Guard {}
             h.kept = 0
+            h.press = Press {}
+            give_back(mut h, pointer())
             if h.tap.ok() { Ev.tap_enable(h.tap, true) }
         } else { keep = on_hand(mut h, kind, e) }
         std.hot.box_put<Hands>(user, move h)
@@ -279,6 +443,7 @@ fn end_hands(id: u64) needs { Rt, Ev, Dl, Hand } {
     detach(h.tap)
     detach(h.moves)
     let_go(mut h, clock(h.base))
+    give_back(mut h, pointer())
     if core.guard.waiting(h.guard) { tell(h, c"notice:", "") }
     // The box the trackpad thread uses stays, as a last frame may still be on its way.
     pads_stop(h.pads)
@@ -288,20 +453,21 @@ fn end_hands(id: u64) needs { Rt, Ev, Dl, Hand } {
 
 const MIDDLE_MASK: u64 = 0xDE
 const SIDE_MASK: u64 = 0xE000000
+const LEFT_MASK: u64 = 0x46
 const MOVE_MASK: u64 = 0x80000E0
 /// Starts from a clean slate whenever a setting changes, as the masks may change with it.
 fn set_hands(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Rt, Ev, Dl, Hand } {
     if id != 0 { end_hands(id) }
     let p = c.hands
-    if !p.wanted() { return 0 }
-    let made: u64 = match std.hot.try_box_new<Hands>(Hands { p, skip: c.skip.clone(), f: fingers(), base: timebase(), me: Ev.getpid().to_i64() }) { .Ok(n) => n, .Err(h) => {
+    if !p.wanted() && !c.buttons.wanted() { return 0 }
+    let made: u64 = match std.hot.try_box_new<Hands>(Hands { p, map: c.buttons.clone(), skip: c.skip.clone(), f: fingers(), base: timebase(), me: Ev.getpid().to_i64() }) { .Ok(n) => n, .Err(h) => {
         let Hands { f, .. } = move h
         free_fingers(move f)
         return 0
     } }
     let tap = NIL
-    if p.acts() {
-        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.sides { SIDE_MASK } else { 0 }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
+    if p.acts() || c.buttons.wanted() {
+        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.sides || c.buttons.wanted() { SIDE_MASK } else { 0 }) | (if p.clicks() { LEFT_MASK } else { 0 }) | (if p.finder != 0 { 1 << KEY_DOWN.to_u64() } else { 0 }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
         tap = Ev.tap_create(STAGE_ANNOTATED, 0, 0, mask, Hand.hands_tap(), made)
         if !tap.ok() {
             end_hands(made)

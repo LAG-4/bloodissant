@@ -52,6 +52,12 @@ pub fn live(pid: i32) -> u64 needs { mac.Mac } {
     check(mut bad, "text in a picture is read", mac.read_picture("build/scan/page.html.png", false) == "Quarterly report\nInvoice 4821 is due")
     check(mut bad, "and put on one line", mac.read_picture("build/scan/page.html.png", true) == "Quarterly report Invoice 4821 is due")
 
+    // Files in a folder of their own.
+    let made = mac.run("/bin/sh", ["-c", "rm -rf build/move && mkdir -p build/move/a build/move/b && cd build/move && echo new > a/one.txt && echo old > b/one.txt && echo x > a/Makefile && echo y > b/Makefile && mkdir a/folder && echo z > b/here"]) == 0
+    let m = mac.move_files(["build/move/a/one.txt", "build/move/a/Makefile", "build/move/a/folder", "build/move/a/gone", "build/move/b/here"], "build/move/b")
+    let same = mac.run("/bin/sh", ["-c", "cd build/move && test \"$(cat 'b/one 2.txt')$(cat b/one.txt)$(cat 'b/Makefile 2')$(cat b/here)\" = newoldxz && test -d b/folder && test -z \"$(ls a)\""]) == 0
+    check(mut bad, "files move, and nothing is overwritten", made && m.done == 4 && m.failed == 1 && m.left.is_empty() && same)
+
     // Each display is set to the level it already has.
     let lit = mac.lit_displays()
     let kept = true

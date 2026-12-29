@@ -12,16 +12,19 @@ pub struct Config {
     pub key_ms: Option<[i16; 128]> = .None
     pub skip: core.apps.Skips = core.apps.Skips {}
     pub hands: HandPrefs = HandPrefs {}
+    pub buttons: core.buttons.Map = core.buttons.Map {}
 }
-pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 }
+pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 || c.buttons.tilts() }
 pub fn Config.filters(c: Config) -> bool { c.click_ms != 0 || c.key_ms.is_some() }
-pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() }
+pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() || c.buttons.wanted() }
 
 /// State of the two scroll taps and the glide they feed.
 linear struct Scroll {
     wheel: core.wheel.Prefs
     feel: core.glide.Feel
     skip: core.apps.Skips
+    buttons: core.buttons.Map
+    tilted: core.buttons.Gate = core.buttons.Gate {}
     carry: core.wheel.Carry = core.wheel.Carry {}
     pinch: core.wheel.Pinch = core.wheel.Pinch {}
     ledger: core.stamp.Ledger = core.stamp.Ledger {}
@@ -126,7 +129,7 @@ fn glide_frame(mut s: Scroll) needs { Ev } {
 }
 
 /// One scroll event at the annotated stage. Returns whether to deliver it.
-fn on_wheel(mut s: Scroll, e: Obj) -> bool needs { Ev } {
+fn on_wheel(mut s: Scroll, e: Obj) -> bool needs { Ev, Ax } {
     let ns = core.stamp.nanos(Ev.stamp(e), Ev.ticks(), s.base)
     let source = Ev.get_i(e, F_SOURCE_PID)
     if !s.ledger.passed(ns, source) { return true }
@@ -139,6 +142,15 @@ fn on_wheel(mut s: Scroll, e: Obj) -> bool needs { Ev } {
         return true
     }
     let to = Ev.get_i(e, F_TARGET_PID)
+    if s.buttons.tilts() && !s.skip.buttons.has(source, to) {
+        // The direction the person set for sideways scrolling also turns the tilt around.
+        let way = core.buttons.tilt(was.v, was.h, was.continuous)
+        if way != 0 && s.wheel.flip_h && !s.skip.direction.has(source, to) { way = core.buttons.TILT_LEFT + core.buttons.TILT_RIGHT - way }
+        if way != 0 { if s.buttons.keys(way) is .Some(k) {
+            if s.tilted.fires(way, ns) { press(k) }
+            return false
+        } }
+    }
     let spot = core.wheel.Spot {
         no_direction: s.skip.direction.has(source, to)
         no_linear: s.skip.linear.has(source, to)
@@ -189,7 +201,7 @@ fn on_wheel(mut s: Scroll, e: Obj) -> bool needs { Ev } {
 
 @c_fn("bl_wheel")
 pub fn wheel_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
-    provide { Ev } {
+    provide { Ev, Ax } {
         let s = std.hot.box_take<Scroll>(user)
         let keep = true
         if kind == OFF_TIMEOUT || kind == OFF_USER {
@@ -330,11 +342,12 @@ fn set_scroll(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Ev } {
         s.wheel = c.wheel
         s.feel = c.glide
         s.skip = c.skip.clone()
+        s.buttons = c.buttons.clone()
         stop_glide(mut s)
         std.hot.box_put<Scroll>(id, move s)
         return id
     }
-    let fresh = Scroll { wheel: c.wheel, feel: c.glide, skip: c.skip.clone(), base: timebase(), me: Ev.getpid().to_i64() }
+    let fresh = Scroll { wheel: c.wheel, feel: c.glide, skip: c.skip.clone(), buttons: c.buttons.clone(), base: timebase(), me: Ev.getpid().to_i64() }
     let made: u64 = match std.hot.try_box_new<Scroll>(move fresh) { .Ok(n) => n, .Err(s) => {
         let Scroll { .. } = move s
         return 0
@@ -395,7 +408,7 @@ fn nap(scroll: u64) -> f64 needs { Ev } {
 
 @c_fn("bl_input")
 pub fn input_thread(arg: u64) -> u64 {
-    provide { Rt, Ev, Dl, Hand } {
+    provide { Rt, Ev, Dl, Hand, Ax } {
         let lines = std.hot.box_into_inner<Lines>(arg)
         let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
         let l = Ev.loop_current()
@@ -413,7 +426,7 @@ pub fn input_thread(arg: u64) -> u64 {
                 scroll = set_scroll(scroll, c, l, mode)
                 worn = set_worn(worn, c, l, mode)
                 hands = set_hands(hands, c, l, mode)
-                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || (c.hands.wanted() && hands == 0)
+                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || ((c.hands.wanted() || c.buttons.wanted()) && hands == 0)
                 poke(lines.broken, if missing { 1 } else { 0 })
                 poke(lines.mail, 0)
             }

@@ -38,6 +38,16 @@ linear struct App {
     /// Counts notices, so an old timer doesn't hide a newer one.
     notices: i64 = 0
     placed: Vec<Placed> = []
+    /// Files cut in the Finder, and the clipboard's count when they were.
+    cut: Vec<str> = []
+    cut_count: i64 = 0
+    moving: bool = false
+    /// The click on the Dock being followed: what it will do, and whether the button is up.
+    dock_turn: i64 = 0
+    dock_next: str = ""
+    dock_up: bool = false
+    /// The app whose windows a Dock click minimized.
+    dock_ours: i64 = 0
     /// Copied text, newest first.
     history: Vec<str> = []
     /// Processes that focus-under-the-pointer leaves alone.
@@ -74,6 +84,20 @@ fn hands(target: mac.Obj) -> mac.HandPrefs needs { mac.Mac } {
         p.quit_code = q
         p.close_code = w
     }
+    let cuts = core.settings.on("finderCutPasteEnabled")
+    let pictures = core.settings.on("finderPasteImageAsFile")
+    let rename = core.settings.on("finderRenameEnabled")
+    if cuts || pictures || rename {
+        p.finder = mac.pid_of(mac.FINDER_ID)
+        p.cuts = cuts
+        p.pictures = pictures
+        if rename { p.rename = .Some(core.settings.rename_key()) }
+        p.cut_code = mac.key_code(120) ?? 7
+        p.copy_code = mac.key_code(99) ?? 8
+        p.paste_code = mac.key_code(118) ?? 9
+    }
+    p.green = core.settings.on(core.settings.GREEN)
+    if core.settings.dock().on() { p.dock = mac.pid_of("com.apple.dock") }
     p
 }
 
@@ -85,7 +109,7 @@ fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
         for r in running { for n in r.names { if core.sides.native(n, web) { skip.native.ids.push(r.pid) } } }
     }
     mac.Config {
-        hands: hands(target)
+        hands: hands(target), buttons: core.settings.buttons()
         wheel: core.settings.wheel(), glide: core.settings.feel()
         click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip
     }
@@ -265,8 +289,10 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             }
             "side:" => {
                 let job = mac.text(arg)
-                if job.starts_with("hover") { for p in a.hover_skip { job.push("|$p") } }
-                send(a, job)
+                if !aside(mut a, job) {
+                    if job.starts_with("hover") { for p in a.hover_skip { job.push("|$p") } }
+                    send(a, job)
+                }
             }
             "done:" => done(mut a, mac.text(arg))
             _ => {}

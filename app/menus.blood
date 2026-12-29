@@ -17,7 +17,26 @@ fn fill_group(m: mac.Obj, target: mac.Obj, g: core.settings.Group, running: Vec<
         let _ = mac.menu_item(m, t.title, target, "toggle|${t.key}", on)
         if !on { continue }
         fill_choices(m, target, t.key)
+        if t.key == core.settings.BUTTONS { fill_buttons(m, target) }
         if t.skip != "" { fill_skips(m, target, t.skip, t.skip_title, running) }
+    }
+}
+/// Shortcuts worth having on a mouse button. One set elsewhere is listed too.
+fn fill_buttons(m: mac.Obj, target: mac.Obj) needs { mac.Mac } {
+    let map = core.settings.buttons()
+    let ideas = [("Copy", "command:8"), ("Paste", "command:9"), ("Undo", "command:6"), ("New tab", "command:17"), ("Close the tab", "command:13"), ("Reopen the tab", "shift+command:17"), ("Next tab", "control:48"), ("Previous tab", "control+shift:48"), ("Mission Control", "control:126"), ("Space on the left", "control:123"), ("Space on the right", "control:124"), ("Spotlight", "command:49")]
+    for b in [3i64, 4, 5, 6, 7, core.buttons.TILT_LEFT, core.buttons.TILT_RIGHT] {
+        let now = if map.keys(b) is .Some(k) { k.text() } else { "" }
+        let sub = mac.menu(core.buttons.name(b))
+        let _ = mac.menu_item(sub, "Its usual job", target, "bind|$b|", now == "")
+        let known = now == ""
+        for (title, keys) in ideas {
+            let k = core.shortcut.parse(keys) ?? core.shortcut.Shortcut { code: 0 }
+            if k.text() == now { known = true }
+            let _ = mac.menu_item(sub, "$title  ${k.title()}", target, "bind|$b|$keys", k.text() == now)
+        }
+        if !known { if map.keys(b) is .Some(k) { let _ = mac.menu_item(sub, k.title(), target, "bind|$b|$now", true) } }
+        mac.menu_sub(mac.menu_item(m, "    ${core.buttons.name(b)}", mac.NIL, "", false), sub)
     }
 }
 fn fill_choices(m: mac.Obj, target: mac.Obj, owner: str) needs { mac.Mac } {

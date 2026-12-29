@@ -12,7 +12,7 @@ pub service Store {
 pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? starts_on(key) }
 
 /// The few switches that start on.
-fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" | "clipboardHistoryShortcutEnabled" | "screenOCRShowCopyConfirmation" => true, _ => false } }
+fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" | "clipboardHistoryShortcutEnabled" | "screenOCRShowCopyConfirmation" | "finderCutPasteShowHUD" => true, _ => false } }
 
 /// A switch. `skip` names its list of apps to leave alone, when it has one.
 pub struct Toggle { pub key: str, pub title: str, pub skip: str = "", pub skip_title: str = "Leave these apps alone" }
@@ -22,7 +22,7 @@ pub enum Values { Names { names: Vec<(str, str)>, default: str }, Keys { keys: V
 /// A setting with a value, shown as a submenu under the toggle it belongs to.
 pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
 
-pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }] }
+pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }, Group { title: "Finder", toggles: finder_toggles() }, Group { title: "Window buttons and Dock", toggles: window_toggles() }] }
 
 /// How a keep-awake session behaves.
 pub fn awake_toggles() -> Vec<Toggle> {
@@ -94,7 +94,37 @@ fn hand_toggles() -> Vec<Toggle> {
         Toggle { key: "middleClickEnabled", title: "Middle click by pressing with three fingers", skip: "middleClickExceptions" }
         Toggle { key: "mouseNavigationEnabled", title: "Go back and forward with the side buttons", skip: "mouseNavigationExceptions" }
         Toggle { key: "focusFollowsMouseEnabled", title: "Focus the window under the pointer", skip: "focusFollowsMouseExceptions" }
+        Toggle { key: BUTTONS, title: "Give extra buttons a shortcut", skip: "mouseButtonExceptions" }
+        Toggle { key: DRAG, title: "Change Spaces by dragging with a button held", skip: "" }
     ]
+}
+pub const BUTTONS: str = "mouseButtonShortcutsEnabled"
+pub const DRAG: str = "mouseSpacesGestureEnabled"
+pub fn buttons() -> core.buttons.Map needs { Store } {
+    core.buttons.map(Store.list("mouseButtonShortcuts"), on(BUTTONS), if on(DRAG) { Store.int("mouseSpacesGestureButton") ?? 0 } else { 0 }, on("mouseSpacesGestureFollowsDrag"))
+}
+pub const GREEN: str = "windowMaximizeEnabled"
+/// Working on files in the Finder.
+pub fn finder_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "finderCutPasteEnabled", title: "Cut files with ⌘X and move them with ⌘V" }
+        Toggle { key: "finderPasteImageAsFile", title: "Paste a copied picture as a file" }
+        Toggle { key: "finderRenameEnabled", title: "Rename with a shortcut" }
+    ]
+}
+/// Window buttons and Dock icons.
+pub fn window_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: GREEN, title: "The green button fills the screen", skip: "windowMaximizeExcludedApps" }
+        Toggle { key: "dockClickMinimize", title: "Click the front app in the Dock to minimize it" }
+        Toggle { key: "dockClickHide", title: "Click the front app in the Dock to hide it" }
+        Toggle { key: "dockClickCycleWindows", title: "Click the front app in the Dock to go through its windows" }
+    ]
+}
+pub fn dock() -> core.dock.Prefs needs { Store } { core.dock.Prefs { minimize: on("dockClickMinimize"), hide: on("dockClickHide"), cycle: on("dockClickCycleWindows") } }
+pub fn rename_key() -> core.shortcut.Shortcut needs { Store } {
+    let s: Option<core.shortcut.Shortcut> = if Store.text("finderRenameShortcut") is .Some(t) { core.shortcut.parse(t) } else { .None }
+    s ?? core.shortcut.Shortcut { code: 120 }
 }
 fn quit_toggles() -> Vec<Toggle> {
     [
@@ -171,6 +201,7 @@ pub fn choices() -> Vec<Choice> {
         Choice { key: "pinchZoomModifier", title: "Zoom key", owner: "pinchZoomEnabled", values: .Keys { keys: [.Option, .Control, .Command], default: .Control } }
         Choice { key: "middleClickTapFingers", title: "Light tap too", owner: "middleClickEnabled", values: .Names { names: [("0", "Off"), ("3", "With 3 fingers"), ("4", "With 4 fingers")], default: "0" } }
         Choice { key: "focusFollowsMouseDelayMilliseconds", title: "After milliseconds", owner: "focusFollowsMouseEnabled", values: .Range { lo: 100, hi: 1000, by: 50, default: 250 } }
+        Choice { key: "mouseSpacesGestureButton", title: "Button", owner: DRAG, values: .Names { names: [("2", "Middle button"), ("3", "Back button"), ("4", "Forward button"), ("5", "Button 6"), ("6", "Button 7")], default: "0" } }
         Choice { key: "windowLayoutWindowGap", title: "Gap between windows", owner: LAYOUT, values: .Names { names: gaps(), default: "0" } }
         Choice { key: "windowLayoutScreenGap", title: "Gap at the screen edge", owner: LAYOUT, values: .Names { names: gaps(), default: "0" } }
         Choice { key: "windowLayoutMarginPercent", title: "Margin in percent", owner: LAYOUT, values: .Range { lo: 0, hi: 25, by: 5, default: 5 } }
@@ -237,6 +268,8 @@ pub fn skips(running: Vec<core.apps.Running>) -> core.apps.Skips needs { Store }
         sides: listed("mouseNavigationExceptions", on("mouseNavigationEnabled"), running)
         quit: listed("quitProtectionQuitExceptions", on("quitProtectionQuitEnabled"), running)
         close: listed("quitProtectionCloseExceptions", on("quitProtectionCloseEnabled"), running)
+        buttons: listed("mouseButtonExceptions", buttons().wanted(), running)
+        green: listed("windowMaximizeExcludedApps", on(GREEN), running)
         hover: listed("focusFollowsMouseExceptions", on("focusFollowsMouseEnabled"), running)
     }
 }

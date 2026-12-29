@@ -1,0 +1,155 @@
+/// Cut files, Dock clicks and the green button: what the input thread kept, and what became of it.
+namespace app
+
+/// Handles what needs the app's own state. Returns false for a job that goes to another thread as it is.
+fn aside(mut a: App, job: str) -> bool needs { mac.Mac } {
+    let f = job.split("|")
+    match f[0] {
+        "uncut" => {
+            uncut(mut a)
+            true
+        }
+        "dock-down" => {
+            a.dock_turn += 1
+            a.dock_next = ""
+            a.dock_up = false
+            send(a, "dock-look|${f[1]}|${f[2]}|${mac.front_app()}|${a.dock_ours}|${a.dock_turn}")
+            true
+        }
+        "dock-up" => {
+            a.dock_up = true
+            dock_go(mut a)
+            true
+        }
+        _ => false
+    }
+}
+/// Acts once the button is up and the look at the app is back, whichever comes last.
+fn dock_go(mut a: App) needs { mac.Mac } {
+    if !a.dock_up || a.dock_next == "" { return }
+    let f = a.dock_next.split("|")
+    let pid = number(f[1])
+    if f[0] == "minimize" { a.dock_ours = pid } else if a.dock_ours == pid { a.dock_ours = 0 }
+    if f[0] != "" { send(a, "dock|${a.dock_next}") }
+    a.dock_next = ""
+}
+fn uncut(mut a: App) needs { mac.Mac } {
+    if a.cut.is_empty() || a.moving { return }
+    a.cut = []
+    tell(mut a, "Cut cancelled")
+}
+/// Says what happened to cut files, unless the person turned that off.
+fn tell(mut a: App, words: str) needs { mac.Mac } { if core.settings.on("finderCutPasteShowHUD") { say(mut a, words) } }
+fn items(n: i64) -> str { if n == 1 { "1 item" } else { "$n items" } }
+
+/// Work for these features on another thread. `.None` when the job is someone else's.
+fn finder_work(f: Vec<str>) -> Option<str> needs { mac.Mac } {
+    match f[0] {
+        "finder-key" => {
+            let pid = number(f[2])
+            if mac.typing(pid) || mac.front_app() != pid {
+                mac.press_in(pid, number(f[3]), number(f[4]).to_u64())
+                return .Some("")
+            }
+            match f[1] {
+                "rename" => {
+                    mac.press_in(pid, 36, 0)
+                    .Some("")
+                }
+                "cut" => {
+                    let out = "cut"
+                    for p in mac.finder_selection() { out.push("|$p") }
+                    .Some(out)
+                }
+                _ => .Some("paste-files|$pid|${f[3]}|${f[4]}")
+            }
+        }
+        "move" => {
+            let paths: Vec<str> = []
+            for i in 1..f.len() { paths.push(f[i].clone()) }
+            let to = if mac.finder_folder() is .Some(t) { t } else { return .Some("moved|0|${paths.len()}") }
+            let m = mac.move_files(paths, to)
+            let out = "moved|${m.done}|${m.failed}"
+            for p in m.left { out.push("|$p") }
+            .Some(out)
+        }
+        "picture" => {
+            let saved = mac.paste_picture()
+            if saved is .Some(ok) { .Some(if ok { "" } else { "!The picture could not be saved" }) } else {
+                mac.press_in(number(f[1]), number(f[2]), number(f[3]).to_u64())
+                .Some("")
+            }
+        }
+        "space" => {
+            mac.press_system(number(f[1]).to_i32())
+            .Some("")
+        }
+        "dock-look" => .Some("dock-saw|${mac.dock_look(real(f[1]), real(f[2]), core.settings.dock(), number(f[3]), number(f[4]))}|${f[5]}")
+        "dock" => {
+            // Lets the Dock finish with the click first.
+            mac.pause(60000)
+            mac.dock_act(f[1], number(f[2]))
+            .Some("")
+        }
+        "green" => {
+            let x = real(f[1])
+            let y = real(f[2])
+            if mac.green_at(x, y, number(f[3])) is .Some(w) { .Some("fill|${w.pass()}") } else {
+                mac.click_back(x, y, number(f[4]))
+                .Some("")
+            }
+        }
+        _ => .None
+    }
+}
+/// What comes back from that work. Returns whether it was one of these.
+fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    let f = result.split("|")
+    match f[0] {
+        "cut" => {
+            a.cut = []
+            for i in 1..f.len() { a.cut.push(f[i].clone()) }
+            if a.cut.is_empty() { return true }
+            a.cut_count = mac.copy_files(a.cut)
+            tell(mut a, "${items(a.cut.len().to_i64())} ready to move")
+        }
+        "paste-files" => {
+            if !a.cut.is_empty() && mac.copies(mac.clipboard()) == a.cut_count {
+                if a.moving { return true }
+                a.moving = true
+                let job = "move"
+                for p in a.cut { job.push("|$p") }
+                send(a, job)
+                return true
+            }
+            // Something else was copied since.
+            a.cut = []
+            send(a, if core.settings.on("finderPasteImageAsFile") { "picture|${f[1]}|${f[2]}|${f[3]}" } else { "key|${f[1]}|${f[2]}|${f[3]}" })
+        }
+        "moved" => {
+            a.moving = false
+            a.cut = []
+            for i in 3..f.len() { a.cut.push(f[i].clone()) }
+            let bad = number(f[2])
+            if number(f[1]) + bad > 0 { tell(mut a, if bad == 0 { "${items(number(f[1]))} moved" } else { "${items(number(f[1]))} moved, $bad could not be" }) }
+        }
+        "dock-saw" => {
+            if number(f[3]) == a.dock_turn && f[2] != "0" {
+                a.dock_next = "${f[1]}|${f[2]}"
+                dock_go(mut a)
+            }
+        }
+        "fill" => {
+            let w = mac.window_from(f[1])
+            let i = placed_index(mut a, w)
+            // A second click puts the window back.
+            let id = if a.placed[i].last == "maximize" && w.near(a.placed[i].got) { "restore" } else { "maximize" }
+            if core.layout.find(id) is .Some(act) { arrange_window(mut a.placed[i], w, act) }
+            mac.drop_window(w)
+        }
+        _ => { return false }
+    }
+    true
+}
+fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
+fn real(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }

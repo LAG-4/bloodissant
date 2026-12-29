@@ -1,0 +1,191 @@
+/// Working in the Finder's front window: cutting and pasting files, renaming, and clicks handed back to where they were going.
+namespace mac
+
+pub const FINDER_ID: str = "com.apple.finder"
+
+/// Runs a program and returns its status and what it printed.
+pub fn run_text(path: str, args: Vec<str>) -> (i32, str) needs { Rt } {
+    let t = new(c"NSTask")
+    let list: Vec<Obj> = []
+    for a in args { list.push(ns(a)) }
+    let pipe = Rt.o(Rt.cls(c"NSPipe"), Rt.sel(c"pipe"))
+    Rt.v_o(t, Rt.sel(c"setExecutableURL:"), file_url(path))
+    Rt.v_o(t, Rt.sel(c"setArguments:"), array(list))
+    Rt.v_o(t, Rt.sel(c"setStandardOutput:"), pipe)
+    Rt.v_o(t, Rt.sel(c"setStandardError:"), Rt.o(Rt.cls(c"NSFileHandle"), Rt.sel(c"fileHandleWithNullDevice")))
+    if !Rt.b_i(t, Rt.sel(c"launchAndReturnError:"), 0) { return (-1, "") }
+    let d = Rt.o(Rt.o(pipe, Rt.sel(c"fileHandleForReading")), Rt.sel(c"readDataToEndOfFile"))
+    Rt.v(t, Rt.sel(c"waitUntilExit"))
+    let s = Rt.o(Rt.o_oi(Rt.o(Rt.cls(c"NSString"), Rt.sel(c"alloc")), Rt.sel(c"initWithData:encoding:"), d, 4), Rt.sel(c"autorelease"))
+    (Rt.i32(t, Rt.sel(c"terminationStatus")), text(s))
+}
+/// Runs AppleScript in a process of its own, so a slow answer holds up nothing here. macOS asks for permission once.
+/// `args` reach the script's `run` handler, which keeps file names out of its source.
+pub fn osa(source: str, args: Vec<str>) -> Option<str> needs { Rt } {
+    let all: Vec<str> = ["-e", source.clone()]
+    for a in args { all.push(a.clone()) }
+    let (status, out) = run_text("/usr/bin/osascript", all)
+    if status == 0 { .Some(out) } else { .None }
+}
+/// Full paths of what is selected in the Finder.
+pub fn finder_selection() -> Vec<str> needs { Rt } {
+    let out: Vec<str> = []
+    // A path can hold a line break, but hardly this control character.
+    let s = osa("tell application \"Finder\"\nset out to \"\"\nrepeat with f in (get selection)\nset out to out & (POSIX path of (f as alias)) & (character id 1)\nend repeat\nreturn out\nend tell", []) ?? ""
+    for p in s.split("\u{1}") {
+        let q = if p.ends_with("\n") { p[0..p.len() - 1].clone() } else { p.clone() }
+        if q.starts_with("/") { out.push(if q.len() > 1 && q.ends_with("/") { q[0..q.len() - 1].clone() } else { q }) }
+    }
+    out
+}
+/// The folder new files would go in: the front window's, or the desktop.
+pub fn finder_folder() -> Option<str> needs { Rt } {
+    let s = osa("tell application \"Finder\" to return POSIX path of (insertion location as alias)", [])
+    if s is .Some(t) { if t.starts_with("/") { .Some(if t.ends_with("\n") { t[0..t.len() - 1].clone() } else { t.clone() }) } else { .None } } else { .None }
+}
+
+fn files() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")) }
+fn joined(folder: str, name: str) -> str needs { Rt } { text(Rt.o_o(ns(folder), Rt.sel(c"stringByAppendingPathComponent:"), ns(name))) }
+fn leaf(path: str) -> str needs { Rt } { text(Rt.o(ns(path), Rt.sel(c"lastPathComponent"))) }
+fn parent(path: str) -> str needs { Rt } { text(Rt.o(ns(path), Rt.sel(c"stringByDeletingLastPathComponent"))) }
+/// A path in `folder` that nothing has yet: `name`, then `name 2`, `name 3`…
+pub fn free_path(folder: str, name: str) -> str needs { Rt } {
+    let base = text(Rt.o(ns(name), Rt.sel(c"stringByDeletingPathExtension")))
+    let ext = text(Rt.o(ns(name), Rt.sel(c"pathExtension")))
+    let to = joined(folder, name)
+    let n: i64 = 2
+    while is_file(to) {
+        to = joined(folder, if ext == "" { "$base $n" } else { "$base $n.$ext" })
+        n += 1
+    }
+    to
+}
+
+pub struct Moved { pub done: i64 = 0, pub failed: i64 = 0, pub left: Vec<str> = [] }
+/// Moves files. What needs an administrator goes to the Finder, which asks for one; what the person then cancels stays cut.
+pub fn move_files(paths: Vec<str>, folder: str) -> Moved needs { Rt } {
+    let out = Moved {}
+    let refused: Vec<str> = []
+    for p in paths {
+        if real_path(file_url(parent(p))) == real_path(file_url(folder)) {
+            out.done += 1
+            continue
+        }
+        if !is_file(p) {
+            out.failed += 1
+            continue
+        }
+        if Rt.b_ooe(files(), Rt.sel(c"moveItemAtPath:toPath:error:"), ns(p), ns(free_path(folder, leaf(p))), 0) { out.done += 1 } else if Rt.b_o(files(), Rt.sel(c"isWritableFileAtPath:"), ns(folder)) && Rt.b_o(files(), Rt.sel(c"isWritableFileAtPath:"), ns(parent(p))) { out.failed += 1 } else { refused.push(p.clone()) }
+    }
+    if refused.is_empty() { return out }
+    let args: Vec<str> = [folder.clone()]
+    for p in refused { args.push(p.clone()) }
+    let ok = osa("on run argv\nset dest to POSIX file (item 1 of argv) as alias\nset targets to {}\nrepeat with i from 2 to count of argv\nset end of targets to (POSIX file (item i of argv) as alias)\nend repeat\nwith timeout of 600 seconds\ntell application \"Finder\" to move targets to folder dest without replacing\nend timeout\nend run", args).is_some()
+    for p in refused { if !is_file(p) { out.done += 1 } else if ok { out.failed += 1 } else { out.left.push(p.clone()) } }
+    out
+}
+/// Puts files on the clipboard, as the Finder's own Copy does. Returns the clipboard's count.
+pub fn copy_files(paths: Vec<str>) -> i64 needs { Rt } {
+    let b = clipboard()
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    let list: Vec<Obj> = []
+    for p in paths { list.push(file_url(p)) }
+    let _ = Rt.b_o(b, Rt.sel(c"writeObjects:"), array(list))
+    copies(b)
+}
+/// Whether the clipboard holds a picture that isn't a file.
+fn picture(b: Obj) -> Option<str> needs { Rt } {
+    let all = kinds(b)
+    if all.contains("public.file-url") { return .None }
+    if all.contains("public.png") { return .Some("public.png") }
+    for k in all { if is_a(uttype(k), "public.image") { return .Some(k.clone()) } }
+    .None
+}
+/// Saves a copied picture as a PNG in the Finder's front folder. `.None` when there is no picture to save.
+pub fn paste_picture() -> Option<bool> needs { Rt } {
+    let b = clipboard()
+    let kind = if picture(b) is .Some(k) { k } else { return .None }
+    let data = Rt.o_o(b, Rt.sel(c"dataForType:"), ns(kind))
+    if data.ok() && kind != "public.png" {
+        let rep = Rt.o_o(Rt.cls(c"NSBitmapImageRep"), Rt.sel(c"imageRepWithData:"), data)
+        // 4 is PNG.
+        data = if rep.ok() { Rt.o_io(rep, Rt.sel(c"representationUsingType:properties:"), 4, Rt.o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionary"))) } else { NIL }
+    }
+    if !data.ok() { return .Some(false) }
+    let folder = if finder_folder() is .Some(f) { f } else { return .Some(false) }
+    let to = free_path(folder, "Pasted_Image_${stamp_text("yyyyMMdd_HHmmss")}.png")
+    .Some(Rt.b_ob(data, Rt.sel(c"writeToFile:atomically:"), ns(to), true))
+}
+pub fn stamp_text(format: str) -> str needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    Rt.v_o(f, Rt.sel(c"setLocale:"), Rt.o_o(Rt.cls(c"NSLocale"), Rt.sel(c"localeWithLocaleIdentifier:"), ns("en_US_POSIX")))
+    Rt.v_o(f, Rt.sel(c"setDateFormat:"), ns(format))
+    text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date"))))
+}
+
+/// The role of what has the keyboard in an app, or "" when it doesn't say.
+fn focused_role(pid: i64) -> str needs { Rt, Ax, Ev } {
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.25)
+    let e = ax_get(app, "AXFocusedUIElement")
+    let role = if e.ok() { ax_text(e, "AXRole") } else { "" }
+    if e.ok() { Ev.release(e) }
+    Ev.release(app)
+    role
+}
+/// Whether the keyboard is typing a name in the Finder rather than working on files.
+pub fn typing(pid: i64) -> bool needs { Rt, Ax, Ev } { match focused_role(pid) { "AXTextField" | "AXTextArea" | "AXComboBox" | "AXSecureTextField" | "" => true, _ => false } }
+
+/// Presses a key as the keyboard would.
+pub fn press(s: core.shortcut.Shortcut) needs { Ax, Ev } {
+    for down in [true, false] {
+        let e = Ax.key(NIL, s.code.to_u16(), down)
+        if !e.ok() { return }
+        Ev.set_flags(e, s.flags())
+        Ev.post(STAGE_HID, e)
+        Ev.release(e)
+    }
+}
+/// Sends one key press straight to an app, past every tap.
+pub fn press_in(pid: i64, code: i64, flags: u64) needs { Ax, Ev } {
+    for down in [true, false] {
+        let e = Ax.key(NIL, code.to_u16(), down)
+        if !e.ok() { return }
+        Ev.set_flags(e, flags)
+        Ev.post_to(pid.to_i32(), e)
+        Ev.release(e)
+    }
+}
+/// Presses the shortcut macOS has for changing Spaces, if it is on: 79 left, 81 right, 32 Mission Control, 33 App Exposé.
+pub fn press_system(id: i32) needs { Dl, Finder, Ax, Ev } {
+    let on = private_call(SKYLIGHT, c"CGSIsSymbolicHotKeyEnabled", id.to_u64(), 0) ?? 0
+    let lib = Dl.open(SKYLIGHT, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, c"CGSGetSymbolicHotKeyValue") }
+    if on & 255 == 0 || f == 0 { return }
+    let got = Finder.symbolic(f, id)
+    if got == 0 { return }
+    let mods = got >> 32
+    for down in [true, false] {
+        let e = Ax.key(NIL, (got & 0xFFFF).to_u16(), down)
+        if !e.ok() { return }
+        Ev.set_flags(e, mods)
+        Ev.post(STAGE_HID, e)
+        Ev.release(e)
+    }
+}
+pub extern service Finder { fn symbolic(f: u64, id: i32) -> u64 = "bl_symbolic"; }
+
+/// Clicks where the pointer was, for a click that turned out not to be ours.
+pub fn click_back(x: f64, y: f64, count: i64) needs { Ev, Hand } {
+    for kind in [LEFT_DOWN, LEFT_UP] {
+        let e = Hand.mouse(NIL, kind, Point { x, y }, 0)
+        if !e.ok() { return }
+        Ev.set_i(e, F_CLICKS, count)
+        Ev.post(STAGE_SESSION, e)
+        Ev.release(e)
+    }
+}
+pub fn pid_of(id: str) -> i64 needs { Rt } {
+    let list = Rt.o_o(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationsWithBundleIdentifier:"), ns(id))
+    if count(list) == 0 { 0 } else { Rt.i32(at(list, 0), Rt.sel(c"processIdentifier")).to_i64() }
+}

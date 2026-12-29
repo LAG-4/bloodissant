@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it from the menu, with the gaps listed. **34 of 81 work.**
+**Working** means you can use it from the menu, with the gaps listed. **39 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. No feature has its settings
 window yet, and the app is in English only. **Untried** marks what is written but hasn't been run for real.
 
@@ -13,8 +13,8 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 |---|---|
 | `switcher` | Not started |
 | `dockPreview` | Not started |
-| `dockClick` | Not started |
-| `windowMaximizer` | Not started |
+| `dockClick` | Working. Minimize, hide or go through windows. Minimized windows come back in the order the app lists them |
+| `windowMaximizer` | Working. A second click puts the window back. No margins of its own |
 | `windowLayout` | Working. All 41 layouts, from the menu or by shortcut, on one or more displays. No snapping by dragging, pointer gestures or Stage Manager allowance. Untried with a second display |
 | `autoQuit` | Not started |
 | `spacesOrder` | Not started |
@@ -32,7 +32,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `scrollSpeed` | Working |
 | `mouseAcceleration` | Not started |
 | `mouseNavigation` | Working. Doesn't drive Open and Save dialogs, or keyboards where macOS moves ⌘[ to another key |
-| `mouseButtonShortcuts` | Not started |
+| `mouseButtonShortcuts` | Working. Shortcuts for extra buttons and a tilting wheel, and changing Spaces by dragging. Untried: the drag and the wheel |
 | `middleClick` | Working. Untried with real fingers. A trackpad connected later needs the feature turned off and on |
 | `mouseClickDebounce` | Working |
 | `keyboardDebounce` | Working. Per-key windows are read but have no editor |
@@ -46,8 +46,8 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 |---|---|
 | `clipboardHistory` | Basic. Remembers text until you quit, from the menu or by shortcut, and can skip what looks like a password. No images, files, pins, notes, search, preview or saving. Untried with the real clipboard |
 | `pastePlain` | Working. Untried in a real app |
-| `finderCutPaste` | Not started |
-| `finderRename` | Not started |
+| `finderCutPaste` | Working. Also saves a copied picture as a file. Moving files is checked in a test folder. Untried in the Finder itself |
+| `finderRename` | Working. F2 only; no way to pick another key. Untried in the Finder itself |
 | `finderNewFile` | Not started |
 | `shelf` | Not started |
 | `urlCleaner` | Working. No editor for sites and extra trackers, but saved ones are used |

@@ -59,3 +59,21 @@ pub fn hotkeys() -> Vec<Hotkey> {
         Hotkey { on: "screenOCRShortcutEnabled", key: "screenOCRShortcut", default: layer(17), title: "Copy text from the screen", command: "scan" }
     ]
 }
+/// The flags a made-up key press needs. Keys that a keyboard sends with extra marks get them too.
+pub fn Shortcut.flags(s: Shortcut) -> u64 {
+    let arrow = s.code >= 123 && s.code <= 126
+    let pad = match s.code { 82 | 83 | 84 | 85 | 86 | 87 | 88 | 89 | 91 | 92 | 71 | 65 | 75 | 76 | 81 | 78 | 67 | 69 => true, _ => arrow }
+    let fn_key = alone(s.code) || match s.code { 114 | 115 | 119 | 116 | 121 | 117 => true, _ => arrow }
+    (if s.shift { 0x20000 } else { 0 }) | (if s.control { 0x40000 } else { 0 }) | (if s.option { 0x80000 } else { 0 }) | (if s.command { 0x100000 } else { 0 }) | (if fn_key { 0x800000 } else { 0 }) | (if pad { 0x200000 } else { 0 })
+}
+/// Whether a key press with these event flags is this shortcut.
+pub fn Shortcut.pressed(s: Shortcut, code: i64, flags: u64) -> bool { code == s.code.to_i64() && flags & 0x1E0000 == s.flags() & 0x1E0000 }
+pub fn Shortcut.text(s: Shortcut) -> str {
+    let out = ""
+    for (on, name) in [(s.control, "control"), (s.option, "option"), (s.shift, "shift"), (s.command, "command")] {
+        if !on { continue }
+        if out != "" { out.push("+") }
+        out.push(name)
+    }
+    "$out:${s.code}"
+}
