@@ -5,14 +5,14 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 42 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 44 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
 
 ## What works
 
-Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what each one still lacks.
+Things to do are in the menu bar item, and everything is set in one window. [Feature status](docs/STATUS.md) lists what each one still lacks.
 
 - **Mouse wheel**: smooth, inverted, linear, sideways and faster scrolling, and pinch zoom. The trackpad is left alone,
   and most can skip apps you choose
@@ -30,7 +30,9 @@ Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what 
 - **Clipboard**: removes trackers from copied links, pastes without formatting, and remembers copied text until you quit
 - **Screen**: copies text out of anything on screen, sets the brightness, and takes simple screenshots
 - **Sound**: switches devices, mutes the microphones, and can keep your best device selected
-- **Tools**: quick toggles, a color picker, quitting all apps, and ending a process by name or by port
+- **Search panel**: finds apps, tools, layouts and settings from a few typed letters, even with a slip
+- **Text snippets**: type a short word and a longer text takes its place, with dates and the clipboard filled in
+- **Tools**: a panel of tools under one shortcut, quick toggles, a color picker, quitting all apps, and ending a process by name or by port
 
 The mouse and keyboard features and plain paste need Accessibility permission, which the menu asks for. Quit Vorssaint
 first, or both apps will change the same events.
@@ -39,12 +41,17 @@ first, or both apps will change the same events.
 |---|---|---|---|
 | ![The main menu](docs/images/menu.png) | ![Live system readings](docs/images/system.png) | ![Keep awake choices](docs/images/awake.png) | ![Brightness, text and pictures](docs/images/screen.png) |
 
-Everything else is set in one window:
+The tools open under one shortcut:
+
+<img src="docs/images/tools.png" width="480" alt="A panel of twelve tools">
+
+Everything is set in one window:
 
 | | |
 |---|---|
 | ![Mouse wheel settings](docs/images/wheel.png) | ![Button settings](docs/images/pointer.png) |
 | ![Window and Dock settings](docs/images/windows.png) | ![Window layout shortcuts](docs/images/layouts.png) |
+| ![Text snippet settings](docs/images/snippets.png) | |
 
 Holding ⌘Q too briefly shows a reminder:
 

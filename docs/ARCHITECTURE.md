@@ -25,6 +25,11 @@ It takes the app's state, handles the message and puts the state back, so nothin
 Slow work, such as cleaning a link or changing a Finder option, runs on another thread without access to that state and
 sends its result back as a message. Submenus are filled when they open, so opening the menu asks only for what it shows.
 
+## Search panel
+
+The tools, copied text, snippets and the command bar share one panel. Each only lists what it offers: a title, a picture
+and a message. Choosing a row closes the panel and sends its message like a menu choice.
+
 ## Clicks that mean something else
 
 The green button and the Finder's ⌘X need an answer from another app first. The input thread keeps the click or key,

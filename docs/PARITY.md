@@ -18,9 +18,12 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Password check and joining read text | 200,000 texts | 0 |
 | Tilting wheel, dragging to change Spaces, Dock clicks | 200,000 cases | 0 |
 | Whether an app has a window left, Spaces order | 200,000 cases | 0 |
+| Text snippets: matching, dates, deletions, library order | 200,000 cases | 0 |
+| Search ranking | 200,000 searches | 0 |
 
-To check that the last three can fail, eleven small bugs were put into the port one at a time. Three slipped past the first
-password and text inputs, which now include real key names, closer lines and the edges of each script. All are caught now.
+To check that the comparisons can fail, small bugs are put into the port on purpose, one at a time. Three slipped past the
+first password and text inputs, which now include real key names, closer lines and the edges of each script. All are
+caught now. Two went unnoticed in the search ranking because the lines they changed did nothing, so those lines are gone.
 
 The wheel oracle uses real `CGEvent` objects, so it includes how macOS re-derives scroll fields. The order in which the
 rules run is transcribed from `ScrollInverter.handle`, with app and window lookups replaced by random answers. Those

@@ -3,9 +3,8 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it from the menu, with the gaps listed. **42 of 81 work.**
-**Basic** means it covers only a small part of the original: 2 more. No feature has its settings
-window yet, and the app is in English only. **Untried** marks what is written but hasn't been run for real.
+**Working** means you can use it, with the gaps listed. **44 of 81 work.**
+**Basic** means it covers only a small part of the original: 3 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
 
@@ -36,7 +35,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `middleClick` | Working. Untried with real fingers. A trackpad connected later needs the feature turned off and on |
 | `mouseClickDebounce` | Working |
 | `keyboardDebounce` | Working. Per-key windows are read but have no editor |
-| `textSnippets` | Not started |
+| `textSnippets` | Working. Typed shortcuts with dates, clipboard and cursor position, folders, and a search panel. No import or export |
 | `superKey` | Not started |
 | `quitWindowProtection` | Working. No countdown while holding |
 
@@ -44,7 +43,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 
 | Feature | Status |
 |---|---|
-| `clipboardHistory` | Basic. Remembers text until you quit, from the menu or by shortcut, and can skip what looks like a password. No images, files, pins, notes, search, preview or saving. Untried with the real clipboard |
+| `clipboardHistory` | Basic. Remembers text until you quit, with a search panel, and can skip what looks like a password. No images, files, pins, notes or saving. Untried with the real clipboard |
 | `pastePlain` | Working. Untried in a real app |
 | `finderCutPaste` | Working. Also saves a copied picture as a file. Moving files is checked in a test folder. Untried in the Finder itself |
 | `finderRename` | Working. F2 only; no way to pick another key. Untried in the Finder itself |
@@ -76,7 +75,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 
 | Feature | Status |
 |---|---|
-| `quickLauncher` | Not started |
+| `quickLauncher` | Working. A panel of twelve tools by shortcut, picked by key, digit or search. Tiles can't be reordered or hidden, and there are fewer than in the original |
 | `quickToggles` | Working. Untried: every action (dark mode, Finder options, lock, display off, screen saver, Trash, eject) |
 | `quitApps` | Working. No panel; the choices are in the menu. Untried |
 | `colorPicker` | Working. Uses the system picker, without a color history. Untried |
@@ -91,7 +90,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `cameraPreview` | Not started |
 | `radialMenu` | Not started |
 | `scratchpad` | Not started |
-| `commandBar` | Not started |
+| `commandBar` | Basic. Finds apps, tools, window layouts and settings pages by a few typed letters. No calculator, files, links, emoji or scripts yet |
 | `screenRecorder` | Not started |
 | `wallpaper` | Not started |
 | `killProcess` | Working. Lists the 25 largest. Can't end processes owned by other users |
