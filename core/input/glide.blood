@@ -1,0 +1,81 @@
+/// Smooth scrolling: each wheel tick adds distance to a per-axis budget, and frames spend it by elapsed time,
+/// so a gesture has the same shape at any refresh rate.
+namespace core.glide
+
+pub const DEFAULT_STEP: i64 = 40
+pub const FRAME_S: f64 = 0.016666666666666666
+/// A stalled frame may not dump an old tail in one jump.
+pub const MAX_FRAME_S: f64 = 0.05
+const FINISH: f64 = 1.0
+const SLOW_S: f64 = 0.16
+const FAST_S: f64 = 0.04
+const COAST_STRETCH: f64 = 3.0
+const MIN_SPEED: f64 = 60.0
+
+@derive(Copy, Eq, Show)
+pub struct Pixels { pub whole: f64, pub carry: f64 }
+
+pub fn step(value: i64) -> i64 { if value == 0 { DEFAULT_STEP } else { std.num.clamp(value, 20, 100) } }
+pub fn percent(value: i64) -> i64 { std.num.clamp(value, 0, 100) }
+
+pub fn opposed(a: f64, b: f64) -> bool { a != 0.0 && b != 0.0 && (a < 0.0) != (b < 0.0) }
+
+/// Leftover fractions survive only while the direction does.
+pub fn carry(current: f64, distance: f64) -> f64 { if opposed(current, distance) { 0.0 } else { current } }
+
+pub fn whole_pixels(distance: f64, carry: f64) -> Pixels {
+    let total = distance + carry
+    if !std.f64.is_finite(total) { return Pixels { whole: 0.0, carry: 0.0 } }
+    let whole = std.f64.trunc(total)
+    Pixels { whole, carry: total - whole }
+}
+
+/// The last frame rounds its leftover out, because no later frame can spend it.
+pub fn final_pixels(distance: f64, carry: f64) -> f64 {
+    let total = distance + carry
+    if std.f64.is_finite(total) { std.f64.round(total) } else { 0.0 }
+}
+
+/// Points for a continuous wheel event. The point field is what apps read, so it wins when present.
+pub fn continuous_distance(fixed: f64, point: f64, step: f64) -> f64 {
+    if !std.f64.is_finite(fixed) || !std.f64.is_finite(point) || !std.f64.is_finite(step) { return 0.0 }
+    let pixels = if point != 0.0 { point } else { fixed * core.wheel.POINTS_PER_LINE }
+    pixels * (step / DEFAULT_STEP.to_f64())
+}
+
+/// 1 at the start of a tick, growing toward the full stretch as the glide lands.
+pub fn coast_stretch(coast: i64, remaining: f64, glide: f64) -> f64 {
+    if !std.f64.is_finite(glide) || !(glide > remaining) || !(remaining >= 0.0) { return 1.0 }
+    let travelled = 1.0 - remaining / glide
+    1.0 + percent(coast).to_f64() / 100.0 * (COAST_STRETCH - 1.0) * travelled * travelled
+}
+
+/// Exponential decay: two short frames leave the same distance as one frame of their combined length.
+pub fn frame_delta(remaining: f64, elapsed: f64, response: i64, coast: i64, glide: f64) -> f64 {
+    if !std.f64.is_finite(remaining) || remaining == 0.0 { return 0.0 }
+    if !std.f64.is_finite(elapsed) || !(elapsed > 0.0) { return 0.0 }
+    let magnitude = std.f64.abs(remaining)
+    let stretch = coast_stretch(coast, magnitude, glide)
+    if magnitude <= FINISH / stretch { return remaining }
+    let dt = std.f64.min(elapsed, MAX_FRAME_S)
+    let time = (SLOW_S - percent(response).to_f64() / 100.0 * (SLOW_S - FAST_S)) * stretch
+    let eased = magnitude * (1.0 - std.f64.exp(-dt / time))
+    let out = std.f64.min(magnitude, std.f64.max(eased, MIN_SPEED / stretch * dt))
+    if remaining < 0.0 { -out } else { out }
+}
+
+@derive(Copy)
+pub struct Axis { pub remaining: f64 = 0.0, pub glide: f64 = 0.0 }
+
+/// A reversal replaces the old tail, so the first opposite tick answers at once.
+pub fn Axis.add(mut a: Axis, distance: f64) {
+    if !std.f64.is_finite(distance) || distance == 0.0 { return }
+    a.remaining = if opposed(distance, a.remaining) { distance } else { a.remaining + distance }
+    a.glide = std.f64.abs(a.remaining)
+}
+
+pub fn Axis.advance(mut a: Axis, elapsed: f64, response: i64, coast: i64) -> f64 {
+    let d = frame_delta(a.remaining, elapsed, response, coast, a.glide)
+    a.remaining -= d
+    d
+}

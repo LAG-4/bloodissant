@@ -1,0 +1,226 @@
+/// Mouse wheel rules: direction, sideways redirect, linear lines, modifier speed and pinch zoom.
+/// `Wheel` mirrors the scroll fields of a CGEvent, so a rule rewrites a value and the tap writes it back once.
+namespace core.wheel
+
+pub const POINTS_PER_LINE: f64 = 10.0
+/// A phaseless continuous event this soon after a gesture still belongs to the trackpad.
+pub const TOUCH_GRACE_S: f64 = 1.0
+/// "BLDS": a glide frame this app posted.
+pub const SYNTHETIC_TAG: i64 = 0x424C4453
+/// "BLDH": a vertical tick redirected sideways.
+pub const REDIRECT_TAG: i64 = 0x424C4448
+pub const DEFAULT_LINES: i64 = 3
+pub const DEFAULT_SPEED: i64 = 3
+
+pub const SHIFT: u64 = 0x20000
+pub const CONTROL: u64 = 0x40000
+pub const OPTION: u64 = 0x80000
+pub const COMMAND: u64 = 0x100000
+const HELD: u64 = 0x1E0000
+
+@derive(Copy, Eq, Show)
+pub enum Key { Shift, Option, Control, Command }
+
+pub fn Key.flag(k: Key) -> u64 {
+    match k { .Shift => SHIFT, .Option => OPTION, .Control => CONTROL, .Command => COMMAND }
+}
+pub fn Key.alone(k: Key, flags: u64) -> bool { (flags & HELD) == k.flag() }
+pub fn Key.parse(s: str) -> Option<Key> {
+    if s == "shift" { return .Some(.Shift) }
+    if s == "option" { return .Some(.Option) }
+    if s == "control" { return .Some(.Control) }
+    if s == "command" { return .Some(.Command) }
+    .None
+}
+
+/// One axis of a scroll event. macOS re-derives `point` and `fixed` whenever `line` is written; `exact` says
+/// whether they still have to be written back after it.
+@derive(Copy, Eq, Show)
+pub struct Axis { pub line: i64 = 0, pub point: i64 = 0, pub fixed: f64 = 0.0, pub exact: bool = true }
+
+pub fn Axis.moves(a: Axis) -> bool { a.line != 0 || a.point != 0 || a.fixed != 0.0 }
+pub fn Axis.from_line(line: i64) -> Axis { Axis { line, point: line * 8, fixed: line.to_f64(), exact: false } }
+
+@derive(Copy, Eq, Show)
+pub struct Wheel {
+    pub v: Axis = Axis {}
+    pub h: Axis = Axis {}
+    pub flags: u64 = 0
+    pub continuous: bool = false
+    pub momentum: i64 = 0
+    pub phase: i64 = 0
+    pub count: i64 = 0
+    pub tag: i64 = 0
+}
+
+pub fn Wheel.vertical_only(w: Wheel) -> bool { w.v.moves() && !w.h.moves() }
+
+/// Discrete events are wheels. A continuous one is a wheel only without any gesture phase, which is how some
+/// mouse drivers report theirs.
+pub fn is_mouse(w: Wheel, since_gesture: Option<f64>) -> bool {
+    if !w.continuous { return true }
+    if w.momentum != 0 || w.phase != 0 { return false }
+    if w.count != 0 && since_gesture is .Some(s) { return s > TOUCH_GRACE_S }
+    true
+}
+
+pub fn lines(value: i64) -> i64 { if value == 0 { DEFAULT_LINES } else { std.num.clamp(value, 1, 10) } }
+pub fn speed(value: i64) -> i64 { if value == 0 { DEFAULT_SPEED } else { std.num.clamp(value, 2, 15) } }
+
+/// Any event whose line count moves is one whole notch, however macOS accelerated it.
+pub fn discrete_ticks(a: Axis) -> f64 {
+    if a.line != 0 { return if a.line > 0 { 1.0 } else { -1.0 } }
+    if std.f64.is_finite(a.fixed) && a.fixed != 0.0 { return a.fixed }
+    a.point.to_f64() / POINTS_PER_LINE
+}
+
+pub fn continuous_ticks(fixed: f64, point: f64) -> f64 {
+    if !std.f64.is_finite(fixed) || !std.f64.is_finite(point) { return 0.0 }
+    if point != 0.0 { point / POINTS_PER_LINE } else { fixed }
+}
+
+/// At most one notch, multiplied out. A high-resolution fraction stays a fraction.
+pub fn linear_lines(ticks: f64, per_notch: i64) -> f64 {
+    if !std.f64.is_finite(ticks) || ticks == 0.0 { return 0.0 }
+    let n = std.f64.min(std.f64.abs(ticks), 1.0) * lines(per_notch).to_f64()
+    if ticks < 0.0 { -n } else { n }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Linear { pub axis: Axis, pub carry: f64 }
+
+pub fn linear(a: Axis, continuous: bool, per_notch: i64, times: i64, carry: f64) -> Linear {
+    let ticks = if continuous { continuous_ticks(a.fixed, a.point.to_f64()) } else { discrete_ticks(a) }
+    let want = linear_lines(ticks, per_notch) * times.to_f64()
+    let kept = core.glide.carry(carry, want)
+    if continuous {
+        let px = core.glide.whole_pixels(want * POINTS_PER_LINE, kept * POINTS_PER_LINE)
+        let n = px.whole / POINTS_PER_LINE
+        return Linear { axis: Axis { line: std.f64.trunc(n).to_i64(), point: px.whole.to_i64(), fixed: n }, carry: px.carry / POINTS_PER_LINE }
+    }
+    let px = core.glide.whole_pixels(want, kept)
+    Linear { axis: Axis.from_line(px.whole.to_i64()), carry: px.carry }
+}
+
+/// Turns a vertical tick sideways and consumes the key, so the app below can't redirect it again.
+pub fn redirect(mut w: Wheel, key: Key) -> bool {
+    if !key.alone(w.flags) || !w.vertical_only() { return false }
+    w.h = w.v
+    w.v = Axis.from_line(0)
+    w.flags = w.flags & ~key.flag()
+    w.tag = REDIRECT_TAG
+    true
+}
+
+/// Signs and scale for the axes the user will actually see move. Shift sends a discrete vertical tick
+/// sideways after the tap, so that tick follows the horizontal setting.
+fn scale(a: Axis, by: i64, keep: bool) -> Axis {
+    if !a.moves() || by == 1 { return a }
+    let line = std.num.clamp(a.line * by, -32768, 32767)
+    if !(keep || a.line == 0) { return Axis.from_line(line) }
+    Axis {
+        line
+        point: std.num.clamp(a.point * by, -2147483648, 2147483647)
+        fixed: a.fixed * by.to_f64()
+        exact: a.exact
+    }
+}
+
+pub fn direct(mut w: Wheel, flip_v: bool, flip_h: bool, times: i64) {
+    let shifted = !w.continuous && (w.flags & SHIFT) != 0 && w.vertical_only()
+    let keep = times != 1 || w.continuous || w.tag == REDIRECT_TAG
+    let v = if shifted { flip_h } else { flip_v }
+    w.v = scale(w.v, if v { -times } else { times }, keep)
+    w.h = scale(w.h, if flip_h { -times } else { times }, keep)
+}
+
+/// Settings resolved once when they change, so a tick reads no preferences.
+@derive(Copy, Eq, Show)
+pub struct Prefs {
+    pub flip_v: bool = false
+    pub flip_h: bool = false
+    pub sideways: Option<Key> = .None
+    pub zoom: Option<Key> = .None
+    /// Lines per notch; 0 is off.
+    pub linear: i64 = 0
+    pub fast: Option<Key> = .None
+    pub times: i64 = 3
+}
+pub fn Prefs.directs(p: Prefs) -> bool { p.flip_v || p.flip_h || p.sideways.is_some() || p.zoom.is_some() }
+pub fn Prefs.wanted(p: Prefs) -> bool { p.directs() || p.linear != 0 || p.fast.is_some() }
+
+/// What the tap knows about the spot under the pointer.
+@derive(Copy)
+pub struct Spot {
+    pub no_direction: bool = false
+    pub no_linear: bool = false
+    pub no_speed: bool = false
+    pub own_window: bool = false
+}
+
+/// Whether `spot.own_window` can matter, so the window lookup is skipped for ordinary ticks.
+pub fn asks_window(w: Wheel, p: Prefs) -> bool {
+    held(p.sideways, w.flags) || held(p.zoom, w.flags) || held(p.fast, w.flags)
+}
+fn held(k: Option<Key>, flags: u64) -> bool { if k is .Some(key) { key.alone(flags) } else { false } }
+
+pub fn zoom_amount(a: Axis) -> Option<f64> {
+    if a.point != 0 { return .Some(a.point.to_f64()) }
+    if a.fixed != 0.0 { return .Some(a.fixed) }
+    if a.line != 0 { .Some(a.line.to_f64()) } else { .None }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    /// Deliver `Wheel` as it now stands.
+    Pass
+    Drop
+    Zoom { delta: f64, key: Key }
+}
+
+@derive(Copy)
+pub struct Carry { pub v: f64 = 0.0, pub h: f64 = 0.0 }
+
+/// The whole raw-wheel path for one event already known to be a local mouse wheel.
+pub fn apply(mut w: Wheel, p: Prefs, spot: Spot, mut carry: Carry) -> Verdict {
+    let directs = p.directs() && !spot.no_direction
+    if directs && p.zoom is .Some(key) && key.alone(w.flags) {
+        let v = zoom_amount(w.v)
+        let amount = if v.is_some() { v } else { zoom_amount(w.h) }
+        if amount is .Some(d) {
+            // Our own panels decline zoom but keep their ordinary wheel path.
+            if !spot.own_window {
+                let flip = if v.is_some() { p.flip_v } else { p.flip_h }
+                return .Zoom { delta: if flip { -d } else { d }, key }
+            }
+        }
+    }
+    let sideways: Option<Key> = if directs { p.sideways } else { .None }
+    let times: i64 = 1
+    if p.fast is .Some(key) && key.alone(w.flags) && !spot.no_speed && !spot.own_window {
+        // The sideways key wins on a vertical tick when both features use the same one.
+        let free = if sideways is .Some(s) { s != key } else { true }
+        if w.h.moves() || (w.v.moves() && free) {
+            times = p.times
+            w.flags = w.flags & ~key.flag()
+        }
+    }
+    let control_redirects = sideways == .Some(Key.Control) && Key.Control.alone(w.flags) && w.vertical_only() && !spot.own_window
+    let native_zoom = (w.flags & CONTROL) != 0 && !control_redirects
+    if p.linear != 0 && !native_zoom && !spot.no_linear {
+        let v = linear(w.v, w.continuous, p.linear, times, carry.v)
+        let h = linear(w.h, w.continuous, p.linear, times, carry.h)
+        carry = Carry { v: v.carry, h: h.carry }
+        if (w.v.moves() || w.h.moves()) && !v.axis.moves() && !h.axis.moves() { return .Drop }
+        if w.v.moves() { w.v = v.axis }
+        if w.h.moves() { w.h = h.axis }
+        times = 1
+    } else {
+        carry = Carry {}
+    }
+    if directs || times != 1 {
+        if !spot.own_window && sideways is .Some(key) { let _ = redirect(mut w, key) }
+        direct(mut w, directs && p.flip_v, directs && p.flip_h, times)
+    }
+    .Pass
+}
