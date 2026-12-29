@@ -1,0 +1,87 @@
+/// System readings in the menu and the menu bar.
+namespace app
+
+fn want(a: App) -> mac.Want needs { mac.Mac } {
+    if a.open.ok() { return mac.ALL }
+    mac.Want {
+        cpu: core.settings.on("menuBarCPU"), gpu: core.settings.on("menuBarGPU"), memory: core.settings.on("menuBarMemory"), net: core.settings.on("menuBarNetwork")
+        io: core.settings.on("menuBarDiskActivity"), space: core.settings.on("menuBarDiskUsage")
+        battery: core.settings.on("menuBarBattery") || core.settings.on("menuBarBatteryTime") || core.settings.on("menuBarPower")
+        temps: core.settings.on("menuBarCPUTemperature") || core.settings.on("menuBarGPUTemperature") || core.settings.on("menuBarBatteryTemperature") || core.settings.on("menuBarPower") || core.settings.on("menuBarFanSpeed")
+    }
+}
+/// Reads only while something shows it.
+fn sync_meter(mut a: App) needs { mac.Mac } {
+    let shown = a.open.ok()
+    for t in core.settings.metrics() { if core.settings.on(t.key) { shown = true } }
+    let pace = if shown { core.settings.monitor_seconds().to_f64() } else { 0.0 }
+    a.meter.set(pace, pace / 10.0, a.target, c"meter:")
+    if shown { measure(mut a) } else { a.latest = mac.Reading {} }
+}
+fn measure(mut a: App) needs { mac.Mac } {
+    let w = want(a)
+    a.latest = a.monitor.read(w)
+    if a.open.ok() {
+        let i: i64 = 0
+        for s in readings(a.latest) {
+            mac.menu_retitle(a.open, i, s)
+            i += 1
+        }
+    }
+}
+
+fn share(x: Option<f64>) -> str { if x is .Some(v) { core.monitor.percent(v) } else { "–" } }
+fn heat(x: Option<f64>) -> str { if x is .Some(v) { core.monitor.celsius(v) } else { "–" } }
+fn speed(x: Option<f64>) -> str { if x is .Some(v) { core.monitor.rate(v, ".") } else { "–" } }
+fn size(n: u64) -> str { core.monitor.disk_bytes(n, ".") }
+fn fans(t: mac.Temps) -> str {
+    let out = ""
+    for f in t.fans { out.push("${if out == "" { "" } else { " / " }}${std.f64.round(f).to_i64()}") }
+    if out == "" { "–" } else { "$out rpm" }
+}
+
+/// Always the same number of lines, so an open menu can be updated in place.
+fn readings(r: mac.Reading) -> Vec<str> {
+    let memory = if r.memory is .Some(m) { "${core.monitor.bytes(m.used.to_f64(), ".")} of ${core.monitor.bytes(m.total.to_f64(), ".")}" } else { "–" }
+    let battery = if r.battery is .Some(b) { "${b.percent}%${if b.charging { ", charging" } else if b.plugged { ", plugged in" } else { "" }}${if b.left is .Some(t) { ", $t left" } else { "" }} · ${b.cycles} cycles · ${core.monitor.percent(b.health / 100.0)} health" } else { "–" }
+    [
+        "CPU  ${share(r.cpu)}  ·  ${heat(r.temps.cpu)}"
+        "GPU  ${share(r.gpu)}  ·  ${heat(r.temps.gpu)}"
+        "Memory  $memory${if r.pressure >= 4 { "  ·  very low" } else if r.pressure >= 2 { "  ·  low" } else { "" }}"
+        "Swap  ${core.monitor.bytes(r.swap.to_f64(), ".")}"
+        "Network  ↓ ${speed(r.down)}  ↑ ${speed(r.up)}"
+        "Disk  read ${speed(r.disk_read)}  write ${speed(r.disk_write)}"
+        "Disk space  ${size(r.disk_free)} free of ${size(r.disk_total)}"
+        "Battery  $battery"
+        "Power  ${if r.temps.watts is .Some(w) { core.monitor.watts(w, ".") } else { "–" }}"
+        "Fans  ${fans(r.temps)}"
+        "Up  ${core.monitor.uptime(r.uptime)}"
+    ]
+}
+
+/// The chosen readings on one line.
+fn bar_text(r: mac.Reading) -> str needs { mac.Mac } {
+    let out = ""
+    for t in core.settings.metrics() {
+        if !core.settings.on(t.key) { continue }
+        let s = match t.key {
+            "menuBarCPU" => "CPU ${share(r.cpu)}"
+            "menuBarCPUTemperature" => "CPU ${heat(r.temps.cpu)}"
+            "menuBarGPU" => "GPU ${share(r.gpu)}"
+            "menuBarGPUTemperature" => "GPU ${heat(r.temps.gpu)}"
+            "menuBarMemory" => "MEM ${if r.memory is .Some(m) { core.monitor.percent(m.used.to_f64() / m.total.to_f64()) } else { "–" }}"
+            "menuBarBattery" => if r.battery is .Some(b) { "BAT ${b.percent}%" } else { "" }
+            "menuBarBatteryTime" => if r.battery is .Some(b) { b.left.clone() ?? "" } else { "" }
+            "menuBarBatteryTemperature" => "BAT ${heat(r.temps.battery)}"
+            "menuBarNetwork" => "↓ ${speed(r.down)} ↑ ${speed(r.up)}"
+            "menuBarDiskUsage" => if r.disk_total > 0 { "SSD ${core.monitor.percent(1.0 - r.disk_free.to_f64() / r.disk_total.to_f64())}" } else { "" }
+            "menuBarDiskActivity" => "R ${speed(r.disk_read)} W ${speed(r.disk_write)}"
+            "menuBarPower" => if r.temps.watts is .Some(w) { core.monitor.watts(w, ".") } else { "" }
+            _ => if r.temps.fans.is_empty() { "" } else { fans(r.temps) }
+        }
+        if s == "" { continue }
+        if out != "" { out.push("  ") }
+        out.push(s)
+    }
+    out
+}

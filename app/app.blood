@@ -2,89 +2,56 @@
 namespace app
 
 extern service Hooks {
-    @c_symbol("bl_choose") fn choose() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
-    @c_symbol("bl_open") fn open() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
-    @c_symbol("bl_poll") fn poll() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
+    @c_symbol("bl_message") fn message() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
     @c_symbol("bl_running") fn running() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj, mac.Obj, mac.Obj, u64) -> ()>;
-    @c_symbol("bl_event") fn event() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
+    @c_symbol("bl_power") fn power() -> std.ffi.CFn<fn(u64) -> ()>;
+    @c_symbol("bl_sound") fn sound() -> std.ffi.CFn<fn(u32, u32, u64, u64) -> i32>;
+    @c_symbol("bl_hotkey") fn hotkey() -> std.ffi.CFn<fn(mac.Obj, mac.Obj, u64) -> i32>;
 }
 
 linear struct App {
     menu: mac.Obj
+    item: mac.Obj
     target: mac.Obj
+    /// What the menu bar item shows now, so it is only redrawn when that changes.
+    shown: str = ""
+    /// A problem to mention at the top of the menu until it is next opened.
+    note: str = ""
     input: Option<mac.Input>
     /// Looks for a permission change or a refused tap. Runs only while one of those is awaited.
-    timer: mac.Obj
-    timer_s: f64
+    poll: Timer = Timer {}
     /// False while another user's session is on screen; the taps are handed back until it returns.
-    here: bool
-    trusted: bool
+    here: bool = true
+    trusted: bool = false
+    keys: Vec<mac.Obj> = []
+    awake: Awake = Awake {}
+    monitor: mac.Monitor
+    latest: mac.Reading = mac.Reading {}
+    meter: Timer = Timer {}
+    /// The System submenu while it is open.
+    open: mac.Obj = mac.NIL
+    clip: Timer = Timer {}
+    copies: i64 = 0
+    cleaning: bool = false
+    sound: Sound = Sound {}
 }
 
-fn option_title(v: core.settings.Values, i: u64) -> str {
-    match v { .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
-}
-fn option_count(v: core.settings.Values) -> u64 {
-    match v { .Keys { keys, .. } => keys.len(), .Range { lo, hi, by, .. } => ((hi - lo) / by + 1).to_u64() }
-}
-fn option_value(v: core.settings.Values, i: u64) -> str {
-    match v { .Keys { keys, .. } => core.settings.key_name(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
-}
-
-fn fill_group(m: mac.Obj, target: mac.Obj, g: core.settings.Group, running: Vec<mac.App>) needs { mac.Rt, core.settings.Store } {
-    for t in g.toggles {
-        let on = core.settings.on(t.key)
-        let _ = mac.menu_item(m, t.title, target, "toggle|${t.key}", on)
-        if !on { continue }
-        for c in core.settings.choices() {
-            if c.owner != t.key { continue }
-            let now = core.settings.chosen(c)
-            let sub = mac.menu(c.title)
-            for o in 0..option_count(c.values) {
-                let _ = mac.menu_item(sub, option_title(c.values, o), target, "set|${c.key}|${option_value(c.values, o)}", now == .Some(o))
-            }
-            mac.menu_sub(mac.menu_item(m, "    ${c.title}", mac.NIL, "", false), sub)
-        }
-        if t.skip != "" { fill_skips(m, target, t.skip, running) }
-    }
-}
-
-/// Every listed app, open or not, then the other open ones.
-fn fill_skips(m: mac.Obj, target: mac.Obj, key: str, running: Vec<mac.App>) needs { mac.Rt, core.settings.Store } {
-    let listed = core.settings.Store.list(key)
-    let sub = mac.menu("Leave these apps alone")
-    for id in listed {
-        let name = id.clone()
-        for a in running { if a.id == id { name = a.name.clone() } }
-        let _ = mac.menu_item(sub, name, target, "skip|$key|$id", true)
-    }
-    for a in running { if !listed.contains(a.id) { let _ = mac.menu_item(sub, a.name, target, "skip|$key|${a.id}", false) } }
-    mac.menu_sub(mac.menu_item(m, "    Leave these apps alone", mac.NIL, "", false), sub)
-}
-
-fn fill_menu(a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
-    mac.menu_clear(a.menu)
-    if !mac.trusted() {
-        let _ = mac.menu_item(a.menu, "Allow Accessibility to use these features…", a.target, "trust", false)
-        mac.menu_line(a.menu)
-    }
-    let running = mac.regular_apps()
-    for g in core.settings.groups() {
-        let sub = mac.menu(g.title)
-        fill_group(sub, a.target, g, running)
-        mac.menu_sub(mac.menu_item(a.menu, g.title, mac.NIL, "", false), sub)
-    }
-    mac.menu_line(a.menu)
-    let _ = mac.menu_item(a.menu, "Quit Bloodissant", a.target, "quit", false)
+/// A timer that is replaced only when its pace changes.
+struct Timer { t: mac.Obj = mac.NIL, seconds: f64 = 0.0 }
+fn Timer.set(mut t: Timer, seconds: f64, tolerance: f64, target: mac.Obj, method: std.ffi.CStr) needs { mac.Mac } {
+    if t.seconds == seconds { return }
+    mac.timer_stop(t.t)
+    t.t = if seconds > 0.0 { mac.every(seconds, tolerance, target, method) } else { mac.NIL }
+    t.seconds = seconds
 }
 
 /// Whether any feature has an app to leave alone.
-fn any_listed() -> bool needs { core.settings.Store } {
+fn any_listed() -> bool needs { mac.Mac } {
     for g in core.settings.groups() { for t in g.toggles { if t.skip != "" && !core.settings.Store.list(t.skip).is_empty() { return true } } }
     false
 }
 
-fn config() -> mac.Config needs { mac.Rt, core.settings.Store } {
+fn config() -> mac.Config needs { mac.Mac } {
     let running: Vec<core.apps.Running> = if any_listed() { mac.running() } else { [] }
     mac.Config {
         wheel: core.settings.wheel(), glide: core.settings.feel()
@@ -93,7 +60,7 @@ fn config() -> mac.Config needs { mac.Rt, core.settings.Store } {
 }
 
 /// Starts, updates or stops the input thread to match the settings, the permission and the session.
-fn sync(mut a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
+fn sync_input(mut a: App) needs { mac.Mac } {
     let c = config()
     let wanted = c.wanted()
     a.trusted = mac.trusted()
@@ -112,123 +79,204 @@ fn sync(mut a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
     stop_input(std.mem.replace(mut a.input, move next))
     let broken = if a.input is .Some(i) { i.broken() } else { run }
     // Waiting for a grant needs a quick look; keeping one needs a rare one, and nothing on needs none.
-    watch(mut a, if !wanted || !a.here { 0.0 } else if a.trusted && !broken { 60.0 } else { 2.5 })
+    let pace = if !wanted || !a.here { 0.0 } else if a.trusted && !broken { 60.0 } else { 2.5 }
+    a.poll.set(pace, pace / 5.0, a.target, c"poll:")
 }
-
-fn watch(mut a: App, seconds: f64) needs { mac.Rt } {
-    if a.timer_s == seconds { return }
-    mac.timer_stop(a.timer)
-    a.timer = if seconds > 0.0 { mac.every(seconds, seconds / 5.0, a.target, c"poll:") } else { mac.NIL }
-    a.timer_s = seconds
-}
-
-fn stop_input(move w: Option<mac.Input>) needs { mac.Ev } {
+fn stop_input(move w: Option<mac.Input>) needs { mac.Mac } {
     if move w is .Some(i) { mac.input_stop(move i) }
 }
 
-fn act(command: str) needs { mac.Rt, mac.Ev, core.settings.Store } {
-    let f = command.split("|")
-    if f[0] == "trust" { let _ = mac.ask_trust() }
-    if f[0] == "toggle" { mac.save_flag(f[1], !core.settings.on(f[1])) }
-    if f[0] == "set" {
-        let n: Option<i64> = try std.num.parse_i64(f[2])
-        if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], f[2]) }
-    }
-    if f[0] == "skip" {
-        let list = core.settings.Store.list(f[1])
-        let kept: Vec<str> = []
-        for id in list { if id != f[2] { kept.push(id.clone()) } }
-        if kept.len() == list.len() { kept.push(f[2].clone()) }
-        mac.save_list(f[1], kept)
+/// Registers the shortcuts that are on. One that another app holds is mentioned in the menu.
+fn sync_keys(mut a: App) needs { mac.Mac } {
+    for k in a.keys { mac.hotkey_drop(k) }
+    a.keys = []
+    let id: u32 = 0
+    for h in core.shortcut.hotkeys() {
+        if core.settings.on(h.on) {
+            let s = core.settings.hotkey(h)
+            let k = mac.hotkey(s, id)
+            if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+        }
+        id += 1
     }
 }
 
-@c_fn("bl_choose")
-pub fn choose(this: mac.Obj, _cmd: mac.Sel, sender: mac.Obj) {
-    provide { mac.Rt, mac.Ev, mac.Defaults } {
-        let id = mac.state_of(this)
-        let command = mac.command_of(sender)
-        let a = std.hot.box_take<App>(id)
-        if command == "quit" {
-            // Hand the taps back before the process goes, so no event waits on them.
-            stop_input(std.mem.replace(mut a.input, .None))
-        } else {
-            act(command)
-            sync(mut a)
+/// Watches the clipboard only while links are to be cleaned.
+fn sync_clip(mut a: App) needs { mac.Mac } {
+    let on = core.settings.on("urlCleanerEnabled")
+    // What was copied before the feature was turned on stays as it is.
+    if on && a.clip.seconds == 0.0 { a.copies = mac.copies(mac.clipboard()) }
+    a.clip.set(if on { 0.8 } else { 0.0 }, 0.25, a.target, c"clip:")
+}
+
+fn sync(mut a: App) needs { mac.Mac, Hooks } {
+    sync_input(mut a)
+    sync_keys(mut a)
+    sync_clip(mut a)
+    sync_awake(mut a)
+    sync_sound(mut a)
+    sync_meter(mut a)
+}
+
+/// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
+fn redraw(mut a: App) needs { mac.Mac } {
+    let symbol = if core.settings.on("micMuteActive") { "mic.slash.fill" } else if a.awake.session.awake() { "drop.circle.fill" } else { "drop.fill" }
+    let words = bar_text(a.latest)
+    let now = "$symbol $words"
+    if now == a.shown { return }
+    a.shown = now
+    mac.show(a.item, symbol, words)
+}
+
+/// Every message AppKit, a timer or another thread sends the app arrives here, named by its selector.
+@c_fn("bl_message")
+pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
+    provide { mac.Mac, Hooks } {
+        let name = mac.selector(cmd)
+        // Runs away from the main thread, so it must not touch the app's state.
+        if name == "work:" {
+            mac.on_main(this, c"done:", mac.ns(work(mac.text(arg))))
+            return
         }
+        let command = if name == "choose:" { mac.command_of(arg) } else { "" }
+        if command == "trash" {
+            // The question runs the event loop, so it is asked before the state is taken.
+            if mac.confirm("Empty the Trash?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { mac.in_background(this, c"work:", mac.ns("trash")) }
+            return
+        }
+        let id = mac.state_of(this)
+        let a = std.hot.box_take<App>(id)
+        match name {
+            "choose:" => act(mut a, command)
+            "menuNeedsUpdate:" => if arg == a.menu {
+                fill_menu(a)
+                a.note = ""
+            } else { fill_sub(mut a, arg) }
+            "menuWillOpen:" => if mac.menu_title(arg) == SYSTEM {
+                a.open = arg
+                sync_meter(mut a)
+            }
+            "menuDidClose:" => if a.open == arg {
+                a.open = mac.NIL
+                sync_meter(mut a)
+            }
+            "poll:" => {
+                let broken = if a.input is .Some(i) { i.broken() } else { true }
+                if broken || mac.trusted() != a.trusted { sync_input(mut a) }
+            }
+            "running:" => {
+                // Only the app lists care who is running.
+                if any_listed() { sync_input(mut a) }
+                if core.settings.awake().apps { look(mut a) }
+            }
+            "event:" => event(mut a, mac.notification_name(arg))
+            "awake:" => look(mut a)
+            "jiggle:" => mac.in_background(this, c"work:", mac.ns("jiggle"))
+            "meter:" => measure(mut a)
+            "clip:" => if !a.cleaning && mac.copies(mac.clipboard()) != a.copies {
+                a.cleaning = true
+                mac.in_background(this, c"work:", mac.ns("links|${a.copies}"))
+            }
+            "devices:" => mac.later(this, c"settle:", 0.25)
+            "settle:" => settle(mut a, false)
+            "place:" => settle(mut a, true)
+            "resound:" => sync_sound(mut a)
+            "hotkey:" => {
+                let list = core.shortcut.hotkeys()
+                let i = mac.unboxed(arg)
+                if i >= 0 && i.to_u64() < list.len() { act(mut a, list[i.to_u64()].command) }
+            }
+            "color:" => if arg.ok() { mac.copy_text(mac.color_text(arg, core.settings.Store.text("colorPickerFormat") ?? "hex", core.settings.on("colorPickerBareHex"))) }
+            "done:" => done(mut a, mac.text(arg))
+            _ => {}
+        }
+        redraw(mut a)
         std.hot.box_put<App>(id, move a)
         if command == "quit" { mac.quit() }
     }
 }
 
-@c_fn("bl_open")
-pub fn open(this: mac.Obj, _cmd: mac.Sel, _menu: mac.Obj) {
-    provide { mac.Rt, mac.Ev, mac.Defaults } { std.hot.with_box<App, ()>(mac.state_of(this), { a => fill_menu(a) }) }
-}
-
-@c_fn("bl_poll")
-pub fn poll(this: mac.Obj, _cmd: mac.Sel, _timer: mac.Obj) {
-    provide { mac.Rt, mac.Ev, mac.Defaults } {
-        let id = mac.state_of(this)
-        let a = std.hot.box_take<App>(id)
-        let broken = if a.input is .Some(i) { i.broken() } else { true }
-        if broken || mac.trusted() != a.trusted { sync(mut a) }
-        std.hot.box_put<App>(id, move a)
+/// The session changed hands, the screen locked or changed, or the Mac is about to sleep or woke.
+fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
+    match name {
+        "NSWorkspaceSessionDidResignActiveNotification" => { a.here = false }
+        "NSWorkspaceSessionDidBecomeActiveNotification" => { a.here = true }
+        "NSWorkspaceWillSleepNotification" => bluetooth_off()
+        "NSWorkspaceDidWakeNotification" => {
+            bluetooth_back()
+            look(mut a)
+            return
+        }
+        "NSApplicationDidChangeScreenParametersNotification" => {
+            // Displays come and go in steps, so wait for them to settle.
+            if core.settings.awake().display { mac.later(a.target, c"awake:", 0.35) }
+            return
+        }
+        "com.apple.screenIsLocked" | "com.apple.screenIsUnlocked" => {
+            a.awake.locked = name == "com.apple.screenIsLocked"
+            look(mut a)
+            return
+        }
+        _ => {}
     }
+    // This also ends a glide.
+    sync_input(mut a)
 }
 
 @c_fn("bl_running")
 pub fn running_changed(this: mac.Obj, _cmd: mac.Sel, _path: mac.Obj, _of: mac.Obj, _change: mac.Obj, _context: u64) {
-    provide { mac.Rt, mac.Ev, mac.Defaults } {
-        // Only the exception lists care who is running.
-        if !any_listed() { return }
-        let id = mac.state_of(this)
-        let a = std.hot.box_take<App>(id)
-        sync(mut a)
-        std.hot.box_put<App>(id, move a)
-    }
+    provide { mac.Mac } { mac.on_main(this, c"running:", mac.NIL) }
 }
-
-/// The session changed hands or the Mac is about to sleep. A sync also ends a glide.
-@c_fn("bl_event")
-pub fn event(this: mac.Obj, _cmd: mac.Sel, note: mac.Obj) {
-    provide { mac.Rt, mac.Ev, mac.Defaults } {
-        let id = mac.state_of(this)
-        let name = mac.notification_name(note)
-        let a = std.hot.box_take<App>(id)
-        if name == "NSWorkspaceSessionDidResignActiveNotification" { a.here = false }
-        if name == "NSWorkspaceSessionDidBecomeActiveNotification" { a.here = true }
-        sync(mut a)
-        std.hot.box_put<App>(id, move a)
+@c_fn("bl_power")
+pub fn power_changed(target: u64) {
+    provide { mac.Mac } { mac.on_main(mac.Obj { raw: target }, c"awake:", mac.NIL) }
+}
+@c_fn("bl_sound")
+pub fn sound_changed(_object: u32, _count: u32, _addresses: u64, target: u64) -> i32 {
+    provide { mac.Mac } { mac.on_main(mac.Obj { raw: target }, c"devices:", mac.NIL) }
+    0
+}
+@c_fn("bl_hotkey")
+pub fn hotkey_pressed(_call: mac.Obj, event: mac.Obj, target: u64) -> i32 {
+    provide { mac.Mac } {
+        if mac.hotkey_of(event) is .Some(i) {
+            mac.on_main(mac.Obj { raw: target }, c"hotkey:", mac.boxed(i.to_i64()))
+            0
+        } else { -9874 }
     }
 }
 
 pub fn main() {
-    provide { mac.Rt, mac.Ev, mac.Defaults, Hooks } {
+    provide { mac.Mac, Hooks } {
         let _ = mac.shared_app()
         let menu = mac.menu("Bloodissant")
-        let a = App { menu, target: mac.NIL, input: .None, timer: mac.NIL, timer_s: 0.0, here: true, trusted: false }
+        let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor() }
         let id: u64 = match std.hot.try_box_new<App>(move a) { .Ok(id) => id, .Err(b) => {
             let App { input, .. } = move b
             stop_input(move input)
             return
         } }
-        let t = mac.target(c"BLTarget", [
-            mac.Method { name: c"choose:", f: Hooks.choose() }
-            mac.Method { name: c"menuNeedsUpdate:", f: Hooks.open() }
-            mac.Method { name: c"poll:", f: Hooks.poll() }
-            mac.Method { name: c"event:", f: Hooks.event() }
-        ], Hooks.running(), id)
+        let methods: Vec<mac.Method> = []
+        for name in [c"choose:", c"work:", c"done:", c"poll:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
-        mac.set_menu(mac.status_item("drop.fill", "Bloodissant"), menu)
-        for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep"] {
-            mac.on_workspace("NSWorkspace${n}Notification", t, c"event:")
-        }
+        for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
+        mac.on_app("NSApplicationDidChangeScreenParametersNotification", t, c"event:")
+        for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
         mac.on_running(t)
+        mac.on_hotkey(Hooks.hotkey(), t.raw)
         let b = std.hot.box_take<App>(id)
+        mac.set_menu(b.item, menu)
         b.target = t
+        b.awake.locked = mac.screen_locked()
+        bluetooth_back()
         sync(mut b)
+        resume(mut b)
+        redraw(mut b)
+        let print = mac.argument(1) == "--menus"
+        if print { print_menus(mut b) }
+        if print { stop_input(std.mem.replace(mut b.input, .None)) }
         std.hot.box_put<App>(id, move b)
-        mac.run_app(1)
+        if !print { mac.run_app(1) }
     }
 }

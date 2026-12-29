@@ -1,0 +1,91 @@
+/// What the menu and the shortcuts do.
+namespace app
+
+/// Sends a job to another thread. Its result comes back through `done`.
+fn send(a: App, job: str) needs { mac.Mac } { mac.in_background(a.target, c"work:", mac.ns(job)) }
+
+fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
+    let f = command.split("|")
+    match f[0] {
+        "trust" => { let _ = mac.ask_trust() }
+        "toggle" => {
+            mac.save_flag(f[1], !core.settings.on(f[1]))
+            // Changing a rule by hand gives a session that was stopped by hand another chance.
+            if f[1].starts_with("keepAwake") { a.awake.session.held = false }
+            sync(mut a)
+        }
+        "set" => {
+            let n: Option<i64> = try std.num.parse_i64(f[2])
+            if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], f[2]) }
+            sync(mut a)
+        }
+        "skip" => {
+            let list = core.settings.Store.list(f[1])
+            let kept: Vec<str> = []
+            for id in list { if id != f[2] { kept.push(id.clone()) } }
+            if kept.len() == list.len() { kept.push(f[2].clone()) }
+            mac.save_list(f[1], kept)
+            sync(mut a)
+        }
+        "awake" => awake_command(mut a, f)
+        "sound" => sound_command(mut a, command, f)
+        "mic" => mute(mut a, !core.settings.on("micMuteActive"))
+        "paste" => {
+            if !mac.trusted() {
+                let _ = mac.ask_trust()
+                return
+            }
+            // A ⌘V shortcut would catch the paste it is about to send.
+            for k in a.keys { mac.hotkey_drop(k) }
+            a.keys = []
+            send(a, "paste")
+        }
+        "color" => mac.pick_color(a.target, c"color:")
+        "open" => mac.open_url(f[1])
+        "copy" => mac.copy_text(f[1])
+        "dark" => if mac.dark() is .Some(d) { mac.set_dark(!d) }
+        "lock" => mac.lock_screen()
+        "saver" => mac.screen_saver()
+        "quitall" => mac.quit_apps(core.settings.Store.list(KEPT), if f[1] == "others" { mac.front_app() } else { -1 })
+        "end" | "finder" | "eject" | "display" => send(a, command)
+        // Hand the taps back before the process goes, so no event waits on them.
+        "quit" => stop_input(std.mem.replace(mut a.input, .None))
+        _ => {}
+    }
+}
+
+/// Runs on another thread. Returns the job's name, with what went wrong after a `!`.
+fn work(job: str) -> str needs { mac.Mac } {
+    let f = job.split("|")
+    match f[0] {
+        "links" => "links|${mac.clean_clipboard(mac.clipboard(), std.num.parse_i64(f[1]) ?? 0, core.settings.link_rules())}"
+        "jiggle" => {
+            mac.jiggle()
+            job.clone()
+        }
+        "paste" => {
+            mac.paste_plain()
+            job.clone()
+        }
+        "finder" => if mac.set_finder_flag(f[1], f[2] == "1") { job.clone() } else { "!The Finder could not be restarted" }
+        "eject" => {
+            let bad = mac.eject_all()
+            if bad == 0 { job.clone() } else { "!${if bad == 1 { "A disk is" } else { "$bad disks are" }} still in use" }
+        }
+        "trash" => if mac.empty_trash() { job.clone() } else { "!The Trash could not be emptied" }
+        "display" => if mac.run("/usr/bin/pmset", ["displaysleepnow"]) == 0 { job.clone() } else { "!The display could not be turned off" }
+        "end" => {
+            let pid = (std.num.parse_i64(f[1]) ?? 0).to_i32()
+            if mac.end_process(pid, std.num.parse_u64(f[2]) ?? 0, f[4], f[3] == "1") { job.clone() } else { "!${f[4]} could not be ended" }
+        }
+        _ => job.clone()
+    }
+}
+fn done(mut a: App, result: str) needs { mac.Mac } {
+    if result.starts_with("!") { a.note = result[1..result.len()].clone() }
+    if result == "paste" { sync_keys(mut a) }
+    if result.starts_with("links|") {
+        a.copies = std.num.parse_i64(result[6..result.len()]) ?? a.copies
+        a.cleaning = false
+    }
+}

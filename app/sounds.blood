@@ -1,0 +1,75 @@
+/// Sound devices and microphones.
+namespace app
+
+struct Sound {
+    watching: bool = false
+    /// The devices at the last look, by direction. Only a change in these moves the default: picking a device by hand stands.
+    outputs: Vec<str> = []
+    inputs: Vec<str> = []
+}
+const MICS: str = "bloodissantMicControls"
+
+fn uids(list: Vec<core.sound.Device>) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in list { out.push(d.uid.clone()) }
+    out.sort()
+    out
+}
+
+/// Watches devices only while something depends on them.
+fn sync_sound(mut a: App) needs { mac.Mac, Hooks } {
+    let want = core.settings.on("micMuteActive") || core.settings.on("audioPriorityOutputEnabled") || core.settings.on("audioPriorityInputEnabled")
+    if want != a.sound.watching {
+        mac.watch_sound(Hooks.sound(), a.target.raw, want)
+        a.sound.watching = want
+        a.sound.outputs = uids(mac.sound_devices(false))
+        a.sound.inputs = uids(mac.sound_devices(true))
+    }
+}
+
+/// Devices changed. A new one is ranked only after macOS has had time to move to it, because where it lands depends on that.
+fn settle(mut a: App, place: bool) needs { mac.Mac } {
+    if core.settings.on("micMuteActive") { mute(mut a, true) }
+    for (input, flag, key) in [(false, "audioPriorityOutputEnabled", "audioPriorityOutputUIDs"), (true, "audioPriorityInputEnabled", "audioPriorityInputUIDs")] {
+        if !core.settings.on(flag) { continue }
+        let here = mac.sound_devices(input)
+        let list = core.settings.Store.list(key)
+        let fresh = false
+        for d in here { if !list.contains(d.uid) { fresh = true } }
+        if fresh && !place && !list.is_empty() {
+            mac.later(a.target, c"place:", 2.0)
+            continue
+        }
+        let ids = uids(here)
+        let changed = ids != (if input { a.sound.inputs.clone() } else { a.sound.outputs.clone() })
+        if input { a.sound.inputs = ids } else { a.sound.outputs = ids }
+        let now = mac.sound_now(input)
+        let order = core.sound.order(list, now, here)
+        if fresh { mac.save_list(key, order) }
+        if changed { if core.sound.preferred(order, now, here) is .Some(d) { let _ = mac.sound_use(d.id, input) } }
+    }
+}
+
+fn mute(mut a: App, on: bool) needs { mac.Mac } {
+    let saved = core.settings.Store.list(MICS)
+    if on { if !mac.mics_mute(mut saved) { a.note = "A microphone could not be muted" } } else { mac.mics_restore(mut saved) }
+    mac.save_list(MICS, saved)
+    if on != core.settings.on("micMuteActive") {
+        mac.save_flag("micMuteActive", on)
+        mac.on_main(a.target, c"resound:", mac.NIL)
+    }
+}
+
+fn sound_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    if f[1] == "next" {
+        let here = mac.sound_devices(false)
+        if core.sound.next(mac.sound_now(false), core.settings.Store.list(OUTPUTS), here) is .Some(uid) { use_device(mut a, uid, false) }
+        return
+    }
+    // A device's name for itself may contain the separator.
+    let head = f[0].len() + f[1].len() + f[2].len() + 3
+    use_device(mut a, command[head..command.len()].clone(), f[2] == "in")
+}
+fn use_device(mut a: App, uid: str, input: bool) needs { mac.Mac } {
+    for d in mac.sound_devices(input) { if d.uid == uid { if !mac.sound_use(d.id, input) { a.note = "${d.name} could not be used" } } }
+}

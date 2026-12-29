@@ -1,0 +1,253 @@
+/// What the menu shows. Each submenu is filled when it opens, so opening the menu asks for nothing it doesn't show.
+namespace app
+
+fn option_title(v: core.settings.Values, i: u64) -> str {
+    match v { .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
+}
+fn option_count(v: core.settings.Values) -> u64 {
+    match v { .Keys { keys, .. } => keys.len(), .Range { lo, hi, by, .. } => ((hi - lo) / by + 1).to_u64() }
+}
+fn option_value(v: core.settings.Values, i: u64) -> str {
+    match v { .Keys { keys, .. } => core.settings.key_name(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
+}
+
+fn fill_group(m: mac.Obj, target: mac.Obj, g: core.settings.Group, running: Vec<mac.App>) needs { mac.Mac } {
+    for t in g.toggles {
+        let on = core.settings.on(t.key)
+        let _ = mac.menu_item(m, t.title, target, "toggle|${t.key}", on)
+        if !on { continue }
+        for c in core.settings.choices() {
+            if c.owner != t.key { continue }
+            let now = core.settings.chosen(c)
+            let sub = mac.menu(c.title)
+            for o in 0..option_count(c.values) {
+                let _ = mac.menu_item(sub, option_title(c.values, o), target, "set|${c.key}|${option_value(c.values, o)}", now == .Some(o))
+            }
+            mac.menu_sub(mac.menu_item(m, "    ${c.title}", mac.NIL, "", false), sub)
+        }
+        if t.skip != "" { fill_skips(m, target, t.skip, running) }
+    }
+}
+
+/// Every listed app, open or not, then the other open ones.
+fn fill_skips(m: mac.Obj, target: mac.Obj, key: str, running: Vec<mac.App>) needs { mac.Mac } {
+    let listed = core.settings.Store.list(key)
+    let sub = mac.menu("Leave these apps alone")
+    for id in listed {
+        let name = id.clone()
+        for a in running { if a.id == id { name = a.name.clone() } }
+        let _ = mac.menu_item(sub, name, target, "skip|$key|$id", true)
+    }
+    for a in running { if !listed.contains(a.id) { let _ = mac.menu_item(sub, a.name, target, "skip|$key|${a.id}", false) } }
+    mac.menu_sub(mac.menu_item(m, "    Leave these apps alone", mac.NIL, "", false), sub)
+}
+
+/// Titles of the submenus filled on demand.
+const AWAKE: str = "Keep awake"
+const SYSTEM: str = "System"
+const DEVICES: str = "USB devices"
+const CLIPBOARD: str = "Clipboard"
+const SOUND: str = "Sound"
+const TOGGLES: str = "Quick toggles"
+const PORTS: str = "Listening ports"
+const PROCESSES: str = "Processes"
+const APPS: str = "Quit apps"
+const SHORTCUTS: str = "Shortcuts"
+const BAR: str = "Show in the menu bar"
+const WHEN: str = "Start by itself"
+
+/// Adds a submenu that is filled when it opens.
+fn add_sub(m: mac.Obj, title: str, target: mac.Obj) needs { mac.Mac } {
+    let sub = mac.menu(title)
+    mac.menu_delegate(sub, target)
+    // An empty menu doesn't open.
+    mac.menu_note(sub, "…")
+    mac.menu_sub(mac.menu_item(m, title, mac.NIL, "", false), sub)
+}
+fn add_toggles(m: mac.Obj, target: mac.Obj, list: Vec<core.settings.Toggle>) needs { mac.Mac } {
+    for t in list { let _ = mac.menu_item(m, t.title, target, "toggle|${t.key}", core.settings.on(t.key)) }
+}
+
+fn fill_menu(a: App) needs { mac.Mac } {
+    let m = a.menu
+    mac.menu_clear(m)
+    if a.note != "" {
+        mac.menu_note(m, a.note)
+        mac.menu_line(m)
+    }
+    if !mac.trusted() {
+        let _ = mac.menu_item(m, "Allow Accessibility to use these features…", a.target, "trust", false)
+        mac.menu_line(m)
+    }
+    for t in [AWAKE, SYSTEM, DEVICES] { add_sub(m, t, a.target) }
+    mac.menu_line(m)
+    for g in core.settings.groups() { add_sub(m, g.title, a.target) }
+    for t in [CLIPBOARD, SOUND, TOGGLES] { add_sub(m, t, a.target) }
+    mac.menu_line(m)
+    let _ = mac.menu_item(m, "Pick a color", a.target, "color", false)
+    for t in [APPS, PROCESSES, PORTS, SHORTCUTS] { add_sub(m, t, a.target) }
+    mac.menu_line(m)
+    let _ = mac.menu_item(m, "Quit Bloodissant", a.target, "quit", false)
+}
+
+fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
+    let t = a.target
+    let title = mac.menu_title(m)
+    mac.menu_clear(m)
+    match title {
+        x if x == AWAKE => fill_awake(a, m)
+        x if x == WHEN => {
+            for c in core.settings.awake_conditions() { let _ = mac.menu_item(m, c.title, t, "toggle|${c.key}", core.settings.on(c.key)) }
+            mac.menu_line(m)
+            mac.menu_note(m, "Chosen apps")
+            fill_picks(m, t, core.settings.AWAKE_APPS)
+        }
+        x if x == SYSTEM => {
+            for s in readings(a.latest) { mac.menu_note(m, s) }
+            mac.menu_line(m)
+            add_sub(m, BAR, t)
+        }
+        x if x == BAR => add_toggles(m, t, core.settings.metrics())
+        x if x == DEVICES => {
+            let list = mac.usb()
+            if list.is_empty() { mac.menu_note(m, "Nothing connected") }
+            for d in list { mac.menu_note(m, "${if d.name == "" { "USB device" } else { d.name }}${if d.vendor == "" { "" } else { " — ${d.vendor}" }}") }
+        }
+        x if x == CLIPBOARD => {
+            let _ = mac.menu_item(m, "Remove trackers from copied links", t, "toggle|urlCleanerEnabled", core.settings.on("urlCleanerEnabled"))
+            let _ = mac.menu_item(m, "Paste without formatting", t, "paste", false)
+        }
+        x if x == SOUND => fill_sound(a, m)
+        x if x == TOGGLES => fill_toggles(m, t)
+        x if x == PORTS => {
+            let list = mac.ports()
+            if list.is_empty() { mac.menu_note(m, "Nothing is listening") }
+            for p in list {
+                let sub = mac.menu(p.name)
+                if p.url() is .Some(u) { let _ = mac.menu_item(sub, "Open in browser", t, "open|$u", false) }
+                let _ = mac.menu_item(sub, "Copy address", t, "copy|${p.address}", false)
+                add_end(sub, t, p.pid, p.started, p.name)
+                mac.menu_sub(mac.menu_item(m, "${p.port}  ${p.name}${if p.open() { "  · open to the network" } else { "" }}", mac.NIL, "", false), sub)
+            }
+        }
+        x if x == PROCESSES => {
+            let n: u64 = 0
+            for p in mac.processes() {
+                if n == 25 { break }
+                n += 1
+                let sub = mac.menu(p.name)
+                add_end(sub, t, p.pid, p.started, p.name)
+                mac.menu_sub(mac.menu_item(m, "${p.name}  ${core.monitor.bytes(p.memory.to_f64(), ".")}", mac.NIL, "", false), sub)
+            }
+        }
+        x if x == APPS => {
+            let _ = mac.menu_item(m, "Quit all", t, "quitall|all", false)
+            let _ = mac.menu_item(m, "Quit all except the front app", t, "quitall|others", false)
+            mac.menu_line(m)
+            mac.menu_note(m, "Always keep open")
+            fill_picks(m, t, KEPT)
+        }
+        x if x == SHORTCUTS => for h in core.shortcut.hotkeys() { let _ = mac.menu_item(m, "${h.title}  ${core.settings.hotkey(h).title()}", t, "toggle|${h.on}", core.settings.on(h.on)) }
+        _ => {
+            let running = mac.regular_apps()
+            for g in core.settings.groups() { if g.title == title { fill_group(m, t, g, running) } }
+        }
+    }
+}
+const KEPT: str = "quitAppsKeptApps"
+
+fn add_end(m: mac.Obj, target: mac.Obj, pid: i32, started: u64, name: str) needs { mac.Mac } {
+    if started == 0 || core.ports.protected(pid, 0, name) { return }
+    let _ = mac.menu_item(m, "Quit process $pid", target, "end|$pid|$started|0|$name", false)
+    let _ = mac.menu_item(m, "Force quit process $pid", target, "end|$pid|$started|1|$name", false)
+}
+/// Apps to choose for a list: the listed ones first, then the other open ones.
+fn fill_picks(m: mac.Obj, target: mac.Obj, key: str) needs { mac.Mac } {
+    let listed = core.settings.Store.list(key)
+    let running = mac.regular_apps()
+    for id in listed {
+        let name = id.clone()
+        for a in running { if a.id == id { name = a.name.clone() } }
+        let _ = mac.menu_item(m, name, target, "skip|$key|$id", true)
+    }
+    for a in running { if !listed.contains(a.id) { let _ = mac.menu_item(m, a.name, target, "skip|$key|${a.id}", false) } }
+}
+
+fn span(minutes: i64) -> str { if minutes == 0 { "Until I stop it" } else if minutes < 60 { "$minutes minutes" } else if minutes == 60 { "1 hour" } else { "${minutes / 60} hours" } }
+fn fill_awake(a: App, m: mac.Obj) needs { mac.Mac } {
+    let t = a.target
+    let s = a.awake.session
+    if s.on {
+        let end = if s.until is .Some(e) { "until ${mac.clock_text(e)}" } else if s.by == .Rule { "while its conditions hold" } else { "until you stop it" }
+        mac.menu_note(m, if s.paused { "Paused while the screen is locked" } else { "Awake $end" })
+        let _ = mac.menu_item(m, "Stop", t, "awake|stop", false)
+        if s.until.is_some() { let _ = mac.menu_item(m, "Add 30 minutes", t, "awake|extend|30", false) }
+        mac.menu_line(m)
+    }
+    for d in core.awake.DURATIONS { let _ = mac.menu_item(m, span(d), t, "awake|start|$d", false) }
+    mac.menu_line(m)
+    add_toggles(m, t, core.settings.awake_toggles())
+    let limit = core.settings.awake().limit
+    let sub = mac.menu("Stop on battery at")
+    for l in core.awake.LIMITS { let _ = mac.menu_item(sub, if l == 0 { "Never" } else { "$l%" }, t, "set|batteryLimitPercent|$l", l == limit) }
+    mac.menu_sub(mac.menu_item(m, "Stop on battery at", mac.NIL, "", false), sub)
+    add_sub(m, WHEN, t)
+    mac.menu_line(m)
+    let _ = mac.menu_item(m, "Turn Bluetooth off while the Mac sleeps", t, "toggle|bluetoothSleepEnabled", core.settings.on("bluetoothSleepEnabled"))
+    if core.settings.on("bluetoothSleepEnabled") { let _ = mac.menu_item(m, "    Turn it back on after", t, "toggle|bluetoothSleepRestoreOnWake", core.settings.on("bluetoothSleepRestoreOnWake")) }
+}
+
+fn fill_sound(a: App, m: mac.Obj) needs { mac.Mac } {
+    let t = a.target
+    for (input, title) in [(false, "Output"), (true, "Input")] {
+        mac.menu_note(m, title)
+        let now = mac.sound_now(input)
+        let side = if input { "in" } else { "out" }
+        for d in mac.sound_devices(input) { let _ = mac.menu_item(m, d.name, t, "sound|use|$side|${d.uid}", d.uid == now) }
+        mac.menu_line(m)
+    }
+    let _ = mac.menu_item(m, "Mute microphones", t, "mic", core.settings.on("micMuteActive"))
+    let _ = mac.menu_item(m, "Next chosen output", t, "sound|next", false)
+    let sub = mac.menu("Outputs to go through")
+    let chosen = core.settings.Store.list(OUTPUTS)
+    for d in mac.sound_devices(false) { let _ = mac.menu_item(sub, d.name, t, "skip|$OUTPUTS|${d.uid}", chosen.contains(d.uid)) }
+    mac.menu_sub(mac.menu_item(m, "Outputs to go through", mac.NIL, "", false), sub)
+    mac.menu_line(m)
+    let _ = mac.menu_item(m, "Keep the best output when devices change", t, "toggle|audioPriorityOutputEnabled", core.settings.on("audioPriorityOutputEnabled"))
+    let _ = mac.menu_item(m, "Keep the best input when devices change", t, "toggle|audioPriorityInputEnabled", core.settings.on("audioPriorityInputEnabled"))
+}
+const OUTPUTS: str = "soundOutputSwitcherDeviceUIDs"
+
+fn fill_toggles(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
+    if mac.dark() is .Some(d) { let _ = mac.menu_item(m, "Dark mode", t, "dark", d) }
+    let hidden = mac.finder_flag("AppleShowAllFiles", false)
+    let icons = mac.finder_flag("CreateDesktop", true)
+    let _ = mac.menu_item(m, "Show hidden files", t, "finder|AppleShowAllFiles|${if hidden { "0" } else { "1" }}", hidden)
+    let _ = mac.menu_item(m, "Show desktop icons", t, "finder|CreateDesktop|${if icons { "0" } else { "1" }}", icons)
+    mac.menu_line(m)
+    let n = mac.eject_count()
+    if n > 0 { let _ = mac.menu_item(m, if n == 1 { "Eject 1 disk" } else { "Eject $n disks" }, t, "eject", false) }
+    let _ = mac.menu_item(m, "Empty the Trash…", t, "trash", false)
+    let _ = mac.menu_item(m, "Lock the screen", t, "lock", false)
+    let _ = mac.menu_item(m, "Turn the display off", t, "display", false)
+    let _ = mac.menu_item(m, "Start the screen saver", t, "saver", false)
+}
+
+/// Fills every menu and prints it, for checking the app without clicking through it.
+fn print_menus(mut a: App) needs { mac.Mac } {
+    // Rates need a reading to start from.
+    a.latest = a.monitor.read(mac.ALL)
+    mac.pause(1000000)
+    a.latest = a.monitor.read(mac.ALL)
+    fill_menu(a)
+    print_menu(mut a, a.menu, "")
+}
+fn print_menu(mut a: App, m: mac.Obj, indent: str) needs { mac.Mac } {
+    for i in 0..mac.count_items(m) {
+        let (title, on, sub) = mac.menu_look(m, i)
+        mac.print("$indent${if on { "✓ " } else { "" }}$title")
+        if !sub.ok() { continue }
+        if mac.menu_filled_later(sub) { fill_sub(mut a, sub) }
+        print_menu(mut a, sub, "$indent    ")
+    }
+}

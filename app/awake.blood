@@ -1,0 +1,130 @@
+/// Keep awake, and Bluetooth while the Mac sleeps.
+namespace app
+
+struct Awake {
+    session: core.awake.Session = core.awake.Session {}
+    minutes: i64 = 0
+    hold: mac.Hold = mac.Hold {}
+    locked: bool = false
+    /// Looks again when a session is due to end, and now and then while a battery limit applies.
+    timer: Timer = Timer {}
+    jiggle: Timer = Timer {}
+    power: mac.Obj = mac.NIL
+}
+
+/// Reads only what the rules ask about.
+fn seen(a: App, r: core.awake.Rules) -> core.awake.Seen needs { mac.Mac } {
+    let out = core.awake.Seen { now: mac.now(), locked: a.awake.locked }
+    if r.power || r.limit > 0 {
+        if mac.power_source() is .Some((plugged, percent)) {
+            out.plugged = .Some(plugged)
+            out.percent = percent
+        }
+    }
+    if r.display { out.display = mac.external_display() }
+    if r.apps {
+        let list = core.settings.Store.list(core.settings.AWAKE_APPS)
+        for app in mac.running() { if !app.names.is_empty() { if list.contains(app.names[0]) { out.apps = true } } }
+    }
+    out
+}
+
+fn sync_awake(mut a: App) needs { mac.Mac, Hooks } {
+    let power = core.settings.awake().power
+    if power && !a.awake.power.ok() { a.awake.power = mac.watch_power(Hooks.power(), a.target.raw) }
+    if !power && a.awake.power.ok() {
+        mac.unwatch_power(a.awake.power)
+        a.awake.power = mac.NIL
+    }
+    look(mut a)
+}
+
+/// Looks at the conditions again and does what they say.
+fn look(mut a: App) needs { mac.Mac } {
+    let r = core.settings.awake()
+    // With no session and no rule there is nothing to decide.
+    if a.awake.session.on || r.power || r.display || r.apps {
+        let before = a.awake.session.by
+        let on = a.awake.session.on
+        let ended = a.awake.session.step(r, seen(a, r))
+        if ended.is_some() || (on && before != a.awake.session.by) { mac.drop_key(SESSION) }
+        if ended == .Some(core.awake.End.Battery) { a.note = "Keep awake stopped to save the battery" }
+    }
+    apply(mut a, r)
+}
+const SESSION: str = "keepAwakeSessionEnd"
+
+fn apply(mut a: App, r: core.awake.Rules) needs { mac.Mac } {
+    let awake = a.awake.session.awake()
+    if !a.awake.hold.set(awake, !core.settings.on("keepAwakeAllowDisplaySleep")) {
+        a.note = "macOS refused to keep the Mac awake"
+        let _ = a.awake.hold.set(false, false)
+        a.awake.session.stop(r, seen(a, r))
+        mac.drop_key(SESSION)
+    }
+    let pace: f64 = if awake && r.limit > 0 && mac.power_source().is_some() { 30.0 } else { 0.0 }
+    if a.awake.session.wake(r) is .Some(t) {
+        let left = std.f64.max(0.05, t - mac.now())
+        if pace == 0.0 || left < pace { pace = left }
+    }
+    a.awake.timer.set(pace, if pace == 30.0 { 5.0 } else { 0.0 }, a.target, c"awake:")
+    let step = if awake && core.settings.on("keepAwakeMouseJiggleEnabled") { core.settings.jiggle_minutes().to_f64() * 60.0 } else { 0.0 }
+    a.awake.jiggle.set(step, std.f64.min(10.0, step / 10.0), a.target, c"jiggle:")
+}
+
+fn begin(mut a: App, until: Option<f64>, minutes: i64, by: core.awake.By) needs { mac.Mac } {
+    let r = core.settings.awake()
+    a.awake.minutes = minutes
+    if a.awake.session.start(r, seen(a, r), until, by).is_some() { a.note = "The battery is too low to keep the Mac awake" }
+    // Kept so the session picks up again if the app is restarted.
+    if a.awake.session.on && by == .Hand { mac.save_session(until ?? 0.0, minutes) } else { mac.drop_key(SESSION) }
+    apply(mut a, r)
+}
+fn begin_for(mut a: App, minutes: i64, by: core.awake.By) needs { mac.Mac } {
+    begin(mut a, if minutes > 0 { .Some(mac.now() + minutes.to_f64() * 60.0) } else { .None }, minutes, by)
+    if a.awake.session.on { mac.save_int("defaultDurationMinutes", minutes) }
+}
+
+fn awake_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    let r = core.settings.awake()
+    match f[1] {
+        "start" => begin_for(mut a, std.num.parse_i64(f[2]) ?? 0, .Hand)
+        "extend" => {
+            a.awake.session.extend(std.num.parse_i64(f[2]) ?? 0, mac.now())
+            if a.awake.session.by == .Hand { mac.save_session(a.awake.session.until ?? 0.0, a.awake.minutes) }
+            apply(mut a, r)
+        }
+        _ => if a.awake.session.on {
+            a.awake.session.stop(r, seen(a, r))
+            mac.drop_key(SESSION)
+            apply(mut a, r)
+        } else { begin_for(mut a, core.settings.awake_minutes(), .Hand) }
+    }
+}
+
+/// Picks up the session that was running when the app last quit, or starts one if the settings say to.
+fn resume(mut a: App) needs { mac.Mac } {
+    if a.awake.session.on { return }
+    if mac.saved_session() is .Some(end) {
+        if end == 0.0 || end > mac.now() {
+            begin(mut a, if end == 0.0 { .None } else { .Some(end) }, if end == 0.0 { 0 } else { -1 }, .Hand)
+            return
+        }
+        mac.drop_key(SESSION)
+    }
+    if core.settings.on("keepAwakeAutoStart") { begin_for(mut a, core.settings.awake_minutes(), .Launch) }
+}
+
+const OWED: str = "bluetoothSleepRestorePending"
+fn bluetooth_off() needs { mac.Mac } {
+    if !core.settings.on("bluetoothSleepEnabled") { return }
+    let on = mac.bluetooth_on()
+    mac.save_flag(OWED, on && core.settings.on("bluetoothSleepRestoreOnWake"))
+    if on { mac.bluetooth_set(false) }
+}
+/// Turns Bluetooth back on if this app turned it off, even when the feature has been switched off since.
+fn bluetooth_back() needs { mac.Mac } {
+    if !core.settings.on(OWED) { return }
+    mac.save_flag(OWED, false)
+    if !mac.bluetooth_on() { mac.bluetooth_set(true) }
+}
