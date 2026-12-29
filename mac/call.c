@@ -326,3 +326,8 @@ void *bl_shot(void *(*take)(unsigned, unsigned *, unsigned, unsigned), unsigned 
 void *CGBitmapContextGetData(void *);
 // How solid a pixel of a drawing is, from 0 to 1.
 double bl_solid(void *canvas, int row_bytes, int x, int y) { unsigned char *d = CGBitmapContextGetData(canvas); return d ? d[y * row_bytes + x * 4 + 3] / 255.0 : 1; }
+
+// Notices from the window server, for one kind of event and for certain windows.
+int bl_notice(int (*f)(unsigned, void *, unsigned, void *), unsigned wire, void *tell, unsigned event, void *to) { return f(wire, tell, event, to); }
+int bl_hear_of(int (*f)(unsigned, const unsigned *, int), unsigned wire, const unsigned *list, int n) { return f(wire, list, n); }
+unsigned bl_word(const unsigned char *data, unsigned long at) { return data ? data[at] | data[at + 1] << 8 | data[at + 2] << 16 | (unsigned)data[at + 3] << 24 : 0; }

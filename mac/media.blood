@@ -615,6 +615,7 @@ pub fn keep_list(old: Obj, new_: Obj) -> Obj needs { Rt } {
     if old.ok() { Rt.v(old, Rt.sel(c"release")) }
     if new_.ok() { Rt.o(new_, Rt.sel(c"retain")) } else { NIL }
 }
+pub fn list_item(l: Obj, i: i64) -> Obj needs { Rt } { if l.ok() && i < count(l) { at(l, i) } else { NIL } }
 pub fn list_text(l: Obj, i: u64) -> str needs { Rt } { if l.ok() && i.to_i64() < count(l) { text(at(l, i.to_i64())) } else { "" } }
 pub fn list_real(l: Obj, i: u64) -> f64 needs { Rt } { if l.ok() && i.to_i64() < count(l) { Rt.f(at(l, i.to_i64()), Rt.sel(c"doubleValue")) } else { 0.0 } }
 

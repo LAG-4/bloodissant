@@ -143,6 +143,7 @@ fn pick_apps(target: mac.Obj, key: str) -> (mac.Obj, f64, f64) needs { mac.Mac }
 /// A shortcut from a recorder: `keys|kind|where…|new`.
 fn new_keys(mut a: App, f: Vec<str>) needs { mac.Mac, Hooks } {
     let keys = f[f.len() - 1].clone()
+    leave(a)
     if keys != "keep" {
         match f[1] {
             "hot" => {

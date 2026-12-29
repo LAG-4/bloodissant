@@ -299,3 +299,16 @@ pub fn ask_to_quit(pid: i64) -> bool needs { Rt } {
     let app = app_of(pid)
     app.ok() && Rt.b(app, Rt.sel(c"terminate"))
 }
+pub fn own_pid() -> i64 needs { Ev } { Ev.getpid().to_i64() }
+pub fn app_id(pid: i64) -> str needs { Rt } { text(Rt.o(app_of(pid), Rt.sel(c"bundleIdentifier"))) }
+/// Whether an app is still there.
+pub fn app_runs(pid: i64) -> bool needs { Rt } {
+    let a = app_of(pid)
+    a.ok() && !Rt.b(a, Rt.sel(c"isTerminated"))
+}
+/// The display under the pointer, by its place in `whole`.
+pub fn pointed_display(whole: Vec<core.layout.Rect>) -> u64 needs { Rt, Win } {
+    let m = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    for k in 0..whole.len() { if m.x >= whole[k].x && m.x < whole[k].x + whole[k].w && m.y >= whole[k].y && m.y < whole[k].y + whole[k].h { return k } }
+    0
+}

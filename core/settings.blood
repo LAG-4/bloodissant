@@ -12,7 +12,7 @@ pub service Store {
 pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? starts_on(key) }
 
 /// The few switches that start on.
-fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "musicBlockPlayReplacement" | "diskImageInstallerTrashesDownload" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" | "clipboardHistoryShortcutEnabled" | "screenOCRShowCopyConfirmation" | "finderCutPasteShowHUD" | "cleanerScheduleNotify" | "appUpdatesNotify" | "appUpdatesIncludeHomebrewApps" | "appUpdatesIncludeAppStore" | "appUpdatesIncludeOnlineCatalog" | "mediaGIFLoops" | "mediaImageStripMetadata" | "mediaTextAccurate" | "wallpaperApplyAllDisplays" | "scratchpadCloseOnClickOutside" => true, _ => false } }
+fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "musicBlockPlayReplacement" | "diskImageInstallerTrashesDownload" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" | "clipboardHistoryShortcutEnabled" | "screenOCRShowCopyConfirmation" | "finderCutPasteShowHUD" | "cleanerScheduleNotify" | "appUpdatesNotify" | "appUpdatesIncludeHomebrewApps" | "appUpdatesIncludeAppStore" | "appUpdatesIncludeOnlineCatalog" | "mediaGIFLoops" | "mediaImageStripMetadata" | "mediaTextAccurate" | "wallpaperApplyAllDisplays" | "scratchpadCloseOnClickOutside" | "switcherEnabled" | "switcherTreatHiddenAppsLikeMinimized" | "switcherShowFullscreenWindows" | "switcherShowShortcutHints" => true, _ => false } }
 
 /// A switch. `skip` names its list of apps to leave alone, when it has one.
 pub struct Toggle { pub key: str, pub title: str, pub skip: str = "", pub skip_title: str = "Leave these apps alone" }
@@ -337,3 +337,31 @@ pub fn chosen(c: Choice) -> Option<u64> needs { Store } {
         }
     }
 }
+
+pub const SWITCHER: str = "switcherEnabled"
+pub const SWITCH_RULES: str = "switcherAppRules"
+fn keys_of(key: str, default: core.shortcut.Shortcut) -> core.shortcut.Shortcut needs { Store } { core.shortcut.parse(Store.text(key) ?? "") ?? default }
+/// The shortcuts of the window switcher: for apps, for the front app's windows, and for every window when that one is on.
+pub fn switch_apps() -> core.shortcut.Shortcut needs { Store } { keys_of("switcherShortcut", core.shortcut.Shortcut { code: 48, command: true }) }
+pub fn switch_front() -> core.shortcut.Shortcut needs { Store } { keys_of("switcherWindowShortcut", core.shortcut.Shortcut { code: 50, command: true }) }
+pub fn switch_windows() -> core.shortcut.Shortcut needs { Store } { keys_of("switcherAllWindowsShortcut", core.shortcut.Shortcut { code: 48, option: true }) }
+/// What the switcher lists.
+pub fn switcher() -> core.switcher.Prefs needs { Store } {
+    let p = core.switcher.Prefs {
+        bare: match Store.text("switcherWindowlessApps") ?? "" { "off" => .Off, "all" => .All, _ => .Finder }
+        minimized: match Store.text("switcherMinimizedPlacement") ?? "" { "end" => .End, "hidden" => .Hidden, _ => .Normal }
+        veiled_too: on("switcherTreatHiddenAppsLikeMinimized"), full: on("switcherShowFullscreenWindows"), merge: on("switcherMergeTabs")
+        simple: on("switcherSimpleMode"), icons: on("switcherIconRowMode"), here: on("switcherCurrentSpaceOnly")
+    }
+    for e in Store.list(SWITCH_RULES) {
+        let at: Option<u64> = try e.find("=")
+        if at is .Some(i) {
+            let id = e[0..i].trim()
+            let rule: Option<core.switcher.AppRule> = match e[i + 1..e.len()] { "showWithoutWindows" => .Some(.Always), "windowsOnly" => .Some(.Windows), "hidden" => .Some(.Never), _ => .None }
+            if rule is .Some(r) { if id != "" { p.rules.push((id, r)) } }
+        }
+    }
+    p
+}
+/// Milliseconds before the panel shows, so that a quick press never flashes it.
+pub fn switch_delay() -> i64 needs { Store } { std.num.clamp(Store.int("switcherAppearanceDelay") ?? 100, 0, 500) }

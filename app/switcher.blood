@@ -1,0 +1,678 @@
+/// The window switcher. The input thread notices its keys and sends them here; the list of windows is kept fresh on another
+/// thread, so opening the panel only has to choose from it.
+namespace app
+
+struct Turn {
+    on: bool = false
+    /// Away while the windows are being looked through.
+    census: Option<mac.Census> = .None
+    items: Vec<core.switcher.Item> = []
+    uses: core.uses.Uses = core.uses.Uses {}
+    s: Option<core.switcher.Session> = .None
+    deck: mac.Deck
+    /// The settings and the display of the session.
+    style: mac.Style = mac.Style {}
+    screen: core.layout.Rect = NOWHERE
+    /// Whether the list was ever read, is being read, and is known to be behind.
+    ready: bool = false
+    reading: bool = false
+    dirty: bool = false
+    due: bool = false
+    asks: Vec<i64> = []
+    /// Keys that came while the list was too old to start from.
+    held: bool = false
+    waits: Vec<str> = []
+    /// Counts sessions, so a late answer or timer doesn't touch the next one.
+    n: i64 = 0
+    front: i64 = 0
+    /// Told of windows by macOS; otherwise they are looked at every two seconds.
+    hears: bool = false
+    heard: Vec<i64> = []
+    look: Timer = Timer {}
+    /// W or Q waiting for its second press, and until when.
+    asked: str = ""
+    asked_until: f64 = 0.0
+    /// The row sliding under a resting pointer, and which rest it is.
+    edge: i64 = 0
+    edge_n: i64 = 0
+    /// Pictures kept: window, when, bytes.
+    kept: Vec<(i64, u64, u64)> = []
+    clock: u64 = 0
+    warm: i64 = 0
+}
+fn new_turn() -> Turn { Turn { deck: mac.new_deck() } }
+
+/// The switcher's settings for the input thread.
+fn switch_prefs() -> mac.SwitchPrefs needs { mac.Mac } {
+    // Started to be looked at, the app leaves the real ⌘⇥ alone.
+    let on = core.settings.on(core.settings.SWITCHER) && !mac.argument(1).starts_with("--")
+    mac.SwitchPrefs { on, apps: core.settings.switch_apps(), windows: core.settings.switch_front(), all: if core.settings.on("switcherAllWindowsShortcutEnabled") { .Some(core.settings.switch_windows()) } else { .None }, screens: from_top(whole_displays()) }
+}
+fn whole_displays() -> Vec<core.layout.Rect> needs { mac.Mac } {
+    let (whole, _) = mac.displays()
+    whole
+}
+/// The same frames counted down from the top of the first display, as windows are.
+fn from_top(all: Vec<core.layout.Rect>) -> Vec<core.layout.Rect> {
+    let out: Vec<core.layout.Rect> = []
+    if all.is_empty() { return out }
+    let top = all[0].y + all[0].h
+    for r in all { out.push(core.layout.Rect { x: r.x, y: top - r.y - r.h, w: r.w, h: r.h }) }
+    out
+}
+
+/// Starts or stops keeping track of windows. Called after the input thread is up to date.
+fn sync_switch(mut a: App) needs { mac.Mac } {
+    let on = (switch_prefs().on && a.input.is_some()) || mac.argument(1) == TRIAL
+    if on == a.turn.on { return }
+    a.turn.on = on
+    if !on {
+        end_turn(mut a)
+        a.turn.items = []
+        a.turn.uses = core.uses.Uses {}
+        a.turn.ready = false
+        a.turn.look.set(0.0, 0.0, a.target, c"windows:")
+        a.turn.heard = []
+        let _ = mac.hear_of([])
+        for (id, _, _) in a.turn.kept { a.turn.deck.forget(id) }
+        a.turn.kept = []
+        return
+    }
+    if !a.turn.hears { a.turn.hears = mac.hear_windows(a.target) }
+    came_forward(mut a, mac.front_app())
+    look_again(mut a, 0)
+}
+
+/// Something changed. An app's own process is asked anew when it is named.
+fn look_again(mut a: App, pid: i64) needs { mac.Mac } {
+    if !a.turn.on { return }
+    a.turn.dirty = true
+    if pid != 0 && !a.turn.asks.contains(pid) { a.turn.asks.push(pid) }
+    if a.turn.reading || a.turn.due { return }
+    a.turn.due = true
+    // Changes come in bursts.
+    mac.later(a.target, c"windows:", 0.15)
+}
+fn read_windows(mut a: App) needs { mac.Mac } {
+    a.turn.due = false
+    if a.turn.reading { return }
+    let c = std.mem.replace(mut a.turn.census, .None) ?? mac.new_census()
+    c.prepare("Bloodissant")
+    c.ask = a.turn.asks.clone()
+    c.stamp = a.turn.uses.stamp
+    a.turn.asks = []
+    a.turn.dirty = false
+    a.turn.reading = true
+    send(a, "switch|list|${std.hot.box_new_shared<mac.Census>(move c)}")
+}
+/// On another thread.
+fn switch_work(this: mac.Obj, job: str) -> str needs { mac.Mac } {
+    let f = job.split("|")
+    match f[1] {
+        "list" => {
+            let c = std.hot.box_into_inner<mac.Census>(std.num.parse_u64(f[2]) ?? 0)
+            "switch|listed|${std.hot.box_new_shared<mac.Listing>((move c).read())}"
+        }
+        "go" => {
+            mac.run_errand(this, f[2])
+            ""
+        }
+        "close" => "switch|closed|${f[4]}|${f[5]}|${mac.close_window(number(f[2]), number(f[3]))}"
+        "focus" => "switch|focused|${f[2]}|${f[3]}|${f[4]}|${mac.focus_of(number(f[2]))}"
+        "shots" => {
+            mac.take_shots(this, f[3].split(";"), number(f[2]).to_f64())
+            ""
+        }
+        _ => ""
+    }
+}
+fn switch_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("switch|") { return false }
+    let f = result.split("|")
+    match f[1] {
+        "listed" => adopt(mut a, std.hot.box_into_inner<mac.Listing>(std.num.parse_u64(f[2]) ?? 0))
+        "focused" => {
+            let t = core.uses.Turn { n: number(f[3]).to_u64(), pid: number(f[2]), focus: number(f[2]) }
+            let id = number(f[5])
+            let tries = number(f[4])
+            if id != 0 { let _ = a.turn.uses.focused(id, t) } else if tries < 3 && a.turn.uses.now == .Some(t) { mac.later_with(a.target, c"command:", mac.ns("switch|focus|${f[2]}|${f[3]}|${tries + 1}"), 0.2 * (tries + 1).to_f64()) }
+        }
+        "closed" => if number(f[3]) == a.turn.n {
+            if f[4] == "true" { gone(mut a, number(f[2])) } else {
+                if a.turn.s is .Some(x) {
+                    let s = x.clone()
+                    s.stays(number(f[2]))
+                    a.turn.s = .Some(s)
+                }
+                finish(mut a)
+            }
+        }
+        _ => {}
+    }
+    true
+}
+fn adopt(mut a: App, move l: mac.Listing) needs { mac.Mac } {
+    let mac.Listing { items, census, fronts, front, ids, apps, .. } = move l
+    a.turn.uses.settle(ids, apps, front, fronts, census.stamp)
+    a.turn.census = .Some(census)
+    a.turn.reading = false
+    if !a.turn.on { return }
+    a.turn.ready = true
+    a.turn.items = items
+    if mac.argument(1) == TRIAL { a.turn.items = only(a.turn.items, number(mac.argument(2))) }
+    let known: Vec<i64> = []
+    for i in a.turn.items { if i.id != 0 && i.pid != mac.own_pid() { known.push(i.id) } }
+    std.slice.sort(mut known)
+    if a.turn.hears && known != a.turn.heard { a.turn.hears = mac.hear_of(known) }
+    a.turn.look.set(if a.turn.hears { 0.0 } else { 2.0 }, 0.5, a.target, c"windows:")
+    a.turn.heard = known
+    let lost: Vec<i64> = []
+    for (id, _, _) in a.turn.kept { if !ids.contains(id) { lost.push(id) } }
+    for id in lost { drop_shot(mut a, id) }
+    if a.turn.s is .Some(x) {
+        let s = x.clone()
+        let left: Vec<i64> = []
+        for i in s.all { if i.id != 0 && !ids.contains(i.id) { left.push(i.id) } }
+        if s.rename(a.turn.items) {
+            a.turn.s = .Some(s)
+            show_turn(mut a, true)
+        }
+        for id in left { gone(mut a, id) }
+    }
+    if a.turn.held { go_on(mut a) }
+    if a.turn.dirty { look_again(mut a, 0) }
+}
+/// Plays back what was pressed while the list was being read.
+fn go_on(mut a: App) needs { mac.Mac } {
+    a.turn.held = false
+    let all = std.mem.replace(mut a.turn.waits, [])
+    for w in all { switch_command(mut a, w, w.split("|")) }
+}
+
+/// An app came to the front.
+fn came_forward(mut a: App, pid: i64) needs { mac.Mac } {
+    if pid <= 0 { return }
+    a.turn.front = pid
+    if a.turn.uses.activated(pid, false) is .Some(t) { if pid != mac.own_pid() { send(a, "switch|focus|$pid|${t.n}|0") } }
+    a.turn.warm += 1
+    if mac.may_look() && !core.settings.on("switcherSimpleMode") { mac.later_with(a.target, c"command:", mac.ns("switch|warm|${a.turn.warm}"), 0.9) }
+}
+/// Apps launching, quitting, hiding, showing and coming forward.
+fn app_changed(mut a: App, name: str, pid: i64) needs { mac.Mac } {
+    if !a.turn.on { return }
+    match name {
+        "NSWorkspaceDidActivateApplicationNotification" => came_forward(mut a, pid)
+        "NSWorkspaceDidTerminateApplicationNotification" => {
+            a.turn.uses.ended(pid)
+            let left: Vec<core.switcher.Item> = []
+            for i in a.turn.items { if i.pid != pid && i.owner != pid { left.push(i.clone()) } }
+            a.turn.items = left
+            if a.turn.s is .Some(x) { if had(x, pid) {
+                let s = x.clone()
+                let some = s.ended(pid)
+                a.turn.s = .Some(s)
+                if some { show_turn(mut a, true) } else { end_turn(mut a) }
+                finish(mut a)
+            } }
+        }
+        _ => {}
+    }
+    look_again(mut a, if name.ends_with("TerminateApplicationNotification") { 0 } else { pid })
+}
+fn had(s: core.switcher.Session, pid: i64) -> bool {
+    for i in s.all { if i.pid == pid { return true } }
+    false
+}
+/// A notice from the window server.
+fn window_changed(mut a: App, what: i64) needs { mac.Mac } {
+    if !a.turn.on { return }
+    let id = what & 0xFFFFFFFF
+    let owner: i64 = 0
+    for i in a.turn.items { if i.id == id && id != 0 { owner = i.owner } }
+    match what >> 32 {
+        804 => {
+            a.turn.uses.closed(id)
+            drop_shot(mut a, id)
+            let left: Vec<core.switcher.Item> = []
+            for i in a.turn.items { if i.id != id { left.push(i.clone()) } }
+            a.turn.items = left
+            if a.turn.s.is_some() { gone(mut a, id) }
+        }
+        808 => {
+            // Which one ends up with the keyboard is asked of the app, as several may be told to have it in a row.
+            if owner != 0 {
+                if a.turn.uses.now is .Some(t) { mac.later_with(a.target, c"command:", mac.ns("switch|focus|${t.pid}|${t.n}|3"), 0.1) }
+                return
+            }
+        }
+        _ => {}
+    }
+    look_again(mut a, owner)
+}
+
+fn drop_shot(mut a: App, id: i64) needs { mac.Mac } {
+    a.turn.deck.forget(id)
+    let left: Vec<(i64, u64, u64)> = []
+    for (k, at, n) in a.turn.kept { if k != id { left.push((k, at, n)) } }
+    a.turn.kept = left
+}
+fn shot_came(mut a: App, l: mac.Obj) needs { mac.Mac } {
+    let words = mac.list_text(l, 0)
+    let id = number(words[5..words.len()])
+    let image = mac.list_item(l, 1)
+    let listed = false
+    for i in a.turn.items { if i.id == id { listed = true } }
+    if !listed || !image.ok() { return }
+    a.turn.deck.picture(id, image)
+    a.turn.clock += 1
+    let left: Vec<(i64, u64, u64)> = []
+    for (k, at, n) in a.turn.kept { if k != id { left.push((k, at, n)) } }
+    left.push((id, a.turn.clock, mac.weight(image)))
+    a.turn.kept = left
+    let shown: Vec<i64> = []
+    if a.turn.s is .Some(s) { for i in s.all { shown.push(i.id) } }
+    for k in core.switcher.stale(a.turn.kept, shown, 48, 64 * 1024 * 1024) { drop_shot(mut a, k) }
+}
+/// Windows as `take_shots` wants them, without those of apps whose windows are private.
+fn shots_of(all: Vec<core.switcher.Item>, scale: f64) -> str needs { mac.Mac } {
+    let out: Vec<str> = []
+    let hidden = core.settings.Store.list(NO_PICTURES)
+    for i in all { if i.id != 0 && !hidden.contains(i.bundle) { out.push("${i.id}/${i.frame.w}/${i.frame.h}/${i.small}") } }
+    if out.is_empty() { "" } else { "switch|shots|${(640.0 * scale).to_i64()}|${std.text.join(out, ";")}" }
+}
+const NO_PICTURES: str = "switcherPreviewExcludedApps"
+
+fn switch_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    match f[1] {
+        "focus" => {
+            send(a, command)
+            return
+        }
+        "late" => {
+            if a.turn.held && number(f[2]) == a.turn.n { go_on(mut a) }
+            return
+        }
+        "warm" => {
+            if number(f[2]) == a.turn.warm && !a.asleep && !a.awake.locked && a.turn.s.is_none() { warm(mut a) }
+            return
+        }
+        "tell" => {
+            tell_turn(a)
+            return
+        }
+        "sample" => {
+            sample_turn(mut a, f[2], f[3])
+            return
+        }
+        "look" => {
+            mac.ask_to_look()
+            return
+        }
+        "layout" => {
+            mac.save_flag("switcherIconRowMode", f[2] == "icons")
+            mac.save_flag("switcherSimpleMode", f[2] == "simple")
+            return
+        }
+        "rule" => {
+            mac.save_entry(core.settings.SWITCH_RULES, f[2], f[3])
+            return
+        }
+        "begin" => if a.turn.s.is_none() && !a.turn.held {
+            if !a.turn.on {
+                leave(a)
+                return
+            }
+            // Never read, or something has just opened: the list is a few milliseconds away.
+            if !a.turn.ready || a.turn.dirty || core.settings.on("switcherCurrentDisplayOnly") {
+                a.turn.held = true
+                a.turn.n += 1
+                a.turn.waits.push(command.clone())
+                read_windows(mut a)
+                mac.later_with(a.target, c"command:", mac.ns("switch|late|${a.turn.n}"), 0.3)
+                return
+            }
+        }
+        _ => {}
+    }
+    if a.turn.held {
+        a.turn.waits.push(command.clone())
+        return
+    }
+    if f[1] == "begin" {
+        if a.turn.s.is_none() { begin_turn(mut a, match f[2] { "front" => .Front, "windows" => .Windows, _ => .Apps }, f[3] == "back") }
+        return
+    }
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    match f[1] {
+        "key" => {
+            // What was typed comes last and may hold anything.
+            let from: u64 = 0
+            for k in 0..5 { from += f[k].len() + 1 }
+            let does = s.press(core.switcher.Press { code: number(f[2]), flags: number(f[3]).to_u64(), repeat: f[4] == "1", text: command[from..command.len()].clone(), at: mac.up_for() })
+            a.turn.s = .Some(s)
+            follow(mut a, does)
+        }
+        "flags" => {
+            let does = s.modifiers(number(f[2]).to_u64(), mac.up_for())
+            a.turn.s = .Some(s)
+            follow(mut a, does)
+        }
+        "roll" => {
+            let does = s.step(number(f[2]), true)
+            a.turn.s = .Some(s)
+            follow(mut a, does)
+        }
+        "click" => {
+            let whole = whole_displays()
+            let top = if whole.is_empty() { 0.0 } else { whole[0].y + whole[0].h }
+            let x: f64 = std.num.parse_f64(f[2]) ?? 0.0
+            let y: f64 = std.num.parse_f64(f[3]) ?? 0.0
+            match a.turn.deck.hit(x, top - y) {
+                .Outside => if a.turn.deck.shown() { end_turn(mut a) }
+                .Nothing => {}
+                .Close { at } => close_item(mut a, at)
+                .Item { at } => if f[4] == "close" { close_item(mut a, at) } else {
+                    s.at = at
+                    a.turn.s = .Some(s)
+                    finish_with(mut a)
+                }
+            }
+        }
+        "cancel" => end_turn(mut a)
+        "show" => if number(f[2]) == a.turn.n { show_turn(mut a, false) }
+        "edge" => if number(f[2]) == a.turn.edge_n && a.turn.edge != 0 {
+            slide_on(mut a)
+        }
+        "left" => if number(f[3]) == a.turn.n {
+            let pid = number(f[2])
+            if s.quitting.contains(pid) && mac.app_runs(pid) {
+                s.keeps(pid)
+                a.turn.s = .Some(s)
+                finish(mut a)
+            }
+        }
+        _ => {}
+    }
+}
+/// Lets the keys go to other apps again.
+fn leave(a: App) needs { mac.Mac } { if a.input is .Some(i) { i.switching(mac.SWITCH_OFF) } }
+
+fn begin_turn(mut a: App, scope: core.switcher.Scope, back: bool) needs { mac.Mac } {
+    let front = mac.front_app()
+    let focused = mac.focus_of(front)
+    if focused != 0 { if a.turn.uses.now is .Some(t) { if t.pid == front { let _ = a.turn.uses.focused(focused, t) } } }
+    let (whole, free) = mac.displays()
+    if whole.is_empty() {
+        leave(a)
+        return
+    }
+    let prefs = core.settings.switcher()
+    let here = mac.pointed_display(whole)
+    let c = core.switcher.choose(a.turn.items, prefs, core.switcher.Ask { scope, front, focused, displays: from_top(whole), display: .Some(here), only_display: core.settings.on("switcherCurrentDisplayOnly") }, a.turn.uses)
+    start_turn(mut a, c, prefs, scope, front, focused, back)
+    let place = core.settings.Store.text("switcherScreenPlacement") ?? ""
+    let on = if place == "menuBar" { 0 } else { here }
+    if a.turn.s is .Some(s) { if place == "activeWindow" && s.from is .Some(f) { on = core.switcher.display_of(f.frame, from_top(whole)) ?? here } }
+    a.turn.screen = free[on]
+    shape(mut a)
+    if a.turn.s.is_none() { return }
+    let wait = core.settings.switch_delay()
+    if wait == 0 { show_turn(mut a, false) } else { mac.later_with(a.target, c"command:", mac.ns("switch|show|${a.turn.n}"), wait.to_f64() / 1000.0) }
+}
+fn start_turn(mut a: App, c: core.switcher.Chosen, prefs: core.switcher.Prefs, scope: core.switcher.Scope, front: i64, focused: i64, back: bool) needs { mac.Mac } {
+    if c.list.is_empty() {
+        leave(a)
+        return
+    }
+    a.turn.n += 1
+    a.turn.asked = ""
+    a.turn.edge = 0
+    a.turn.style = mac.Style {
+        scale: core.switcher.scale_of(core.settings.Store.text("switcherPreviewSize") ?? ""), cap: core.switcher.most_columns(core.settings.Store.int("switcherMaxColumns") ?? 0)
+        hints: core.settings.on("switcherShowShortcutHints"), slides: !core.settings.on("switcherInstantSelection"), plain: core.settings.on("minimalWindowPreviews")
+    }
+    let apps = core.settings.switch_apps()
+    let windows = core.settings.switch_front()
+    let s = core.switcher.Session {
+        all: c.list.clone(), list: c.list.clone(), scope, apps, windows, prefs: prefs.clone(), pins: core.settings.on("switcherSearchPinEnabled")
+        opened: match scope { .Apps => apps, .Front => windows, .Windows => core.settings.switch_windows() }
+        from: core.switcher.source(front, focused, c.sources)
+    }
+    s.begin(back, front)
+    a.turn.front = front
+    a.turn.s = .Some(s)
+}
+/// Works out how the arrow keys move.
+fn shape(mut a: App) {
+    if a.turn.s is .Some(x) {
+        let s = x.clone()
+        let (columns, wrapped) = mac.shape_of(s, a.turn.style, a.turn.screen)
+        s.columns = columns
+        s.wrapped = wrapped
+        a.turn.s = .Some(s)
+    }
+}
+/// Puts the panel up, or lays it out again when it is up already (`again`).
+fn show_turn(mut a: App, again: bool) needs { mac.Mac } {
+    shape(mut a)
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    let up = a.turn.deck.shown()
+    if again && !up { return }
+    a.turn.deck.show(a.target, s, a.turn.style, a.turn.screen)
+    if up { return }
+    // Titles may have changed since the list was read, and only their apps know.
+    for i in s.all { if i.pid != mac.own_pid() && !a.turn.asks.contains(i.owner) { a.turn.asks.push(i.owner) } }
+    if a.turn.on { read_windows(mut a) }
+    if !s.prefs.simple && a.turn.on && mac.may_look() {
+        let job = shots_of(s.all, a.turn.style.scale)
+        if job != "" { send(a, job) }
+    }
+}
+/// The front window's picture, for when it is behind others or put away.
+fn warm(mut a: App) needs { mac.Mac } {
+    let id = if a.turn.uses.windows.is_empty() { 0 } else { a.turn.uses.windows[0] }
+    for i in a.turn.items { if i.id == id && id != 0 && i.pid == a.turn.front {
+        let job = shots_of([i.clone()], core.switcher.scale_of(core.settings.Store.text("switcherPreviewSize") ?? ""))
+        if job != "" { send(a, job) }
+    } }
+}
+
+/// Does what a key asked for.
+fn follow(mut a: App, does: core.switcher.Act) needs { mac.Mac } {
+    if does != .Close && does != .Quit { a.turn.asked = "" }
+    match does {
+        .Nothing => {}
+        .Moved => {
+            a.turn.edge = 0
+            if a.turn.s is .Some(s) { if a.turn.deck.shown() { a.turn.deck.choose(a.target, s, a.turn.style) } }
+        }
+        .Resized => {
+            show_turn(mut a, true)
+            // A search that is pinned stays without the keys held.
+            if a.turn.s is .Some(s) { if s.pinned { if a.input is .Some(i) { i.switching(mac.SWITCH_STAYS) } } }
+        }
+        .Cancel => end_turn(mut a)
+        .Commit => finish_with(mut a)
+        .Close | .Quit => {
+            let i = if a.turn.s is .Some(s) { if s.now() is .Some(i) { i } else { return } } else { return }
+            if !sure(mut a, does == .Quit, i) { return }
+            if does == .Close {
+                if a.turn.s is .Some(s) { close_item(mut a, s.at) }
+            } else { quit_item(mut a, i) }
+        }
+    }
+}
+/// With quit protection on, W and Q want a second press here too.
+fn sure(mut a: App, quit: bool, i: core.switcher.Item) -> bool needs { mac.Mac } {
+    let side = if quit { "Quit" } else { "Close" }
+    let r = core.settings.quit_rule(side)
+    let listed = core.settings.Store.list("quitProtection${side}Exceptions").contains(i.bundle)
+    if !r.on || !core.guard.allows(r.scope, listed) { return true }
+    let what = "$side ${i.key()}"
+    let now = mac.up_for()
+    if a.turn.asked == what && now < a.turn.asked_until {
+        a.turn.asked = ""
+        return true
+    }
+    a.turn.asked = what
+    a.turn.asked_until = now + core.guard.clamp_gap(r.gap_ms).to_f64() / 1000.0
+    if r.show { say(mut a, "Press ${if quit { "Q" } else { "W" }} again to ${if quit { "quit" } else { "close" }}") }
+    false
+}
+fn close_item(mut a: App, at: u64) needs { mac.Mac } {
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    if at >= s.list.len() { return }
+    let i = s.list[at].clone()
+    if i.alone() || s.going.contains(i.key()) { return }
+    s.closes(i.key())
+    a.turn.s = .Some(s)
+    if i.pid == mac.own_pid() {
+        mac.on_main(a.target, c"shut:", mac.boxed(i.id))
+        return
+    }
+    if a.watch.ok() { mac.watch_closed(a.watch, i.pid) }
+    send(a, "switch|close|${i.owner}|${i.id}|${i.key()}|${a.turn.n}")
+}
+fn quit_item(mut a: App, i: core.switcher.Item) needs { mac.Mac } {
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    if i.bundle == mac.FINDER_ID || s.quitting.contains(i.pid) { return }
+    s.quits(i.pid)
+    if !mac.ask_to_quit(i.pid) { s.keeps(i.pid) } else { mac.later_with(a.target, c"command:", mac.ns("switch|left|${i.pid}|${a.turn.n}"), 0.9) }
+    a.turn.s = .Some(s)
+}
+/// A window went away while the panel is up.
+fn gone(mut a: App, key: i64) needs { mac.Mac } {
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    let here = false
+    for i in s.all { if i.key() == key { here = true } }
+    if !here { return }
+    let some = s.drop(key)
+    a.turn.s = .Some(s)
+    if !some {
+        end_turn(mut a)
+        return
+    }
+    show_turn(mut a, true)
+    finish(mut a)
+}
+
+/// The keys were let go: opens the choice, once nothing is closing any more.
+fn finish_with(mut a: App) needs { mac.Mac } {
+    if a.turn.s is .Some(x) {
+        let s = x.clone()
+        s.waits = true
+        a.turn.s = .Some(s)
+    }
+    finish(mut a)
+}
+fn finish(mut a: App) needs { mac.Mac } {
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    if !s.waits || !s.going.is_empty() { return }
+    let alive: Vec<i64> = []
+    for i in a.turn.items { alive.push(i.key()) }
+    let to = s.target(alive)
+    let front = a.turn.front
+    end_turn(mut a)
+    if to is .Some(i) { if a.turn.on { go_to(mut a, i, s, front) } }
+}
+fn go_to(mut a: App, i: core.switcher.Item, s: core.switcher.Session, front: i64) needs { mac.Mac } {
+    let (from, full) = if s.from is .Some(f) { (f.id, f.full) } else { (0i64, false) }
+    let _ = a.turn.uses.switched(i.id, i.pid, from, if s.scope == .Front { front } else { i.pid })
+    if i.pid == mac.own_pid() {
+        let _ = mac.end_errand(a.target)
+        mac.on_main(a.target, c"bring:", mac.boxed(i.id))
+    } else if i.alone() {
+        let _ = mac.end_errand(a.target)
+        mac.bring_app(i.pid)
+    } else { send(a, "switch|go|${mac.Errand { id: i.id, pid: i.pid, owner: i.owner, from: front, slow: i.full || full }.start(a.target)}") }
+}
+fn end_turn(mut a: App) needs { mac.Mac } {
+    a.turn.s = .None
+    a.turn.edge = 0
+    a.turn.asked = ""
+    a.turn.deck.hide()
+    leave(a)
+}
+
+/// The pointer moved over the panel.
+fn turn_hovered(mut a: App) needs { mac.Mac } {
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    if !a.turn.deck.shown() { return }
+    let at = if a.turn.deck.moved(a.turn.style) is .Some(at) { at } else {
+        a.turn.edge = 0
+        return
+    }
+    if core.settings.on("switcherIgnoreHoverSelection") || at >= s.list.len() { return }
+    if at != s.at {
+        s.at = at
+        a.turn.s = .Some(s.clone())
+        a.turn.deck.choose(a.target, s, a.turn.style)
+    }
+    // Resting on the last icon in sight slides the row along.
+    let way = a.turn.deck.edge(at)
+    if way == a.turn.edge { return }
+    a.turn.edge = way
+    a.turn.edge_n += 1
+    if way != 0 { mac.later_with(a.target, c"command:", mac.ns("switch|edge|${a.turn.edge_n}"), 0.24) }
+}
+fn slide_on(mut a: App) needs { mac.Mac } {
+    let s = if a.turn.s is .Some(x) { x.clone() } else { return }
+    let was = s.at
+    let _ = s.step(a.turn.edge, false)
+    if s.at == was {
+        a.turn.edge = 0
+        return
+    }
+    a.turn.s = .Some(s.clone())
+    a.turn.deck.choose(a.target, s, a.turn.style)
+    if a.turn.deck.edge(s.at) == a.turn.edge { mac.later_with(a.target, c"command:", mac.ns("switch|edge|${a.turn.edge_n}"), 0.2) } else { a.turn.edge = 0 }
+}
+
+/// The panel with made-up windows, to look at: a line of the file for each, as app|title|picture|state.
+fn sample_turn(mut a: App, mode: str, path: str) needs { mac.Mac } {
+    let all: Vec<core.switcher.Item> = []
+    let pids: Map<str, i64> = Map.new()
+    let id: i64 = 0
+    for line in mac.file_text(path).split("\n") {
+        let f = line.split("|")
+        if f.len() < 4 { continue }
+        id += 1
+        let pid = pids.lookup(f[0]) ?? 900000 + id
+        pids.insert(f[0].clone(), pid)
+        a.turn.deck.faces.insert(pid, mac.sample_face(f[0]))
+        let steps = f[0].split("/")
+        let app = steps[steps.len() - 1].clone()
+        if app.ends_with(".app") { app = app[0..app.len() - 4].clone() }
+        if f[2] != "" { a.turn.deck.picture(id, mac.sample_picture(f[2])) }
+        all.push(core.switcher.Item { id: if f[1] == "" { 0 } else { id }, pid, owner: pid, title: f[1].clone(), app, shown: true, small: f[3] == "small", veiled: f[3] == "veiled", full: f[3] == "full" })
+    }
+    let prefs = core.switcher.Prefs { icons: mode == "icons", simple: mode == "simple" || mode == "names", merge: mode == "simple" }
+    let (_, free) = mac.displays()
+    if all.is_empty() || free.is_empty() { return }
+    start_turn(mut a, core.switcher.Chosen { list: all.clone(), sources: all.clone() }, prefs, .Apps, all[0].pid, all[0].id, false)
+    a.turn.screen = free[0]
+    show_turn(mut a, false)
+}
+
+/// Tries the switcher on one app's windows, without taking any keys: `--turns PID STEPS`, where the steps are parted by `;`
+/// and are seconds to wait, `tell`, or what the input thread would send.
+const TRIAL: str = "--turns"
+fn only(all: Vec<core.switcher.Item>, pid: i64) -> Vec<core.switcher.Item> {
+    let out: Vec<core.switcher.Item> = []
+    for i in all { if i.pid == pid { out.push(i.clone()) } }
+    out
+}
+fn try_turns(target: mac.Obj) needs { mac.Mac } {
+    let at = 0.0
+    for step in mac.argument(3).split(";") {
+        let wait: Option<f64> = try std.num.parse_f64(step)
+        if wait is .Some(w) { at += w } else { mac.later_with(target, c"command:", mac.ns(if step == "tell" { "switch|tell" } else { step }), at) }
+    }
+}
+fn tell_turn(a: App) needs { mac.Mac } {
+    let front = mac.front_app()
+    let now = if a.turn.s is .Some(s) { "at ${s.at} of ${s.list.len()}/${s.all.len()}, ${if s.now() is .Some(i) { i.label() } else { "nothing" }}, going ${s.going.len()}" } else { "no session" }
+    let names: Vec<str> = []
+    if a.turn.s is .Some(s) { for i in s.list { names.push(i.label()) } }
+    mac.print("$now; panel ${a.turn.deck.shown()}, pictures ${a.turn.kept.len()}, hears ${a.turn.hears}, windows ${a.turn.items.len()}; front ${front == number(mac.argument(2))}, focus ${mac.focus_of(number(mac.argument(2)))}\n    ${std.text.join(names, ", ")}")
+}

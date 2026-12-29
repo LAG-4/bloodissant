@@ -10,10 +10,10 @@ pub extern service Boards {
 
 /// What the panel looks like, apart from what is in it.
 @derive(Copy)
-pub struct Style { pub scale: f64 = 1.0, pub cap: Option<u64> = .None, pub hints: bool = true, pub closes: bool = true }
+pub struct Style { pub scale: f64 = 1.0, pub cap: Option<u64> = .None, pub hints: bool = true, pub closes: bool = true, pub slides: bool = true, pub plain: bool = false }
 /// Something on the panel to point at: which item it stands for, and where. `shot` is where its picture goes.
 @derive(Copy)
-struct Target { at: u64, r: core.layout.Rect, shot: core.layout.Rect, view: Obj = NIL, key: i64 = 0, closes: bool = false }
+struct Target { at: u64, r: core.layout.Rect, shot: core.layout.Rect, view: Obj = NIL, key: i64 = 0, closes: bool = false, pid: i64 = 0 }
 @derive(Copy, Eq)
 pub enum Hit { Outside, Nothing, Item { at: u64 }, Close { at: u64 } }
 
@@ -28,11 +28,17 @@ pub struct Deck {
     /// Of those, the ones that belong to the chosen app alone, with everything that is redrawn along with them.
     own: u64 = 0
     extra: Obj = NIL
+    /// The mark is on something, so its next move can be seen.
+    placed: bool = false
+    plain: bool = false
     tag: Obj = NIL
     shots: Map<i64, Obj>
+    /// Icons to use instead of the ones apps have, by process.
+    pub faces: Map<i64, Obj>
     row: Option<core.switcher.Row> = .None
     grid: Option<core.switcher.Grid> = .None
     first: u64 = 0
+    icons: u64 = 0
     /// The app whose windows are on show in the row.
     pid: i64 = 0
     over: i64 = -1
@@ -40,7 +46,7 @@ pub struct Deck {
     from: Option<Point> = .None
     screen: core.layout.Rect = core.layout.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
 }
-pub fn new_deck() -> Deck { Deck { shots: Map.new() } }
+pub fn new_deck() -> Deck { Deck { shots: Map.new(), faces: Map.new() } }
 
 fn box_view(tint: str, line: str, radius: f64) -> Obj needs { Rt } {
     let b = marker(tint)
@@ -62,8 +68,8 @@ fn app_icon(pid: i64) -> Obj needs { Rt } {
     let i = Rt.o(app_of(pid), Rt.sel(c"icon"))
     if i.ok() { i } else { Rt.o_o(Rt.cls(c"NSImage"), Rt.sel(c"imageNamed:"), ns("NSApplicationIcon")) }
 }
-fn icon_view(pid: i64) -> Obj needs { Rt } {
-    let v = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), app_icon(pid))
+fn Deck.icon(b: Deck, pid: i64) -> Obj needs { Rt } {
+    let v = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), b.faces.lookup(pid) ?? app_icon(pid))
     Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
     v
 }
@@ -100,6 +106,8 @@ pub fn Deck.show(mut b: Deck, target: Obj, s: core.switcher.Session, style: Styl
     b.targets = []
     b.own = 0
     b.over = -1
+    b.placed = false
+    b.plain = style.plain
     b.row = .None
     b.grid = .None
     for v in [b.scroll, b.page, b.tag] { if v.ok() { Rt.v(v, Rt.sel(c"removeFromSuperview")) } }
@@ -146,24 +154,38 @@ fn fitted(w: f64, h: f64, r: core.layout.Rect) -> core.layout.Rect {
     let k = std.f64.min(r.w / w, r.h / h)
     core.layout.Rect { x: r.x + (r.w - w * k) / 2.0, y: r.y + (r.h - h * k) / 2.0, w: w * k, h: h * k }
 }
+fn photo(image: Obj) -> Obj needs { Rt } {
+    let v = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), image)
+    Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
+    Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+    let layer = Rt.o(v, Rt.sel(c"layer"))
+    Rt.v_f(layer, Rt.sel(c"setCornerRadius:"), 8.0)
+    Rt.v_b(layer, Rt.sel(c"setMasksToBounds:"), true)
+    v
+}
+fn place_of(image: Obj, r: core.layout.Rect) -> core.layout.Rect needs { Rt, Win } {
+    let z = Win.size(image, Rt.sel(c"size"))
+    fitted(z.x, z.y, r)
+}
+/// Where an item's picture or icon ends up in its place.
+fn Deck.spot(b: Deck, i: core.switcher.Item, r: core.layout.Rect, icon: f64) -> core.layout.Rect needs { Rt, Win } {
+    if i.id != 0 { if b.shots.lookup(i.id) is .Some(image) { return place_of(image, r) } }
+    core.layout.Rect { x: r.x + (r.w - icon) / 2.0, y: r.y + (r.h - icon) / 2.0, w: icon, h: icon }
+}
 /// A window's picture, or its app's icon while there is none.
 fn Deck.shot(b: Deck, p: Page, i: core.switcher.Item, r: core.layout.Rect, icon: f64) -> Obj needs { Rt, Draw, Win } {
     if b.shots.lookup(i.id) is .Some(image) { if i.id != 0 {
-        let z = Win.size(image, Rt.sel(c"size"))
-        let f = fitted(z.x, z.y, r)
-        let v = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), image)
-        Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
-        Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
-        let layer = Rt.o(v, Rt.sel(c"layer"))
-        Rt.v_f(layer, Rt.sel(c"setCornerRadius:"), 8.0)
-        Rt.v_b(layer, Rt.sel(c"setMasksToBounds:"), true)
+        let v = photo(image)
+        let f = place_of(image, r)
         place(p, v, f.x, f.y, f.w, f.h)
         return v
     } }
-    let v = icon_view(i.pid)
+    let v = b.icon(i.pid)
     place(p, v, r.x + (r.w - icon) / 2.0, r.y + (r.h - icon) / 2.0, icon, icon)
     v
 }
+/// The app's icon over the lower left corner of a picture.
+fn badge(spot: core.layout.Rect, area: core.layout.Rect, k: f64) -> core.layout.Rect { core.layout.Rect { x: std.f64.max(area.x - 6.0 * k, spot.x - 12.0 * k), y: spot.y + spot.h - 32.0 * k, w: 36.0 * k, h: 36.0 * k } }
 /// Small signs for a window that is put away, hidden with its app, or full screen.
 fn signs(p: Page, i: core.switcher.Item, right: f64, bottom: f64, side: f64) needs { Rt, Draw } {
     let x = right
@@ -197,14 +219,19 @@ fn Deck.lay_grid(mut b: Deck, target: Obj, s: core.switcher.Session, style: Styl
         let x = pad + (n % g.columns).to_f64() * (cw + gap)
         let y = pad + (n / g.columns).to_f64() * (ch + gap)
         let in_side = 10.0 * k
-        let area = core.layout.Rect { x: x + in_side, y: y + in_side, w: cw - in_side * 2.0, h: ch - in_side * 2.0 - 40.0 * k }
+        let area = core.layout.Rect { x: x + in_side, y: y + in_side, w: cw - in_side * 2.0, h: ch - in_side * 2.0 - (if style.plain { 0.0 } else { 40.0 * k }) }
         let v = b.shot(p, i, area, 84.0 * k)
-        if b.shots.contains(i.id) && !i.alone() { place(p, icon_view(i.pid), area.x + 2.0 * k, area.y + area.h - 34.0 * k, 36.0 * k, 36.0 * k) }
-        signs(p, i, area.x + area.w - 3.0, area.y + area.h - 7.0, 20.0 * k)
+        b.targets.push(Target { at: n, r: core.layout.Rect { x, y, w: cw, h: ch }, shot: area, view: v, key: i.key(), closes: !i.alone(), pid: i.pid })
+        if style.plain { continue }
+        let spot = b.spot(i, area, 84.0 * k)
+        if b.shots.contains(i.id) && !i.alone() {
+            let c = badge(spot, area, k)
+            place(p, b.icon(i.pid), c.x, c.y, c.w, c.h)
+        }
+        signs(p, i, spot.x + spot.w - 2.0, spot.y + spot.h - 6.0, 20.0 * k)
         let under = i.under()
         place(p, middled(i.label(), 12.5 * k, true, ""), x + in_side, y + ch - 42.0 * k + (if under == "" { 6.0 * k } else { 0.0 }), cw - in_side * 2.0, 17.0 * k)
         if under != "" { place(p, middled(under, 10.5 * k, false, "dim"), x + in_side, y + ch - 24.0 * k, cw - in_side * 2.0, 14.0 * k) }
-        b.targets.push(Target { at: n, r: core.layout.Rect { x, y, w: cw, h: ch }, shot: area, view: v, key: i.key(), closes: !i.alone() })
     }
     let tall = pad * 2.0 + g.rows.to_f64() * (ch + gap) - gap
     b.cross = b.cross_in(p)
@@ -231,16 +258,31 @@ fn Deck.cross_in(b: Deck, p: Page) -> Obj needs { Rt, Draw } {
     v
 }
 
+fn row_of(s: core.switcher.Session, style: Style, screen: core.layout.Rect, room: f64) -> core.switcher.Row {
+    let each = s.prefs.window_row(s.scope)
+    let gs = core.switcher.groups(s.list, s.prefs.here)
+    let other: u64 = 1
+    for g in gs { other = std.num.max(other, g.n) }
+    let mine = if s.now() is .Some(i) { windows_of(s.list, i.pid) } else { 1 }
+    core.switcher.row(if each { s.list.len() } else { gs.len() }, mine, other, s.scope == .Front, screen.w, screen.h, style.scale, core.switcher.row_tile(style.scale, each), style.cap, style.hints, room)
+}
+/// How many go beside each other, and whether icons take several lines: what the arrow keys need to know.
+pub fn shape_of(s: core.switcher.Session, style: Style, screen: core.layout.Rect) -> (u64, bool) {
+    let room = core.switcher.search_room(s.typed != "" || s.pinned, 20.0)
+    if s.prefs.row() {
+        let r = row_of(s, style, screen, room)
+        return (r.columns, r.rows > 1)
+    }
+    (core.switcher.grid(s.list.len(), screen.w, screen.h, style.scale, style.cap, room).columns, false)
+}
 fn Deck.lay_row(mut b: Deck, target: Obj, s: core.switcher.Session, style: Style, room: f64) -> (f64, f64) needs { Rt, Draw, Win } {
     let each = s.prefs.window_row(s.scope)
     let gs = core.switcher.groups(s.list, s.prefs.here)
     let icons: Vec<(u64, u64)> = []
     if each { for n in 0..s.list.len() { icons.push((n, 1)) } } else { for g in gs { icons.push((g.at, g.n)) } }
-    let other: u64 = 1
-    for g in gs { other = std.num.max(other, g.n) }
-    let mine = if s.now() is .Some(i) { windows_of(s.list, i.pid) } else { 1 }
-    let r = core.switcher.row(icons.len(), mine, other, s.scope == .Front, b.screen.w, b.screen.h, style.scale, core.switcher.row_tile(style.scale, each), style.cap, style.hints, room)
+    let r = row_of(s, style, b.screen, room)
     b.row = .Some(r)
+    b.icons = icons.len()
     let k = r.scale
     let pad = 20.0 * k
     let size = if s.prefs.simple { r.plain(each) } else { (r.w, r.h) }
@@ -263,11 +305,11 @@ fn Deck.lay_row(mut b: Deck, target: Obj, s: core.switcher.Session, style: Style
         let x = from + (if r.rows == 1 { n - b.first } else { n % r.columns }).to_f64() * (r.tile + 12.0 * k)
         let y = top + (line - line_first).to_f64() * r.line()
         let side = 64.0 * k
-        place(p, icon_view(i.pid), x + (r.tile - side) / 2.0, y + 8.0 * k, side, side)
-        if i.veiled { place(p, sign_view("eye.slash.fill", 11.0 * k, "dim"), x + 6.0 * k, y + 8.0 * k, 18.0 * k, 18.0 * k) }
-        if icons[n].1 > 1 { let _ = pill(p, "${icons[n].1}", x + r.tile - 28.0 * k, y + 6.0 * k, 17.0 * k, "accent", "white") }
-        place(p, middled(if each { i.label() } else { i.app.clone() }, 11.0 * k, false, ""), x + 4.0, y + side + 12.0 * k, r.tile - 8.0, 15.0 * k)
-        if breaks.contains(i.pid) && n > b.first { place(p, box_view("line", "", 0.0), x - 6.0 * k - 0.5, y + 12.0 * k, 1.0, side) }
+        place(p, b.icon(i.pid), x + (r.tile - side) / 2.0, y + 13.0 * k, side, side)
+        signs(p, core.switcher.Item { pid: i.pid, owner: i.owner, veiled: i.veiled, small: each && i.small, full: each && i.full }, x + (r.tile + side) / 2.0 + 3.0, y + 13.0 * k + side + 1.0, 18.0 * k)
+        if icons[n].1 > 1 { let _ = pill(p, "${icons[n].1}", x + (r.tile + side) / 2.0 - 11.0 * k, y + 9.0 * k, 17.0 * k, "accent", "white") }
+        place(p, middled(if each { i.label() } else { i.app.clone() }, 11.0 * k, false, ""), x + 4.0, y + side + 17.0 * k, r.tile - 8.0, 15.0 * k)
+        if breaks.contains(i.pid) && n > b.first { place(p, box_view("line", "", 0.0), x - 6.0 * k - 0.5, y + 16.0 * k, 1.0, side) }
         b.targets.push(Target { at: icons[n].0, r: core.layout.Rect { x, y, w: r.tile, h: r.line() - 4.0 }, shot: core.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, key: i.key() })
     }
     // More to either side than there is room for.
@@ -304,16 +346,26 @@ pub fn Deck.choose(mut b: Deck, target: Obj, s: core.switcher.Session, style: St
             b.show(target, s, style, screen)
             return
         }
-        if on is .Some(n) { b.mark_at(b.targets[n].r) }
+        if on is .Some(n) { b.mark_at(b.targets[n].r, style.slides) }
         if !s.prefs.simple || !each { b.lay_own(target, s, r, i) }
         return
     }
     for t in b.targets { if t.at == s.at {
-        b.mark_at(t.r)
+        b.mark_at(t.r, style.slides)
         if b.scroll.ok() { let _ = Draw.reveal(b.page, Rt.sel(c"scrollRectToVisible:"), 0.0, t.r.y - 20.0, 10.0, t.r.h + 40.0) }
     } }
 }
-fn Deck.mark_at(b: Deck, r: core.layout.Rect) needs { Rt, Draw } { Draw.frame(b.mark, Rt.sel(c"setFrame:"), r.x, r.y, r.w, r.h) }
+/// The mark slides over when it was somewhere already.
+fn Deck.mark_at(mut b: Deck, r: core.layout.Rect, slides: bool) needs { Rt, Draw } {
+    let v = b.mark
+    if slides && b.placed && b.shown() {
+        Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"beginGrouping"))
+        Rt.v_f(Rt.o(Rt.cls(c"NSAnimationContext"), Rt.sel(c"currentContext")), Rt.sel(c"setDuration:"), 0.12)
+        Draw.frame(Rt.o(v, Rt.sel(c"animator")), Rt.sel(c"setFrame:"), r.x, r.y, r.w, r.h)
+        Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"endGrouping"))
+    } else { Draw.frame(v, Rt.sel(c"setFrame:"), r.x, r.y, r.w, r.h) }
+    b.placed = true
+}
 
 /// The chosen app's windows: pictures, or just their titles.
 fn Deck.lay_own(mut b: Deck, target: Obj, s: core.switcher.Session, r: core.switcher.Row, now: core.switcher.Item) needs { Rt, Draw, Win } {
@@ -329,7 +381,7 @@ fn Deck.lay_own(mut b: Deck, target: Obj, s: core.switcher.Session, r: core.swit
     let whole = Win.rect(b.page, Rt.sel(c"frame"))
     let top = 20.0 * k + core.switcher.search_room(s.typed != "" || s.pinned, 20.0)
     let p = page(whole.w, target)
-    place(p, icon_view(now.pid), 20.0 * k, 0.0, 20.0 * k, 20.0 * k)
+    place(p, b.icon(now.pid), 20.0 * k, 0.0, 20.0 * k, 20.0 * k)
     let title = label(now.app, 13.0 * k, true, "")
     let tw = std.f64.min(Win.size(title, Rt.sel(c"intrinsicContentSize")).x + 4.0, whole.w * 0.5)
     place(p, title, 47.0 * k, 1.5 * k, tw, 18.0 * k)
@@ -353,8 +405,11 @@ fn Deck.lay_own(mut b: Deck, target: Obj, s: core.switcher.Session, r: core.swit
         } else {
             let area = core.layout.Rect { x: x + 8.0 * k, y: y + 8.0 * k, w: one - 16.0 * k, h: ch - 16.0 * k }
             let v = b.shot(p, i, area, 72.0 * k)
-            signs(p, i, area.x + area.w, area.y + area.h - 4.0, 18.0 * k)
-            place(p, middled(i.label(), 11.0 * k, own[j] == s.at, ""), x + 8.0 * k, y + ch - 1.0 * k, one - 16.0 * k, 15.0 * k)
+            if !b.plain {
+                let spot = b.spot(i, area, 72.0 * k)
+                signs(p, i, spot.x + spot.w - 2.0, spot.y + spot.h - 6.0, 18.0 * k)
+                place(p, middled(i.label(), 11.0 * k, own[j] == s.at, ""), x + 8.0 * k, y + ch - 1.0 * k, one - 16.0 * k, 15.0 * k)
+            }
             b.targets.push(Target { at: own[j], r: core.layout.Rect { x, y: y + top, w: one, h: tall }, shot: core.layout.Rect { x: area.x, y: area.y + top, w: area.w, h: area.h }, view: v, key: i.key(), closes: !i.alone() })
             continue
         }
@@ -399,7 +454,7 @@ fn Deck.cross_over(mut b: Deck, at: Option<u64>, style: Style) needs { Rt, Draw 
     b.over = -1
     if !b.cross.ok() { return }
     let on = false
-    for t in b.targets { if at == .Some(t.at) && t.closes && style.closes {
+    for t in b.targets { if at == .Some(t.at) && t.closes && style.closes && !style.plain {
         b.over = t.key
         on = true
         Draw.frame(b.cross, Rt.sel(c"setFrame:"), t.r.x + 4.0, t.r.y + 4.0, 26.0, 26.0)
@@ -407,10 +462,41 @@ fn Deck.cross_over(mut b: Deck, at: Option<u64>, style: Style) needs { Rt, Draw 
     Rt.v_b(b.cross, Rt.sel(c"setHidden:"), !on)
 }
 /// Keeps a window's picture, and shows it at once when the window is on the panel.
-pub fn Deck.picture(mut b: Deck, id: i64, image: Obj) needs { Rt } {
+pub fn Deck.picture(mut b: Deck, id: i64, image: Obj) needs { Rt, Draw, Win, Boards } {
+    let had = b.shots.contains(id)
     if b.shots.lookup(id) is .Some(old) { Rt.v(old, Rt.sel(c"release")) }
     b.shots.insert(id, Rt.o(image, Rt.sel(c"retain")))
+    if !b.shown() { return }
+    for n in 0..b.targets.len() {
+        let t = b.targets[n]
+        if t.key != id || !t.view.ok() || t.shot.w <= 0.0 { continue }
+        let old = t.view
+        let home = Rt.o(old, Rt.sel(c"superview"))
+        let v = photo(image)
+        let f = place_of(image, t.shot)
+        // An app's own windows are laid in a page of their own, lower down.
+        let down = if home == b.extra { Win.rect(b.extra, Rt.sel(c"frame")).y } else { 0.0 }
+        Draw.frame(v, Rt.sel(c"setFrame:"), f.x, f.y - down, f.w, f.h)
+        Draw.below(home, Rt.sel(c"addSubview:positioned:relativeTo:"), v, 1, old)
+        Rt.v(old, Rt.sel(c"removeFromSuperview"))
+        b.targets[n].view = v
+        if b.grid is .Some(g) { if !had && !b.plain {
+            let k = g.scale
+            let i = b.icon(t.pid)
+            let c = badge(f, t.shot, k)
+            place_in(home, i, c.x, c.y, c.w, c.h)
+        } }
+    }
 }
+/// Towards which side the row can slide from the item under the pointer: -1, 1, or 0.
+pub fn Deck.edge(b: Deck, at: u64) -> i64 {
+    let r = if b.row is .Some(r) { r } else { return 0 }
+    if r.rows > 1 { return 0 }
+    for n in 0..b.own { if b.targets[n].at == at { return core.switcher.edge(b.first + n, b.first, r.seen, b.icons) } }
+    0
+}
+/// The panel's place on the screen.
+pub fn Deck.frame(b: Deck) -> core.layout.Rect needs { Rt, Win } { Win.rect(b.window, Rt.sel(c"frame")) }
 /// Lets go of pictures, for windows that are gone or when there are too many.
 pub fn Deck.forget(mut b: Deck, id: i64) needs { Rt } {
     if b.shots.lookup(id) is .Some(old) { Rt.v(old, Rt.sel(c"release")) }

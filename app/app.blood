@@ -94,6 +94,7 @@ linear struct App {
     mice: mac.Obj = mac.NIL
     guard: mac.Obj = mac.NIL
     hyper: Hyper = Hyper {}
+    turn: Turn
     /// How often new mice have been seen to since the last one came; they take a moment to settle.
     mice_tries: u64 = 0
     asleep: bool = false
@@ -174,6 +175,7 @@ fn config(target: mac.Obj) -> mac.Config needs { mac.Mac } {
         wheel: core.settings.wheel(), glide: core.settings.feel()
         snippets: typed_snippets()
         media: core.settings.on(NO_MUSIC)
+        switch: switch_prefs()
         click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip
     }
 }
@@ -212,6 +214,7 @@ fn sync_input(mut a: App) needs { mac.Mac } {
             a.watch = mac.NIL
         }
     }
+    sync_switch(mut a)
 }
 fn stop_input(move w: Option<mac.Input>) needs { mac.Mac } {
     if move w is .Some(i) { mac.input_stop(move i) }
@@ -296,7 +299,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         // Runs away from the main thread, so it must not touch the app's state.
         if name == "work:" {
             let job = mac.text(arg)
-            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else if job.starts_with("leave|") { mac.on_main(this, c"done:", mac.ns(leave_work(this, job, job.split("|")))) } else if job.starts_with("news|") { mac.on_main(this, c"done:", mac.ns(news_work(job))) } else if job.starts_with("wall|") { mac.on_main(this, c"done:", mac.ns(wall_work(this, job, job.split("|")))) } else if job.starts_with("media|") { mac.on_main(this, c"done:", mac.ns(reel_work(this, job, job.split("|")))) } else if job.starts_with("brew|") { mac.on_main(this, c"done:", mac.ns(brew_work(this, job, job.split("|")))) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
+            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else if job.starts_with("leave|") { mac.on_main(this, c"done:", mac.ns(leave_work(this, job, job.split("|")))) } else if job.starts_with("switch|") { mac.on_main(this, c"done:", mac.ns(switch_work(this, job))) } else if job.starts_with("news|") { mac.on_main(this, c"done:", mac.ns(news_work(job))) } else if job.starts_with("wall|") { mac.on_main(this, c"done:", mac.ns(wall_work(this, job, job.split("|")))) } else if job.starts_with("media|") { mac.on_main(this, c"done:", mac.ns(reel_work(this, job, job.split("|")))) } else if job.starts_with("brew|") { mac.on_main(this, c"done:", mac.ns(brew_work(this, job, job.split("|")))) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
             return
         }
         // The app reads the clipboard some time after the keys arrive.
@@ -308,6 +311,15 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             mac.end_loan(arg)
             return
         }
+        // The app's own windows tell it about what happens to them.
+        if name == "shut:" {
+            mac.close_own(mac.unboxed(arg))
+            return
+        }
+        if name == "bring:" {
+            mac.bring_own(mac.unboxed(arg))
+            return
+        }
         // An open menu runs the event loop, which needs the state.
         if name == "show:" {
             mac.menu_open(arg, mac.argument(1) != "--show")
@@ -316,6 +328,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         // A recorder only starts listening; what it hears comes back as a command.
         if name == "control:" && mac.is_recorder(arg) {
             mac.listen(arg, true)
+            mac.on_main(this, c"command:", mac.ns("recording"))
             return
         }
         // Mounted disks and launched apps are told to everyone; only these features care.
@@ -433,6 +446,13 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             }
             "outside:" => notes_outside(mut a)
             "camera:" => camera_answer(mut a)
+            "mouseMoved:" | "mouseEntered:" | "mouseExited:" => turn_hovered(mut a)
+            "window:" => window_changed(mut a, mac.unboxed(arg))
+            "windows:" => if a.turn.on { read_windows(mut a) }
+            "activity:" => {
+                let (_, pid) = mac.launched(arg)
+                app_changed(mut a, mac.notification_name(arg), pid)
+            }
             "glow:" => a.glow.tick(glow_level(), false)
             "launched:" => {
                 let (id, pid) = mac.launched(arg)
@@ -441,7 +461,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "retool:" => if a.tools.shown() { fill_tools(mut a, true) }
             "clean:" => clean_tick(mut a)
             "news:" => news_tick(mut a)
-            "pictured:" => if mac.list_text(arg, 0).starts_with("wall|") { walls_pictured(mut a, arg) } else { reel_pictured(mut a, arg) }
+            "pictured:" => if mac.list_text(arg, 0).starts_with("wall|") { walls_pictured(mut a, arg) } else if mac.list_text(arg, 0).starts_with("shot|") { shot_came(mut a, arg) } else { reel_pictured(mut a, arg) }
             "refill:" => if a.settings.shown() { fill_settings(a, true) }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)
@@ -553,6 +573,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
             return
         }
         "NSWorkspaceActiveSpaceDidChangeNotification" => {
+            look_again(mut a, 0)
             sync_order(mut a, true)
             return
         }
@@ -573,6 +594,10 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
             // Displays come and go in steps, so wait for them to settle.
             if a.wiping { a.covers.show(a.target, core.settings.on(WIPE_SEEN), .None) }
             sync_glow(mut a)
+            if a.turn.on {
+                sync_input(mut a)
+                look_again(mut a, 0)
+            }
             if core.settings.awake().display { mac.later(a.target, c"awake:", 0.35) }
             return
         }
@@ -645,14 +670,14 @@ pub fn main() {
             return
         }
         let menu = mac.menu("Bloodissant")
-        let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), marks: mac.number_marks() }
+        let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), turn: new_turn(), marks: mac.number_marks() }
         let id: u64 = match std.hot.try_box_new<App>(move a) { .Ok(id) => id, .Err(b) => {
             let App { input, .. } = move b
             stop_input(move input)
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
@@ -661,6 +686,7 @@ pub fn main() {
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
         mac.on_system("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged", t, c"event:")
         for n in ["WillLaunch", "DidLaunch"] { mac.on_workspace("NSWorkspace${n}ApplicationNotification", t, c"launched:") }
+        for n in ["DidActivate", "DidHide", "DidUnhide", "DidTerminate", "DidLaunch"] { mac.on_workspace("NSWorkspace${n}ApplicationNotification", t, c"activity:") }
         mac.on_workspace("NSWorkspaceDidMountNotification", t, c"mounted:")
         mac.on_running(t)
         mac.on_hotkey(Hooks.hotkey(), t.raw)
@@ -690,6 +716,10 @@ pub fn main() {
         } else if mac.argument(1) == "--tools" {
             mac.on_main(t, c"command:", mac.ns("box|${mac.argument(2)}"))
             if mac.argument(3) != "" { mac.on_main(t, c"command:", mac.ns("drop|${mac.argument(3)}")) }
+        } else if mac.argument(1) == TRIAL {
+            try_turns(t)
+        } else if mac.argument(1) == "--switcher" {
+            mac.on_main(t, c"command:", mac.ns("switch|sample|${mac.argument(2)}|${mac.argument(3)}"))
         } else if mac.argument(1) == "--pick" {
             mac.on_main(t, c"command:", mac.ns("open|${mac.argument(2)}"))
         } else if mac.argument(1) == "--show" {

@@ -152,6 +152,19 @@ pub fn Session.rename(mut s: Session, now: Vec<Item>) -> bool needs { core.searc
     if changed { s.filter() }
     changed
 }
+/// A window was told to close, or an app to quit: nothing lands on them any more.
+pub fn Session.closes(mut s: Session, key: i64) { if !s.going.contains(key) { s.going.push(key) } }
+pub fn Session.quits(mut s: Session, pid: i64) {
+    if s.quitting.contains(pid) { return }
+    s.quitting.push(pid)
+    for i in s.all { if i.pid == pid { s.closes(i.key()) } }
+}
+/// It stayed after all.
+pub fn Session.stays(mut s: Session, key: i64) { s.going = less(s.going, key) }
+pub fn Session.keeps(mut s: Session, pid: i64) {
+    s.quitting = less(s.quitting, pid)
+    for i in s.all { if i.pid == pid { s.going = less(s.going, i.key()) } }
+}
 /// An item is gone. False when nothing is left to choose from, which ends it.
 pub fn Session.drop(mut s: Session, key: i64) -> bool needs { core.search.Folding } {
     if s.from is .Some(f) { if f.key() == key { s.from = .None } }

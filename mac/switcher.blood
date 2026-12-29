@@ -2,7 +2,13 @@
 /// panel is up every key goes to the panel instead of the app in front.
 namespace mac
 
-pub extern service Turns { @c_symbol("bl_switch") fn tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>; }
+pub extern service Turns {
+    @c_symbol("bl_switch") fn tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    @c_symbol("bl_heard") fn heard() -> std.ffi.CFn<fn(u32, u64, u64, u64) -> ()>;
+    fn hear(f: u64, wire: u32, tell: std.ffi.CFn<fn(u32, u64, u64, u64) -> ()>, event: u32, to: u64) -> i32 = "bl_notice";
+    fn hear_of(f: u64, wire: u32, @ptr list: [u32], n: i32) -> i32 = "bl_hear_of";
+    fn word(data: u64, at: u64) -> u32 = "bl_word";
+}
 
 /// The switcher's settings, for the input thread. `screens` counts down from the top.
 pub struct SwitchPrefs {
@@ -61,7 +67,12 @@ fn Switching.asked(s: Switching, code: i64, flags: u64, letters: str) -> Option<
 /// Returns whether the app in front may have the event.
 fn on_switch(mut s: Switching, kind: u32, e: Obj) -> bool needs { Rt, Ev, Win, Typist } {
     let now = peek(s.state)
-    if now == SWITCH_WAITS || Ev.get_i(e, F_SOURCE_PID) == s.me { return true }
+    if Ev.get_i(e, F_SOURCE_PID) == s.me { return true }
+    // Someone who went to another app is done recording.
+    if now == SWITCH_WAITS {
+        if kind == KEY_DOWN && front_app() != s.me { poke(s.state, SWITCH_OFF) } else { return true }
+        now = SWITCH_OFF
+    }
     let flags = Ev.flags(e)
     if now == SWITCH_OFF {
         if kind != KEY_DOWN || flags & 0x1E0000 == 0 { return true }
@@ -99,7 +110,7 @@ fn on_switch(mut s: Switching, kind: u32, e: Obj) -> bool needs { Rt, Ev, Win, T
         }
         _ => {
             let at = Ev.location(e)
-            tell_app(s.to, "switch|click|${at.x}|${at.y}")
+            tell_app(s.to, "switch|click|${at.x}|${at.y}|${if kind == OTHER_DOWN { "close" } else { "open" }}")
             true
         }
     }
@@ -159,3 +170,32 @@ fn set_switch(id: u64, c: Config, state: std.sync.Shared<std.sync.Atomic<u64>>, 
 /// Tells the input thread what the panel is doing.
 pub fn Input.switching(i: Input, v: u64) { poke(i.lines.held, v) }
 pub fn Input.switches(i: Input) -> u64 { peek(i.lines.held) }
+
+/// Tells of windows that open, close, take the keyboard or change Spaces, as `window:` with the event over the window's number.
+/// False when this macOS doesn't offer it. Asked for once; which windows are meant is up to `hear_of`.
+pub fn hear_windows(to: Obj) -> bool needs { Dl, Turns } {
+    let lib = Dl.open(SKYLIGHT, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, c"SLSRegisterConnectionNotifyProc") }
+    if f == 0 { return false }
+    let all = true
+    for e in [804u32, 808, 811, 815, 816, 1325, 1326, 1329, 1401] { if Turns.hear(f, wire().to_u32(), Turns.heard(), e, to.raw) != 0 { all = false } }
+    all
+}
+pub fn hear_of(ids: Vec<i64>) -> bool needs { Dl, Turns } {
+    let lib = Dl.open(SKYLIGHT, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, c"SLSRequestNotificationsForWindows") }
+    if f == 0 { return false }
+    let list: Vec<u32> = []
+    for id in ids { list.push(id.to_u32()) }
+    if list.is_empty() { list.push(0) }
+    Turns.hear_of(f, wire().to_u32(), list, ids.len().to_i32()) == 0
+}
+@c_fn("bl_heard")
+pub fn heard_window(event: u32, data: u64, size: u64, to: u64) {
+    provide { Rt, Turns } {
+        // A Space's number comes before the window's.
+        let at: u64 = if event == 1325 || event == 1326 { 8 } else { 0 }
+        let id = if event < 1329 && size >= at + 4 { Turns.word(data, at) } else { 0 }
+        on_main(Obj { raw: to }, c"window:", boxed(event.to_i64() << 32 | id.to_i64()))
+    }
+}

@@ -4,12 +4,15 @@ namespace mac
 pub extern service Shots {
     fn take(f: u64, wire: u32, window: u32) -> Obj = "bl_shot";
     fn solid(canvas: Obj, row: i32, x: i32, y: i32) -> f64 = "bl_solid";
+    fn ask() -> bool = "CGRequestScreenCaptureAccess";
     fn may() -> bool = "CGPreflightScreenCaptureAccess";
     fn space() -> Obj = "CGColorSpaceCreateDeviceRGB";
 }
 /// Whether this app may see other apps' windows.
 pub fn may_look() -> bool needs { Shots } { Shots.may() }
 
+/// Asks for it, which macOS does once; after that it opens the place to change it.
+pub fn ask_to_look() needs { Shots } { let _ = Shots.ask() }
 fn canvas_of(image: Obj, w: u64, h: u64) -> Obj needs { Shots, Lab, Ev } {
     let space = Shots.space()
     let c = Lab.canvas(0, w, h, 8, w * 4, space, 1)
@@ -68,4 +71,14 @@ pub fn take_shots(this: Obj, job: Vec<str>, most: f64) needs { Rt, Dl, Shots, La
         }
         Rt.drain(pool)
     }
+}
+
+/// A picture file, for made-up windows.
+pub fn sample_picture(path: str) -> Obj needs { Rt } { Rt.o(Rt.o_o(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithContentsOfFile:"), ns(path)), Rt.sel(c"autorelease")) }
+/// The icon of a file or an app.
+pub fn sample_face(path: str) -> Obj needs { Rt } { Rt.o(Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(path)), Rt.sel(c"retain")) }
+/// How much memory a picture takes.
+pub fn weight(image: Obj) -> u64 needs { Rt, Win } {
+    let z = Win.size(image, Rt.sel(c"size"))
+    (z.x * z.y * 4.0).to_u64()
 }
