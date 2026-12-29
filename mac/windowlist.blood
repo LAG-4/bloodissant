@@ -1,0 +1,363 @@
+/// The open windows of every app: what the window server says, and what each app says through Accessibility.
+namespace mac
+
+pub extern service Peer {
+    fn type_of(v: Obj) -> u64 = "CFGetTypeID";
+    fn value_type() -> u64 = "AXValueGetTypeID";
+    fn element_type() -> u64 = "AXUIElementGetTypeID";
+    fn kind(v: Obj) -> u32 = "AXValueGetType";
+    fn error(v: Obj, kind: u32, mut out: i32) -> bool = "AXValueGetValue";
+    fn element(make: u64, pid: i32, id: u64) -> Obj = "bl_element";
+    fn ordered(f: u64, wire: i32, window: u32) -> i32 = "bl_ordered";
+}
+const AX_LIB: std.ffi.CStr = c"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices"
+/// What Accessibility says when an app takes too long.
+const LATE: i32 = -25204
+const PARTS: [str; 7] = ["AXRole", "AXSubrole", "AXFullScreen", "AXMinimized", "AXPosition", "AXSize", "AXTitle"]
+/// The overlay Feishu and Lark draw over their windows, and the apps that do it.
+const WATERMARK: str = "WatermarkWidget"
+const MARKED: [str; 4] = ["com.electron.lark", "com.larksuite.larkapp", "com.bytedance.macos.feishu", "com.larksuite.macos.lark"]
+
+fn overlays(bundle: str) -> bool {
+    for m in MARKED { if m == bundle { return true } }
+    false
+}
+
+/// One of several attributes asked for at once: the value, or whether it came too late.
+@derive(Copy)
+struct Part { v: Obj = NIL, late: bool = false }
+fn part(all: Obj, i: i64, code: i32) -> Part needs { Rt, Peer } {
+    if code != 0 { return Part { late: code == LATE } }
+    let v = if i < count(all) { at(all, i) } else { NIL }
+    if !v.ok() || Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSNull")) { return Part {} }
+    if Peer.type_of(v) == Peer.value_type() && Peer.kind(v) == 5 {
+        let e: i32 = 0
+        let _ = Peer.error(v, 5, mut e)
+        return Part { late: e == LATE }
+    }
+    Part { v }
+}
+fn Part.words(p: Part) -> Option<str> needs { Rt } { if is_text(p.v) { .Some(text(p.v)) } else { .None } }
+fn Part.yes(p: Part) -> bool needs { Rt } { p.v.ok() && (number(p.v) ?? 0) != 0 }
+fn Part.pair(p: Part, kind: u32) -> Option<Point> needs { Rt, Peer, Win } {
+    if !p.v.ok() || Peer.type_of(p.v) != Peer.value_type() { return .None }
+    let out = Point { x: 0.0, y: 0.0 }
+    if Win.unpair(p.v, kind, mut out) { .Some(out) } else { .None }
+}
+/// An attribute that is another element. Release it.
+fn ax_element(e: Obj, name: str) -> Obj needs { Rt, Ax, Ev, Peer } {
+    let v = ax_get(e, name)
+    if v.ok() && Peer.type_of(v) != Peer.element_type() {
+        Ev.release(v)
+        return NIL
+    }
+    v
+}
+fn minimizes(w: Obj) -> bool needs { Rt, Ax, Ev, Peer } {
+    let b = ax_element(w, "AXMinimizeButton")
+    if !b.ok() { return false }
+    let _ = Ax.patience(b, 0.35)
+    let yes = ax_flag(b, "AXEnabled")
+    Ev.release(b)
+    yes
+}
+/// Whether the overlay's window is a real one after all: the main window, or one with buttons.
+fn has_controls(w: Obj) -> bool needs { Rt, Ax, Ev, Peer } {
+    if ax_flag(w, "AXMain") { return true }
+    for b in ["AXCloseButton", "AXMinimizeButton", "AXZoomButton"] {
+        let e = ax_element(w, b)
+        if e.ok() {
+            Ev.release(e)
+            return true
+        }
+    }
+    false
+}
+
+/// What the window server knows that helps to judge an app's answer.
+struct Around { marks: Map<i64, u64>, screens: Vec<core.layout.Rect> = [], names: Obj }
+/// An app's windows in its own words. `.None` when it says nothing.
+fn said_by(r: core.switcher.Runs, a: Around) -> Option<core.switcher.Said> needs { Rt, Ax, Ev, Win, Dl, Peer } {
+    let app = Ax.app(r.pid.to_i32())
+    let _ = Ax.patience(app, 0.1)
+    let all = NIL
+    let code = Ax.value(app, ns("AXWindows"), mut all)
+    if code == LATE {
+        Ev.release(app)
+        return .None
+    }
+    let hold: Vec<Obj> = [app]
+    let elements: Vec<Obj> = []
+    if all.ok() {
+        hold.push(all)
+        if is_list(all) { for i in 0..count(all) { elements.push(at(all, i)) } }
+    }
+    let own = elements.len()
+    for name in ["AXMainWindow", "AXFocusedWindow"] {
+        let w = ax_element(app, name)
+        elements.push(w)
+        if w.ok() { hold.push(w) }
+    }
+    let wine = r.wine()
+    let out = core.switcher.Said {}
+    let judged: Vec<Obj> = []
+    let any_late = false
+    let marks_drawn: Vec<core.switcher.Told> = []
+    let named: Vec<i64> = []
+    for k in 0..elements.len() {
+        let w = elements[k]
+        if !w.ok() { continue }
+        let id = window_id(w)
+        if k >= own { named.push(id) }
+        let twice = false
+        for j in judged { if Rt.b_o(j, Rt.sel(c"isEqual:"), w) { twice = true } }
+        if !twice {
+            judged.push(w)
+            let _ = Ax.patience(w, 0.35)
+            let got = NIL
+            let c = Ax.values(w, a.names, 0, mut got)
+            if got.ok() { hold.push(got) }
+            let role = part(got, 0, c)
+            let kind = part(got, 1, c)
+            let title = part(got, 6, c)
+            let at = part(got, 4, c).pair(1)
+            let size = part(got, 5, c).pair(2)
+            let frame: Option<core.layout.Rect> = if at is .Some(p) { if size is .Some(s) { .Some(core.layout.Rect { x: p.x, y: p.y, w: s.x, h: s.y }) } else { .None } } else { .None }
+            let words = core.switcher.Words {
+                role: role.words(), role_late: role.late, kind: kind.words(), kind_late: kind.late
+                small: part(got, 3, c).yes(), native: part(got, 2, c).yes(), fills: if frame is .Some(f) { core.switcher.fills(f, a.screens) } else { false }
+            }
+            let mark = a.marks.lookup(id)
+            let level = core.switcher.Level { normal: id != 0 && mark.is_some(), skip: core.switcher.skipped(mark ?? 0) }
+            if words.kind == .Some("AXDialog") && level.normal { level.minimizes = minimizes(w) }
+            let told = core.switcher.Told { id, title: title.words() ?? "", frame, small: words.small, native: words.native || words.kind == .Some("AXFullScreenWindow") }
+            let verdict = core.switcher.judge(words, level, r.bundle, wine)
+            if verdict == .Late {
+                any_late = true
+                if id != 0 { out.silent.push(id) } else { out.mute = true }
+            } else if verdict == .Window && id != 0 {
+                if words.kind == .Some("AXUnknown") && told.title == WATERMARK && overlays(r.bundle) && !has_controls(w) { marks_drawn.push(told) } else { out.list.push(told) }
+            }
+        }
+        if k == own + 1 && out.has(id) { out.focused = id }
+    }
+    let others = !out.list.is_empty()
+    for t in marks_drawn { if others && !named.contains(t.id) { out.over.push(t.id) } else { out.list.push(t.clone()) } }
+    for o in hold { Ev.release(o) }
+    // Programs run by Wine describe their windows so poorly that an empty answer says nothing.
+    if out.list.is_empty() && wine { return .None }
+    .Some(out)
+}
+
+/// Elements for windows that their app doesn't list, as it does with those in Spaces not on show. Release them.
+fn far_windows(pid: i64, ids: Vec<i64>, limit: u64, seconds: f64) -> Vec<(i64, Obj)> needs { Rt, Ax, Ev, Dl, Peer } {
+    let out: Vec<(i64, Obj)> = []
+    let lib = Dl.open(AX_LIB, 1)
+    let make = if lib == 0 { 0 } else { Dl.find(lib, c"_AXUIElementCreateWithRemoteToken") }
+    if make == 0 || ids.is_empty() || pid <= 0 || pid == Ev.getpid().to_i64() { return out }
+    let end = up_for() + seconds
+    let k: u64 = 0
+    while k < limit && out.len() < ids.len() {
+        let left = end - up_for()
+        if left <= 0.0 { return out }
+        let e = Peer.element(make, pid.to_i32(), k)
+        k += 1
+        if !e.ok() { continue }
+        let _ = Ax.patience(e, std.f64.min(0.05, left).to_f32())
+        let id = window_id(e)
+        let known = false
+        for (had, _) in out { if had == id { known = true } }
+        if id != 0 && ids.contains(id) && !known && ax_text(e, "AXRole") == "AXWindow" { out.push((id, e)) } else { Ev.release(e) }
+    }
+    out
+}
+/// Seconds this Mac has been awake.
+pub fn up_for() -> f64 needs { Rt } { Rt.f(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"systemUptime")) }
+
+/// The window server's marks on many windows at once. A window that is gone has none.
+fn marks_of(ids: Vec<i64>) -> Map<i64, u64> needs { Rt, Dl, Ev } {
+    let out: Map<i64, u64> = Map.new()
+    let boxes: Vec<Obj> = []
+    for id in ids { boxes.push(boxed(id)) }
+    let q = private_call3(SKYLIGHT, c"SLSWindowQueryWindows", wire(), array(boxes).raw, 0) ?? 0
+    if q == 0 { return out }
+    let it = private_call(SKYLIGHT, c"SLSWindowQueryResultCopyWindows", q, 0) ?? 0
+    Ev.release(Obj { raw: q })
+    if it == 0 { return out }
+    while (private_call(SKYLIGHT, c"SLSWindowIteratorAdvance", it, 0) ?? 0) & 255 != 0 {
+        let id = (private_call(SKYLIGHT, c"SLSWindowIteratorGetWindowID", it, 0) ?? 0) & 0xFFFFFFFF
+        out.insert(id.to_i64(), private_call(SKYLIGHT, c"SLSWindowIteratorGetTags", it, 0) ?? 0)
+    }
+    Ev.release(Obj { raw: it })
+    out
+}
+fn reach(d: Obj, key: Obj) -> f64 needs { Rt } { Rt.f(Rt.o_o(d, Rt.sel(c"objectForKey:"), key), Rt.sel(c"doubleValue")) }
+fn ordered(id: i64) -> Option<bool> needs { Dl, Peer } {
+    let lib = Dl.open(SKYLIGHT, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, c"CGSWindowIsOrderedIn") }
+    if f == 0 { return .None }
+    match Peer.ordered(f, wire().to_i32(), id.to_u32()) { 0 => .Some(false), 1 => .Some(true), _ => .None }
+}
+fn runs() -> Vec<core.switcher.Runs> needs { Rt } {
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    let out: Vec<core.switcher.Runs> = []
+    for i in 0..count(list) {
+        let app = at(list, i)
+        let pid = pid_in(app)
+        if pid <= 0 || Rt.b(app, Rt.sel(c"isTerminated")) { continue }
+        let policy = Rt.i(app, Rt.sel(c"activationPolicy"))
+        out.push(core.switcher.Runs {
+            pid, bundle: text(Rt.o(app, Rt.sel(c"bundleIdentifier"))), name: text(Rt.o(app, Rt.sel(c"localizedName")))
+            path: text(Rt.o(Rt.o(app, Rt.sel(c"bundleURL")), Rt.sel(c"path"))), exe: text(Rt.o(Rt.o(app, Rt.sel(c"executableURL")), Rt.sel(c"path")))
+            regular: policy == 0, banned: policy == 2, veiled: Rt.b(app, Rt.sel(c"isHidden"))
+        })
+    }
+    out
+}
+
+/// What was learned last time, which only changed apps are asked about again, and what the main thread knows: apps to
+/// ask anyway, this app's own windows, and the displays.
+pub struct Census { pub said: Map<i64, core.switcher.Said>, pub was: Map<i64, str>, pub titles: Map<i64, str>, pub ask: Vec<i64> = [], pub mine: Map<i64, str>, pub screens: Vec<core.layout.Rect> = [], pub name: str = "", pub trusted: bool = true, pub stamp: u64 = 0 }
+/// The windows found. `front` lists those on show from the front, `ids` every ordinary window there is.
+pub struct Listing { pub items: Vec<core.switcher.Item> = [], pub census: Census, pub front: Vec<i64> = [], pub fronts: Vec<i64> = [], pub ids: Set<i64>, pub apps: Set<i64>, pub rooms: core.switcher.Rooms = core.switcher.Rooms {}, pub asked: u64 = 0 }
+pub fn new_census() -> Census { Census { said: Map.new(), was: Map.new(), titles: Map.new(), mine: Map.new() } }
+
+/// This app's windows that can take the keyboard, and the displays. For the main thread.
+pub fn Census.prepare(mut l: Census, name: str) needs { Rt, Win, Ev } {
+    l.name = name.clone()
+    l.trusted = Ev.trusted()
+    l.mine = Map.new()
+    let all = Rt.o(Rt.o(Rt.cls(c"NSApplication"), Rt.sel(c"sharedApplication")), Rt.sel(c"windows"))
+    for i in 0..count(all) {
+        let w = at(all, i)
+        let id = Rt.i(w, Rt.sel(c"windowNumber"))
+        if id <= 0 || Rt.i(w, Rt.sel(c"styleMask")) & 1 == 0 || !Rt.b(w, Rt.sel(c"canBecomeKeyWindow")) || !(Rt.b(w, Rt.sel(c"isVisible")) || Rt.b(w, Rt.sel(c"isMiniaturized"))) { continue }
+        let t = text(Rt.o(w, Rt.sel(c"title")))
+        l.mine.insert(id, if t == "" { name.clone() } else { t })
+    }
+    let (whole, _) = displays()
+    l.screens = whole
+}
+
+/// Lists every window. Takes tens of milliseconds, and longer when an app hangs, so it is for another thread.
+pub fn Census.read(move l: Census) -> Listing needs { Rt, Ax, Ev, Win, Dl, Peer } {
+    let me = Ev.getpid().to_i64()
+    let all_runs = runs()
+    let of = core.switcher.owners(all_runs, me)
+    let rooms = core.switcher.Rooms {}
+    for r in space_rows() {
+        rooms.now.push(r.now)
+        for f in r.full { rooms.full.push(f) }
+    }
+    let raw = Win.windows(0, 0)
+    let keys: Vec<Obj> = []
+    for k in ["kCGWindowLayer", "kCGWindowOwnerPID", "kCGWindowNumber", "kCGWindowBounds", "kCGWindowAlpha", "kCGWindowName", "kCGWindowIsOnscreen", "X", "Y", "Width", "Height"] { keys.push(ns(k)) }
+    let get = Rt.sel(c"objectForKey:")
+    let double = Rt.sel(c"doubleValue")
+    let whole = Rt.sel(c"integerValue")
+    let seen: Vec<core.switcher.Seen> = []
+    let ids: Set<i64> = Set.new()
+    let ordinary: Vec<i64> = []
+    for i in 0..(if raw.ok() { count(raw) } else { 0 }) {
+        let w = at(raw, i)
+        let layer = Rt.o_o(w, get, keys[0])
+        if !layer.ok() || Rt.i(layer, whole) != 0 { continue }
+        let id = Rt.i(Rt.o_o(w, get, keys[2]), whole)
+        let owner = Rt.i(Rt.o_o(w, get, keys[1]), whole)
+        let bounds = Rt.o_o(w, get, keys[3])
+        if id == 0 || !bounds.ok() { continue }
+        ids.insert(id)
+        ordinary.push(id)
+        if !of.contains(owner) { continue }
+        let alpha = Rt.o_o(w, get, keys[4])
+        let named = Rt.o_o(w, get, keys[5])
+        let on = Rt.o_o(w, get, keys[6])
+        seen.push(core.switcher.Seen {
+            id, owner, frame: core.layout.Rect { x: reach(bounds, keys[7]), y: reach(bounds, keys[8]), w: reach(bounds, keys[9]), h: reach(bounds, keys[10]) }, title: if is_text(named) { text(named) } else { "" }
+            shown: on.ok() && Rt.i(on, whole) != 0, clear: alpha.ok() && Rt.f(alpha, double) == 0.0
+        })
+    }
+    if raw.ok() { Ev.release(raw) }
+    let marks = marks_of(ordinary)
+    // A window the query leaves out is still an ordinary one.
+    for id in ordinary { if !marks.contains(id) { marks.insert(id, 0) } }
+    let state: Map<i64, str> = Map.new()
+    for k in 0..seen.len() {
+        let id = seen[k].id
+        seen[k].marks = marks.lookup(id) ?? 0
+        if spaces_of(id) is .Some(s) { seen[k].spaces = s } else { rooms.known = false }
+        if !seen[k].shown && core.switcher.away(seen[k].spaces, rooms) { seen[k].ordered = ordered(id) }
+        let f = seen[k].frame
+        let was = state.lookup(seen[k].owner) ?? ""
+        state.insert(seen[k].owner, "$was$id ${seen[k].shown} ${f.w} ${f.h} ${seen[k].title}\n")
+    }
+    let parts: Vec<Obj> = []
+    for p in PARTS { parts.push(ns(p)) }
+    let around = Around { marks, screens: l.screens.clone(), names: array(parts) }
+    let said: Map<i64, core.switcher.Said> = Map.new()
+    let asked: u64 = 0
+    let fresh: Vec<i64> = []
+    if l.trusted { for r in all_runs {
+        if r.banned || r.pid == me || !of.contains(r.pid) { continue }
+        let now = state.lookup(r.pid) ?? ""
+        let old = l.said.lookup(r.pid)
+        if old is .Some(s) { if l.was.lookup(r.pid) == .Some(now) && !l.ask.contains(r.pid) && !s.mute && s.silent.is_empty() {
+            said.insert(r.pid, s.clone())
+            continue
+        } }
+        asked += 1
+        if old.is_none() || l.was.lookup(r.pid) != .Some(now) || l.ask.contains(r.pid) { fresh.push(r.pid) }
+        if said_by(r, around) is .Some(s) { said.insert(r.pid, s) }
+    } }
+    let world = core.switcher.World { runs: all_runs, seen, said: said.clone(), screens: l.screens.clone(), rooms, me, mine: l.mine.clone(), name: l.name.clone() }
+    let items = core.switcher.listed(world)
+    let titles: Map<i64, str> = Map.new()
+    if l.trusted { far_titles(mut items, l.titles, mut titles, fresh) }
+    let front: Vec<i64> = []
+    let fronts: Vec<i64> = []
+    let on = Win.windows(17, 0)
+    for i in 0..(if on.ok() { count(on) } else { 0 }) {
+        let w = at(on, i)
+        if listed_window(w, "kCGWindowLayer") != 0 { continue }
+        front.push(listed_window(w, "kCGWindowNumber"))
+        let pid = of.lookup(listed_window(w, "kCGWindowOwnerPID")) ?? 0
+        if pid != 0 && !fronts.contains(pid) { fronts.push(pid) }
+    }
+    if on.ok() { Ev.release(on) }
+    let apps: Set<i64> = Set.new()
+    for r in world.runs { apps.insert(r.pid) }
+    Listing { items, front, fronts, ids, apps, rooms: world.rooms.clone(), asked, census: Census { said, was: state, titles, mine: Map.new(), stamp: l.stamp } }
+}
+/// The list for people chasing a fault: numbers, places and marks, and `words` for the titles too.
+pub fn Listing.told(l: Listing, words: bool) -> str {
+    let out: Vec<str> = []
+    for i in l.items { out.push("${i.id} ${i.pid} ${i.owner} ${i.shown} ${i.veiled} ${i.small} ${i.full} ${i.away} ${i.frame.x.to_i64()} ${i.frame.y.to_i64()} ${i.frame.w.to_i64()} ${i.frame.h.to_i64()} ${if words { i.title.clone() } else { "${i.title.len()}" }}") }
+    std.text.join(out, "\n")
+}
+/// Titles of windows in Spaces not on show, which only the apps give out when the screen may not be recorded.
+fn far_titles(mut items: Vec<core.switcher.Item>, old: Map<i64, str>, mut now: Map<i64, str>, fresh: Vec<i64>) needs { Rt, Ax, Ev, Dl, Peer } {
+    let end = up_for() + 0.15
+    let owners: Vec<i64> = []
+    for k in 0..items.len() { if items[k].title == "" && items[k].away && items[k].id != 0 {
+        // One that couldn't be found is looked for again once its app has changed.
+        let had = old.lookup(items[k].id)
+        if had is .Some(t) {
+            items[k].title = t.clone()
+            now.insert(items[k].id, t.clone())
+        }
+        if (had.is_none() || (had == .Some("") && fresh.contains(items[k].owner))) && !owners.contains(items[k].owner) { owners.push(items[k].owner) }
+    } }
+    for owner in owners {
+        let left = end - up_for()
+        if left <= 0.0 { return }
+        let ids: Vec<i64> = []
+        for i in items { if i.owner == owner && i.away && i.title == "" && i.id != 0 { ids.push(i.id) } }
+        for id in ids { now.insert(id, "") }
+        for (id, e) in far_windows(owner, ids, 3000, left) {
+            let t = ax_text(e, "AXTitle")
+            Ev.release(e)
+            now.insert(id, t.clone())
+            for k in 0..items.len() { if items[k].id == id { items[k].title = t.clone() } }
+        }
+    }
+}

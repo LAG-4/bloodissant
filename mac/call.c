@@ -273,3 +273,20 @@ word bl_straight(const char *path) {
     }
     return 1;
 }
+
+// An Accessibility element by its number in its app, which also finds windows in Spaces that aren't on show.
+void *CFDataCreate(void *, const unsigned char *, long);
+void CFRelease(const void *);
+void *bl_element(void *(*make)(void *), int pid, word id) {
+    unsigned char t[20] = {0};
+    for (int i = 0; i < 4; i++) t[i] = pid >> 8 * i, t[8 + i] = 0x636f636f >> 8 * i;
+    for (int i = 0; i < 8; i++) t[12 + i] = id >> 8 * i;
+    void *data = CFDataCreate(0, t, sizeof t), *out = make(data);
+    CFRelease(data);
+    return out;
+}
+// Whether a window is in the stack of windows: 1, 0, or -1 when that can't be told.
+int bl_ordered(int (*f)(int, unsigned, unsigned char *), int wire, unsigned window) {
+    unsigned char yes = 0;
+    return f(wire, window, &yes) == 0 ? yes != 0 : -1;
+}

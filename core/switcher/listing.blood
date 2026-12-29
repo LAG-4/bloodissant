@@ -1,0 +1,156 @@
+/// From what the window server and the apps themselves say to the list of open windows.
+namespace core.switcher
+
+/// A window as the window server knows it. `ordered` says whether it is in the stack, `clear` that it can't be seen.
+pub struct Seen {
+    pub id: i64
+    pub owner: i64
+    pub frame: core.layout.Rect
+    pub title: str = ""
+    pub shown: bool = false
+    pub clear: bool = false
+    pub marks: u64 = 0
+    pub spaces: Vec<u64> = []
+    pub ordered: Option<bool> = .None
+}
+/// A window as its app describes it.
+pub struct Told { pub id: i64, pub title: str = "", pub frame: Option<core.layout.Rect> = .None, pub small: bool = false, pub native: bool = false }
+/// An app's answer about its windows: the ones to switch to, those it didn't answer about in time, marks drawn over
+/// everything, and the one with the keyboard. With `mute` nothing can be said of any window that isn't in `list`.
+pub struct Said { pub list: Vec<Told> = [], pub silent: Vec<i64> = [], pub over: Vec<i64> = [], pub mute: bool = false, pub focused: i64 = 0 }
+pub fn Said.has(s: Said, id: i64) -> bool {
+    for t in s.list { if t.id == id { return true } }
+    false
+}
+
+/// One window's own words. `None` for what it has no answer to; `late` when it took too long.
+pub struct Words { pub role: Option<str> = .None, pub role_late: bool = false, pub kind: Option<str> = .None, pub kind_late: bool = false, pub small: bool = false, pub native: bool = false, pub fills: bool = false }
+/// What the window server adds: an ordinary level, left out of the window cycle, and whether its minimize button works.
+@derive(Copy)
+pub struct Level { pub normal: bool = false, pub skip: bool = false, pub minimizes: bool = false }
+@derive(Copy, Eq)
+pub enum Verdict { Window, Other, Late }
+/// Whether the role is a window's. Adobe's editors give theirs another.
+pub fn window_role(role: Option<str>, bundle: str) -> bool { if role is .Some(r) { r == "AXWindow" || (r == "AXLayoutArea" && editor(bundle)) } else { false } }
+pub fn judge(w: Words, l: Level, bundle: str, wine: bool) -> Verdict {
+    if w.native || w.kind == .Some("AXFullScreenWindow") { return .Window }
+    let plain = window_role(w.role, bundle)
+    if w.small && plain { return .Window }
+    if w.kind_late { return .Late }
+    if w.kind is .Some(kind) {
+        if kind == "AXStandardWindow" || (editor(bundle) && (kind == "AXFloatingWindow" || kind == "AXUnknown")) { return .Window }
+        if w.role_late { return .Late }
+        let role = if plain { "AXWindow" } else { w.role.clone() ?? "" }
+        return if odd_window(role, kind, w.fills, l.normal, wine, l.minimizes, l.skip) { .Window } else { .Other }
+    }
+    if w.role_late { .Late } else if plain { .Window } else { .Other }
+}
+
+/// A running process. `banned` ones may never have windows.
+pub struct Runs { pub pid: i64, pub bundle: str = "", pub name: str = "", pub path: str = "", pub exe: str = "", pub regular: bool = false, pub banned: bool = false, pub veiled: bool = false }
+pub fn Runs.wine(r: Runs) -> bool { layered(r.bundle, r.exe, r.name) }
+/// The Spaces on show, those of full screen windows, and whether windows' Spaces can be told at all.
+pub struct Rooms { pub now: Vec<u64> = [], pub full: Vec<u64> = [], pub known: bool = true }
+/// Everything the list is made of. `me` is this process and `mine` its windows with their titles.
+pub struct World { pub runs: Vec<Runs> = [], pub seen: Vec<Seen> = [], pub said: Map<i64, Said>, pub screens: Vec<core.layout.Rect> = [], pub rooms: Rooms = Rooms {}, pub me: i64 = 0, pub mine: Map<i64, str>, pub name: str = "" }
+
+/// Which processes have windows worth listing, and the app each belongs to.
+pub fn owners(runs: Vec<Runs>, me: i64) -> Map<i64, i64> {
+    let out: Map<i64, i64> = Map.new()
+    let homes: Vec<(i64, str)> = []
+    for r in runs {
+        if r.regular && r.path != "" { homes.push((r.pid, r.path.clone())) }
+        if r.regular || r.pid == me || r.wine() { out.insert(r.pid, r.pid) }
+    }
+    for r in runs { if !out.contains(r.pid) && r.path != "" {
+        let app = host(r.path, homes)
+        if app != 0 { out.insert(r.pid, app) }
+    } }
+    out
+}
+/// Whether a size is a whole display's.
+pub fn fills(f: core.layout.Rect, screens: Vec<core.layout.Rect>) -> bool {
+    for s in screens { if (f.w - s.w).abs() <= 2.0 && (f.h - s.h).abs() <= 2.0 { return true } }
+    false
+}
+fn any_of(a: Vec<u64>, b: Vec<u64>) -> bool {
+    for x in a { if b.contains(x) { return true } }
+    false
+}
+/// Whether a window is only in Spaces that aren't on show.
+pub fn away(spaces: Vec<u64>, rooms: Rooms) -> bool { !spaces.is_empty() && !rooms.now.is_empty() && !any_of(spaces, rooms.now) }
+fn big_enough(f: core.layout.Rect) -> bool { f.w >= 80.0 && f.h >= 60.0 }
+fn frame_for(own: Option<core.layout.Rect>, told: Option<core.layout.Rect>, small: bool) -> Option<core.layout.Rect> {
+    for f in [own, told] { if f is .Some(r) { if big_enough(r) { return .Some(r) } } }
+    if small { .Some(core.layout.Rect { x: 0.0, y: 0.0, w: 80.0, h: 60.0 }) } else { .None }
+}
+
+/// Every open window, front to back as `seen` has them, then those only the apps know of, then apps without any.
+pub fn listed(w: World) -> Vec<Item> {
+    let of = owners(w.runs, w.me)
+    let by: Map<i64, u64> = Map.new()
+    for k in 0..w.runs.len() { if !by.contains(w.runs[k].pid) { by.insert(w.runs[k].pid, k) } }
+    // A mark means something only where the window server gives any out.
+    let marked = false
+    for s in w.seen { if s.marks != 0 { marked = true } }
+    let out: Vec<Item> = []
+    let had: Set<i64> = Set.new()
+    for s in w.seen {
+        if had.contains(s.id) { continue }
+        let pid = of.lookup(s.owner) ?? 0
+        if pid == 0 { continue }
+        let app = if by.lookup(pid) is .Some(k) { w.runs[k].clone() } else { continue }
+        let said = w.said.lookup(s.owner)
+        let told: Option<Told> = .None
+        if said is .Some(a) { for t in a.list { if t.id == s.id && told.is_none() { told = .Some(t.clone()) } } }
+        let gone = away(s.spaces, w.rooms)
+        let full_room = any_of(s.spaces, w.rooms.full)
+        let veiled = app.veiled && !s.spaces.is_empty() && !(marked && s.marks & (1 << 39) == 0)
+        let left_over = !s.shown && w.rooms.known && s.spaces.is_empty()
+        let kept = if told.is_some() { true } else if said is .Some(a) {
+            if a.over.contains(s.id) { false } else if a.mute || a.silent.contains(s.id) { !skipped(s.marks) && !left_over } else { unlisted(gone, veiled, skipped(s.marks), s.ordered, a.list.is_empty() || full_room) }
+        } else { !left_over }
+        if !kept { continue }
+        let small = if told is .Some(t) { t.small } else { false }
+        let native = if told is .Some(t) { t.native || fills(t.frame ?? core.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, w.screens) } else { full_room }
+        let frame = if frame_for(.Some(s.frame), if told is .Some(t) { t.frame } else { .None }, small) is .Some(f) { f } else { continue }
+        if s.clear && !small && !veiled { continue }
+        let title = s.title.clone()
+        if s.owner == w.me {
+            if w.mine.lookup(s.id) is .Some(t) { title = t.clone() } else { continue }
+        } else if title == "" { if told is .Some(t) { title = t.title.clone() } }
+        if !s.shown && title == "" && told.is_none() && !gone && !veiled { continue }
+        had.insert(s.id)
+        out.push(Item {
+            id: s.id, pid, owner: s.owner, title, app: if pid == w.me { w.name.clone() } else { app.name.clone() }, bundle: app.bundle.clone()
+            shown: s.shown, veiled: app.veiled, small, full: native || fills(s.frame, w.screens)
+            spaced: full_room || (if told is .Some(t) { t.native } else { false }), away: gone, frame
+        })
+    }
+    for r in w.runs {
+        let pid = of.lookup(r.pid) ?? 0
+        if pid == 0 || r.pid == w.me { continue }
+        let app = if by.lookup(pid) is .Some(k) { w.runs[k].clone() } else { continue }
+        if w.said.lookup(r.pid) is .Some(a) { for t in a.list { if !had.contains(t.id) {
+            if frame_for(.None, t.frame, t.small) is .Some(frame) {
+                had.insert(t.id)
+                out.push(Item { id: t.id, pid, owner: r.pid, title: t.title.clone(), app: app.name.clone(), bundle: app.bundle.clone(), veiled: app.veiled, small: t.small, full: t.native || fills(frame, w.screens), spaced: t.native, frame })
+            }
+        } } }
+    }
+    let windowed: Set<i64> = Set.new()
+    for i in out { windowed.insert(i.pid) }
+    let marks: Map<i64, u64> = Map.new()
+    for s in w.seen { marks.insert(s.id, s.marks) }
+    for r in w.runs {
+        if !r.regular || r.pid == w.me || r.name == "" || windowed.contains(r.pid) { continue }
+        if w.said.lookup(r.pid) is .Some(a) {
+            let none = a.list.is_empty() && !a.mute
+            for id in a.silent { if !skipped(marks.lookup(id) ?? 0) { none = false } }
+            if !none { continue }
+            windowed.insert(r.pid)
+            out.push(Item { pid: r.pid, owner: r.pid, app: r.name.clone(), bundle: r.bundle.clone(), veiled: r.veiled })
+        }
+    }
+    out
+}
