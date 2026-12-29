@@ -1,0 +1,186 @@
+/// The order in which apps and windows were last used.
+namespace core.uses
+
+/// Something that was used: a window, or an app whose window isn't known yet. `turn` ties it to the switch that caused it.
+@derive(Copy, Eq)
+struct Use { window: i64, turn: u64 = 0, pid: i64 = 0, focus: i64 = 0 }
+fn Use.involves(u: Use, pid: i64) -> bool { u.turn != 0 && (u.pid == pid || u.focus == pid) }
+/// One switch to an app. `focus` is the process that has the keyboard, which can be a helper of the app.
+@derive(Copy, Eq)
+pub struct Turn { pub n: u64, pub pid: i64, pub focus: i64 }
+fn Turn.involves(t: Turn, pid: i64) -> bool { t.pid == pid || t.focus == pid }
+fn Turn.app(t: Turn) -> Use { Use { window: 0, turn: t.n, pid: t.pid, focus: t.focus } }
+fn Turn.window(t: Turn, id: i64) -> Use { Use { window: id, turn: t.n, pid: t.pid, focus: t.focus } }
+
+const MOST: u64 = 256
+pub struct Uses {
+    recent: Vec<Use> = []
+    pub windows: Vec<i64> = []
+    pub apps: Vec<i64> = []
+    pub now: Option<Turn> = .None
+    turns: u64 = 0
+    /// Goes up with every change, so a list read before one isn't believed after it.
+    pub stamp: u64 = 0
+}
+
+/// `v` first, and anything past the limit gone.
+fn first(list: Vec<i64>, v: i64) -> Vec<i64> {
+    let out: Vec<i64> = [v]
+    for x in list { if x != v && out.len() < MOST { out.push(x) } }
+    out
+}
+fn Uses.fresh(mut u: Uses, pid: i64, focus: i64) -> Turn {
+    u.turns += 1
+    Turn { n: u.turns, pid, focus }
+}
+/// Forgets which switch an app's windows came from. An app still waiting for its window is dropped, or kept as `renew`ed.
+fn Uses.cut(mut u: Uses, pid: i64, renew: bool) {
+    let out: Vec<Use> = []
+    for x in u.recent {
+        if !x.involves(pid) { out.push(x) } else if x.window != 0 { out.push(Use { window: x.window }) } else if renew { out.push(u.fresh(x.pid, x.focus).app()) }
+    }
+    u.recent = out
+}
+fn Uses.promote(mut u: Uses, x: Use) {
+    u.stamp += 1
+    let out: Vec<Use> = [x]
+    for y in u.recent {
+        let same = if x.window != 0 { y.window == x.window } else { y == x }
+        if !same && out.len() < MOST { out.push(y) }
+    }
+    u.recent = out
+}
+
+/// An app came to the front. `ours` is this app taking the front only to hand it on.
+pub fn Uses.activated(mut u: Uses, pid: i64, ours: bool) -> Option<Turn> {
+    if !ours { u.apps = first(u.apps, pid) }
+    if ours { if u.now is .Some(t) { u.cut(t.pid, true) } }
+    u.cut(pid, false)
+    u.now = if ours { .None } else { .Some(u.fresh(pid, pid)) }
+    if u.now is .Some(t) { u.promote(t.app()) }
+    u.now
+}
+/// The window with the keyboard became known for a turn, maybe after another app was chosen.
+pub fn Uses.focused(mut u: Uses, id: i64, t: Turn) -> bool {
+    if u.now == .Some(t) {
+        let left: Vec<Use> = []
+        for x in u.recent { if x.window != 0 || x.pid != t.pid { left.push(x) } }
+        u.recent = left
+        u.promote(t.window(id))
+        u.windows = first(u.windows, id)
+        return true
+    }
+    let out: Vec<Use> = []
+    let seen: Vec<i64> = []
+    let placed = false
+    for x in u.recent {
+        let mine = x.turn == t.n && x.turn != 0
+        if mine && !placed {
+            placed = true
+            if !seen.contains(id) { out.push(t.window(id)) }
+            seen.push(id)
+        }
+        if x.window == 0 { if !mine { out.push(x) } } else if !seen.contains(x.window) {
+            seen.push(x.window)
+            out.push(x)
+        }
+    }
+    if !placed { return false }
+    if out.len() > MOST { out.truncate(MOST) }
+    u.recent = out
+    u.windows = first(u.windows, id)
+    u.stamp += 1
+    true
+}
+/// The person chose a window (or an app, with 0) here. `from` is the window they left, or 0; `focus` the process that keeps the keyboard.
+pub fn Uses.switched(mut u: Uses, to: i64, pid: i64, from: i64, focus: i64) -> Turn {
+    if u.now is .Some(t) { u.cut(t.pid, from == 0) }
+    u.cut(pid, false)
+    if focus != pid { u.cut(focus, false) }
+    let t = u.fresh(pid, focus)
+    u.now = .Some(t)
+    if from != 0 { u.promote(Use { window: from }) }
+    u.promote(if to != 0 { t.window(to) } else { t.app() })
+    if from != 0 { u.windows = first(u.windows, from) }
+    if to != 0 { u.windows = first(u.windows, to) }
+    t
+}
+pub fn Uses.closed(mut u: Uses, id: i64) {
+    let known = u.windows.contains(id)
+    let left: Vec<Use> = []
+    for x in u.recent { if x.window != id || id == 0 { left.push(x) } else { known = true } }
+    if !known { return }
+    u.recent = left
+    u.windows = without(u.windows, id)
+    u.stamp += 1
+}
+pub fn Uses.ended(mut u: Uses, pid: i64) {
+    u.apps = without(u.apps, pid)
+    u.cut(pid, false)
+    if u.now is .Some(t) { if t.involves(pid) { u.now = .None } }
+    u.stamp += 1
+}
+fn without(list: Vec<i64>, v: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for x in list { if x != v { out.push(x) } }
+    out
+}
+fn kept(list: Vec<i64>, alive: Set<i64>, depth: Vec<i64>) -> Vec<i64> {
+    let out: Vec<i64> = []
+    let seen: Set<i64> = Set.new()
+    for x in list { if alive.contains(x) {
+        out.push(x)
+        seen.insert(x)
+    } }
+    for x in depth { if alive.contains(x) && !seen.contains(x) {
+        out.push(x)
+        seen.insert(x)
+    } }
+    if out.len() > MOST { out.truncate(MOST) }
+    out
+}
+/// Takes in what exists now: windows and apps that are gone leave, new ones join by how far in front they are.
+pub fn Uses.settle(mut u: Uses, windows: Set<i64>, apps: Set<i64>, front_windows: Vec<i64>, front_apps: Vec<i64>, stamp: u64) {
+    if stamp != u.stamp { return }
+    u.windows = kept(u.windows, windows, front_windows)
+    u.apps = kept(u.apps, apps, front_apps)
+    let left: Vec<Use> = []
+    for x in u.recent { if x.window == 0 || windows.contains(x.window) { left.push(x) } }
+    u.recent = left
+}
+
+/// The places of `all`, given as window and process, most recently used first. `depth` lists windows from the front to the back.
+pub fn Uses.order(u: Uses, all: Vec<(i64, i64)>, depth: Vec<i64>) -> Vec<u64> {
+    let far: i64 = 9000000000000000000
+    let ranks: Vec<(i64, i64, i64, u64)> = []
+    let by_window = places(u.windows)
+    let by_app = places(u.apps)
+    let by_depth = places(depth)
+    for i in 0..all.len() {
+        let (id, pid) = all[i]
+        let known: Option<i64> = if id != 0 { by_window.lookup(id) } else { Option<i64>.None }
+        if known is .Some(r) { ranks.push((0, r, 0, i)) } else { ranks.push((1, by_app.lookup(pid) ?? far, if id != 0 { by_depth.lookup(id) ?? far } else { far }, i)) }
+    }
+    let base: Vec<u64> = []
+    std.slice.sort(mut ranks)
+    for (_, _, _, i) in ranks { base.push(i) }
+    let out: Vec<u64> = []
+    let used: Vec<bool> = []
+    for _ in all { used.push(false) }
+    for x in u.recent {
+        for i in base {
+            let hit = if x.window != 0 { all[i].0 == x.window } else { all[i].1 == x.pid }
+            if !hit { continue }
+            if !used[i] { out.push(i) }
+            used[i] = true
+            break
+        }
+    }
+    for i in base { if !used[i] { out.push(i) } }
+    out
+}
+fn places(list: Vec<i64>) -> Map<i64, i64> {
+    let m: Map<i64, i64> = Map.new()
+    for i in 0..list.len() { if !m.contains(list[i]) { m.insert(list[i], i.to_i64()) } }
+    m
+}

@@ -1,0 +1,174 @@
+/// Sizes of the window switcher's panel, and when a picture of a window can be used.
+namespace core.switcher
+
+pub fn scale_of(size: str) -> f64 { match size { "small" => 0.75, "large" => 1.4, "xlarge" => 1.8, _ => 1.0 } }
+/// The most in a row that the person allows. Nothing for as many as fit.
+pub fn most_columns(v: i64) -> Option<u64> { if v <= 0 { .None } else { .Some(std.num.clamp(v, 2, 10).to_u64()) } }
+fn fits(room: f64, one: f64, gap: f64) -> u64 { std.num.max(1, std.f64.trunc((room + gap) / (one + gap)).to_i64()).to_u64() }
+
+/// Cards in a grid.
+@derive(Copy)
+pub struct Grid { pub columns: u64 = 1, pub rows: u64 = 1, pub seen: u64 = 1, pub w: f64 = 0.0, pub h: f64 = 0.0, pub scale: f64 = 1.0 }
+pub fn grid_card(scale: f64) -> (f64, f64) { (288.0 * scale, 214.0 * scale) }
+pub fn grid(n: u64, w: f64, h: f64, scale: f64, cap: Option<u64>, search: f64) -> Grid {
+    let (cw, ch) = grid_card(scale)
+    let gap = 12.0 * scale
+    let pad = 40.0 * scale
+    let all = std.num.max(n, 1)
+    let packed = std.num.min(all, fits(w * 0.92 - pad, cw, gap))
+    // As even as the rows it takes allow.
+    let need = (all + packed - 1) / packed
+    let columns = std.num.max(1, std.num.min(std.num.min(packed, (all + need - 1) / need), cap ?? packed))
+    let rows = (n + columns - 1) / columns
+    let seen = std.num.min(rows, fits(h * 0.85 - search - pad, ch, gap))
+    Grid { columns, rows, seen, w: columns.to_f64() * (cw + gap) - gap + pad, h: seen.to_f64() * (ch + gap) - gap + pad, scale }
+}
+
+/// A row of icons with the chosen app's windows above it.
+@derive(Copy)
+pub struct Row {
+    pub scale: f64 = 1.0
+    pub tile: f64 = 0.0
+    /// Icons on show at once, how many make a line, all lines and the ones on show.
+    pub seen: u64 = 1
+    pub columns: u64 = 1
+    pub rows: u64 = 1
+    pub lines: u64 = 1
+    /// The row, its surface, the pictures, their surface, and the surface of plain titles.
+    pub row: f64 = 0.0
+    pub row_out: f64 = 0.0
+    pub shots: f64 = 0.0
+    pub shots_out: f64 = 0.0
+    pub titles_out: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub hints: bool = true
+}
+pub fn row_scale(scale: f64) -> f64 { std.f64.min(scale, 1.15) }
+pub fn row_tile(scale: f64, windows: bool) -> f64 {
+    let s = row_scale(scale)
+    if windows { 120.0 * s + 12.0 } else { std.f64.max(78.0 * s + 12.0, 86.0 * s) + 12.0 }
+}
+pub fn Row.line(r: Row) -> f64 { 78.0 * r.scale + 35.0 }
+pub fn Row.card(r: Row) -> (f64, f64) { (220.0 * r.scale, 164.0 * r.scale) }
+fn cards(n: u64, s: f64) -> f64 { n.to_f64() * 220.0 * s + (std.num.max(n, 1) - 1).to_f64() * 12.0 * s }
+/// `mine` is how many windows the chosen app has, `other` the most that any app has.
+pub fn row(n: u64, mine: u64, other: u64, one_app: bool, w: f64, h: f64, scale: f64, tile: f64, cap: Option<u64>, hints: bool, search: f64) -> Row {
+    let s = row_scale(scale)
+    let apps = std.num.max(1, n)
+    let own = std.num.max(1, mine)
+    let pad = 20.0 * s
+    let gap = 12.0 * s
+    let widest = std.f64.max(tile, std.f64.max(320.0, w * 0.96) - pad * 2.0)
+    let room = std.f64.max(tile, widest - 16.0 * s)
+    let fit = fits(room, tile, gap)
+    let line = std.num.max(1, std.num.min(fit, cap ?? fit))
+    let wraps = cap.is_some() && apps > line
+    let columns = if wraps { line } else { apps }
+    let rows = if wraps { (apps + columns - 1) / columns } else { 1 }
+    let row = std.f64.min(columns.to_f64() * tile + (columns - 1).to_f64() * gap, room)
+    let row_out = std.f64.min(row + 16.0 * s, widest)
+    // The room for pictures stays the same while the mark moves, so the panel doesn't jump.
+    let kept = if one_app { std.num.max(own, other) } else { std.num.min(2, std.num.max(own, other)) }
+    let ceiling = std.f64.min(std.f64.max(220.0 * s, widest - 24.0 * s), std.f64.max(cards(kept, s), row_out - 24.0 * s))
+    let shots = std.f64.min(cards(own, s), ceiling)
+    let titles = own.to_f64() * 180.0 * s + (own - 1).to_f64() * 6.0 + 2.0 + 20.0 * s
+    let inner = std.f64.min(std.f64.max(std.f64.max(row_out, ceiling + 24.0 * s), if hints { std.f64.min(300.0 * s, widest) } else { 0.0 }), widest)
+    let below = if hints { 36.0 * s } else { 0.0 }
+    let tall = 78.0 * s + 35.0
+    let lines = std.num.max(1, std.num.min(rows.to_i64(), std.f64.trunc((h * 0.85 - 250.0 * s - below - pad * 2.0 - search) / tall).to_i64())).to_u64()
+    Row {
+        scale: s, tile, rows, lines, row, row_out, shots, hints
+        seen: if wraps { apps } else { std.num.min(apps, fit) }
+        columns: if wraps { columns } else { std.num.min(apps, fit) }
+        shots_out: std.f64.min(shots + 24.0 * s, widest)
+        titles_out: std.f64.min(titles, widest)
+        w: inner + pad * 2.0
+        h: 250.0 * s + lines.to_f64() * tall + below + pad * 2.0
+    }
+}
+/// The panel when it shows titles in place of pictures.
+pub fn Row.plain(r: Row, windows: bool) -> (f64, f64) {
+    let s = r.scale
+    let w = std.f64.max(std.f64.max(r.row_out, if windows { 0.0 } else { r.titles_out }), if r.hints { 300.0 * s } else { 0.0 })
+    (w + 40.0 * s, (if windows { 0.0 } else { 76.0 * s }) + r.lines.to_f64() * r.line() + (if r.hints { 36.0 * s } else { 0.0 }) + 40.0 * s)
+}
+/// Where the pictures' surface starts, so that it sits over the chosen icon: the width both share, and the space before it.
+pub fn Row.over(r: Row, n: u64, at: u64, wide: f64) -> (f64, f64) {
+    let all = std.f64.max(r.row_out, wide)
+    if wide >= all { return (all, 0.0) }
+    let s = r.scale
+    let apps = std.num.max(1, n)
+    let k = std.num.min(at, apps - 1) % std.num.max(1, r.columns)
+    let start = std.f64.max(0.0, (all - r.row_out) / 2.0) + 8.0 * s
+    let middle = if apps > r.seen { start + r.row / 2.0 } else { start + r.tile / 2.0 + k.to_f64() * (r.tile + 12.0 * s) }
+    (all, std.f64.min(std.f64.max(0.0, middle - wide / 2.0), all - wide))
+}
+/// Extra space on top for what is being typed.
+pub fn search_room(shows: bool, pad: f64) -> f64 { if shows { std.f64.max(0.0, 48.0 - pad) } else { 0.0 } }
+
+/// A picture taken while the window was moving or squeezed, which would look odd on a card. `alpha` is an 8 by 8 grid.
+pub fn warped(alpha: Vec<f64>) -> bool {
+    if alpha.len() != 64 { return false }
+    let clear: u64 = 0
+    for i in [0u64, 7, 56, 63, 4, 60, 32, 39] { if alpha[i] < 0.05 { clear += 1 } }
+    clear >= 2
+}
+/// Whether a picture has the window's shape; one from a slide across desktops is cut off.
+pub fn covers(pw: u64, ph: u64, w: f64, h: f64) -> bool {
+    if !std.f64.is_finite(w) || !std.f64.is_finite(h) || w <= 1.0 || h <= 1.0 { return true }
+    let a = pw.to_f64() / w
+    let b = ph.to_f64() / h
+    if !(a > 0.0 && b > 0.0) { return true }
+    std.f64.max(a, b) / std.f64.min(a, b) <= 1.08
+}
+/// Pictures to let go of, oldest first: `all` holds each window with its size in bytes and when it was last wanted.
+pub fn stale(all: Vec<(i64, u64, u64)>, kept: Vec<i64>, most: u64, bytes: u64) -> Vec<i64> {
+    let order: Vec<(u64, i64, u64)> = []
+    let total: u64 = 0
+    for (id, size, when) in all {
+        total += size
+        if !kept.contains(id) { order.push((when, id, size)) }
+    }
+    std.slice.sort(mut order)
+    let n = all.len()
+    let out: Vec<i64> = []
+    for (_, id, size) in order { if n > most || total > bytes {
+        out.push(id)
+        n -= 1
+        total -= size
+    } }
+    out
+}
+
+/// Turns of a wheel or a swipe into steps through the list.
+@derive(Copy)
+pub struct Roll { sum: f64 = 0.0, last: u64 = 0, mouse: Option<bool> = .None }
+const MAY_BEGIN_OR_BEGAN: i64 = 1
+/// One step at most for each event: 1 for on, -1 for back. `at` counts nanoseconds.
+pub fn Roll.turn(mut r: Roll, w: core.wheel.Wheel, at: u64, mouse: bool) -> i64 {
+    if w.tag == core.wheel.SYNTHETIC_TAG { return 0 }
+    if r.mouse != .Some(mouse) || w.phase == MAY_BEGIN_OR_BEGAN || (!mouse && r.last != 0 && at > r.last + 250000000) { r.sum = 0.0 }
+    r.mouse = .Some(mouse)
+    r.last = at
+    if w.momentum != 0 || w.phase == 4 || w.phase == 8 {
+        r.sum = 0.0
+        return 0
+    }
+    let v = moved(w.v, w.continuous, mouse)
+    let h = moved(w.h, w.continuous, mouse)
+    let by = if std.f64.abs(h) > std.f64.abs(v) { h } else { v }
+    if !std.f64.is_finite(by) || by == 0.0 { return 0 }
+    if r.sum * by < 0.0 { r.sum = 0.0 }
+    r.sum += by
+    let step = if mouse { 1.0 } else { 30.0 }
+    if std.f64.abs(r.sum) < step { return 0 }
+    r.sum = if mouse { r.sum - std.f64.trunc(r.sum) } else { 0.0 }
+    if by < 0.0 { 1 } else { -1 }
+}
+fn moved(a: core.wheel.Axis, continuous: bool, mouse: bool) -> f64 {
+    if !mouse { return a.point.to_f64() }
+    if a.line != 0 { return a.line.to_f64() }
+    if a.fixed != 0.0 { return a.fixed }
+    if continuous { a.point.to_f64() / core.wheel.POINTS_PER_LINE } else { 0.0 }
+}

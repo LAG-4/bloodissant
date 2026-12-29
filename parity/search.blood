@@ -5,7 +5,7 @@ layer Folded: core.search.Folding {
     fn fold(s: str) -> str {
         let out = ""
         for c in s.chars() {
-            if c == 0xE9 || c == 0xC9 { out.push("e") } else if c == 0xFF21 { out.push("a") } else if c == 0xFF22 { out.push("b") } else if c == 0x130 { out.push("i") } else if c == 0xDF { out.push("ss") } else if c != 0x302 { out.push_char(c) }
+            if c == 0xE9 || c == 0xC9 { out.push("e") } else if c == 0xFF21 { out.push("a") } else if c == 0xFF22 { out.push("b") } else if c == 0x130 { out.push("i") } else if c == 0xDF { out.push("ss") } else if c == 0xC7 || c == 0xE7 { out.push("c") } else if c == 0x15E || c == 0x15F { out.push("s") } else if c == 0xCD { out.push("i") } else if c == 0x175 { out.push("w") } else if c != 0x302 && c != 0x301 { out.push_char(c) }
         }
         out
     }

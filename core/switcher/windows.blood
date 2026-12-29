@@ -1,0 +1,432 @@
+/// The window switcher's rules: what is listed and in what order, and where the mark goes.
+namespace core.switcher
+
+/// An open window, or an app that has none (`id` 0). `pid` is the app it is listed under, `owner` the process that drew it.
+pub struct Item {
+    pub id: i64 = 0
+    pub pid: i64
+    pub owner: i64
+    pub title: str = ""
+    pub app: str = ""
+    pub bundle: str = ""
+    /// On screen now, in an app that is hidden, minimized, filling the screen, in a Space of its own, in a Space not on show.
+    pub shown: bool = false
+    pub veiled: bool = false
+    pub small: bool = false
+    pub full: bool = false
+    pub spaced: bool = false
+    pub away: bool = false
+    pub frame: core.layout.Rect = core.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+/// What tells it from the others.
+pub fn Item.key(i: Item) -> i64 { if i.id != 0 { i.id } else { -i.pid } }
+pub fn Item.alone(i: Item) -> bool { i.id == 0 }
+pub fn Item.label(i: Item) -> str { if i.title == "" { i.app.clone() } else { i.title.clone() } }
+/// The app's name under the title, unless the title already says it.
+pub fn Item.under(i: Item) -> str {
+    let app = i.app.trim()
+    let title = i.title.trim()
+    if app == "" || title == "" || std.text.lower(app) == std.text.lower(title) { "" } else { app }
+}
+
+@derive(Copy, Eq)
+pub enum Scope { Apps, Front, Windows }
+@derive(Copy, Eq)
+pub enum Bare { Off, Finder, All }
+@derive(Copy, Eq)
+pub enum Minimized { Normal, End, Hidden }
+@derive(Copy, Eq)
+pub enum AppRule { Always, Windows, Never }
+pub struct Prefs {
+    pub bare: Bare = .Finder
+    pub minimized: Minimized = .Normal
+    pub veiled_too: bool = true
+    pub full: bool = true
+    pub merge: bool = false
+    pub simple: bool = false
+    pub icons: bool = false
+    pub here: bool = false
+    pub rules: Vec<(str, AppRule)> = []
+}
+fn Prefs.rule(p: Prefs, bundle: str) -> Option<AppRule> {
+    for (id, r) in p.rules { if id == bundle && bundle != "" { return .Some(r) } }
+    .None
+}
+/// Apps in one row of icons rather than a grid of windows.
+pub fn Prefs.row(p: Prefs) -> bool { p.icons || p.simple }
+/// Each window has its own icon in the row.
+pub fn Prefs.window_row(p: Prefs, s: Scope) -> bool { p.simple && (!p.merge || s != .Apps) }
+fn Prefs.sinks(p: Prefs, i: Item) -> bool { i.small || (p.veiled_too && i.veiled) }
+
+const FINDER: str = "com.apple.finder"
+const MOST: u64 = 48
+
+/// The app that the front process belongs to; a helper can own the front window.
+pub fn app_of(front: i64, all: Vec<Item>) -> i64 {
+    for i in all { if i.owner == front { return i.pid } }
+    front
+}
+/// The window the person is in now.
+pub fn source(front: i64, focused: i64, all: Vec<Item>) -> Option<Item> {
+    if front <= 0 { return .None }
+    let app = app_of(front, all)
+    for i in all { if i.pid == app && focused != 0 && i.id == focused { return .Some(i.clone()) } }
+    for i in all { if i.pid == app && i.shown && !i.small { return .Some(i.clone()) } }
+    for i in all { if i.pid == app && i.alone() { return .Some(i.clone()) } }
+    .None
+}
+/// The same list with one item moved to its start.
+pub fn led_by(all: Vec<Item>, key: i64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in all { if i.key() == key && out.is_empty() { out.push(i.clone()) } }
+    if out.is_empty() { return all.clone() }
+    for i in all { if i.key() != key { out.push(i.clone()) } }
+    out
+}
+/// The display that shows most of a frame.
+pub fn display_of(f: core.layout.Rect, all: Vec<core.layout.Rect>) -> Option<u64> {
+    if !(f.w > 0.0 && f.h > 0.0) { return .None }
+    let best: Option<u64> = .None
+    let most = 0.0
+    for k in 0..all.len() {
+        let d = all[k]
+        let w = std.f64.min(f.x + f.w, d.x + d.w) - std.f64.max(f.x, d.x)
+        let h = std.f64.min(f.y + f.h, d.y + d.h) - std.f64.max(f.y, d.y)
+        if w > 0.0 && h > 0.0 && w * h > most {
+            most = w * h
+            best = .Some(k)
+        }
+    }
+    best
+}
+/// One window for each app: one on show in this Space when there is one, and a full screen window over the rest.
+fn one_each(all: Vec<Item>, here: bool) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let at: Map<i64, u64> = Map.new()
+    for i in all {
+        if at.lookup(i.pid) is .Some(k) {
+            let old = here && out[k].away
+            if (here && i.away) != old {
+                if old { out[k] = i.clone() }
+            } else if (i.shown && !out[k].shown) || (i.full && !out[k].full) { out[k] = i.clone() }
+        } else {
+            at.insert(i.pid, out.len())
+            out.push(i.clone())
+        }
+    }
+    out
+}
+/// Puts an app's other windows behind the one that stands for it.
+fn spread(all: Vec<Item>, heads: Vec<Item>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for h in heads {
+        out.push(h.clone())
+        for i in all { if i.pid == h.pid && i.key() != h.key() { out.push(i.clone()) } }
+    }
+    out
+}
+/// Which of too many to show: the first two, then one for every app, then whatever comes next.
+fn most(all: Vec<Item>, limit: u64, front: i64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if front > 0 {
+        let app = app_of(front, all)
+        for i in all { if i.pid == app && out.len() < limit { out.push(i.clone()) } }
+        return out
+    }
+    let on: Vec<bool> = []
+    let apps: Set<i64> = Set.new()
+    let n: u64 = 0
+    for k in 0..all.len() {
+        let yes = k < 2
+        if yes {
+            apps.insert(all[k].pid)
+            n += 1
+        }
+        on.push(yes)
+    }
+    for k in 0..all.len() { if n < limit && !apps.contains(all[k].pid) {
+        apps.insert(all[k].pid)
+        if !on[k] { n += 1 }
+        on[k] = true
+    } }
+    for k in 0..all.len() { if n < limit && !on[k] {
+        on[k] = true
+        n += 1
+    } }
+    for k in 0..all.len() { if on[k] { out.push(all[k].clone()) } }
+    out
+}
+
+/// What the person asked for: the scope, the front process and its focused window, the displays with the one to keep to.
+pub struct Ask { pub scope: Scope = .Apps, pub front: i64 = 0, pub focused: i64 = 0, pub displays: Vec<core.layout.Rect> = [], pub display: Option<u64> = .None, pub only_display: bool = false }
+pub struct Chosen { pub list: Vec<Item> = [], pub sources: Vec<Item> = [] }
+
+/// Everything that is remembered, cut down to what the settings let show, in the order of use. Windows never used go by their place in `all`.
+pub fn choose(all: Vec<Item>, p: Prefs, a: Ask, uses: core.uses.Uses) -> Chosen {
+    let depth: Vec<i64> = []
+    for i in all { if !i.alone() { depth.push(i.id) } }
+    let windowed: Set<i64> = Set.new()
+    for i in all { if !i.alone() { windowed.insert(i.pid) } }
+    let app = if a.scope == .Front { app_of(a.front, all) } else { 0 }
+    let open: Vec<Item> = []
+    for i in all {
+        let rule = p.rule(i.bundle)
+        if rule == .Some(.Never) { continue }
+        if i.alone() {
+            let shows = if windowed.contains(i.pid) { false } else if rule is .Some(r) { r == .Always } else { match p.bare { .Off => false, .Finder => i.bundle == FINDER, .All => true } }
+            if !shows || a.scope == .Windows { continue }
+        }
+        if p.here && i.away && !(p.full && i.spaced) { continue }
+        open.push(i.clone())
+    }
+    // Hidden apps can change who the front process is listed under.
+    if a.scope == .Front { app = app_of(a.front, open) }
+    let kept: Vec<Item> = []
+    for i in open {
+        if a.scope == .Front && i.pid != app { continue }
+        if (!p.full && i.full) || (p.minimized == .Hidden && p.sinks(i)) { continue }
+        kept.push(i.clone())
+    }
+    let scoped = kept.clone()
+    if a.only_display {
+        scoped = []
+        for i in kept { if !i.alone() && display_of(i.frame, a.displays) == a.display && a.display.is_some() { scoped.push(i.clone()) } }
+    }
+    let merged = p.merge && a.scope == .Apps
+    // With text alone the row still names each window of an app.
+    let whole = merged && p.simple
+    let ordered: Vec<Item> = []
+    let backing: Vec<Item> = []
+    for low in [false, true] {
+        if low && p.minimized != .End { continue }
+        let part: Vec<Item> = []
+        for i in scoped { if p.minimized != .End || p.sinks(i) == low { part.push(i.clone()) } }
+        let by_use = in_order(part, uses, depth)
+        for i in if merged { one_each(by_use, p.here) } else { by_use.clone() } { ordered.push(i.clone()) }
+        if whole { for i in by_use { backing.push(i.clone()) } }
+    }
+    let sources = if a.only_display { in_order(kept, uses, depth) } else if !backing.is_empty() { spread(backing, ordered) } else { ordered.clone() }
+    let from = source(a.front, a.focused, sources)
+    if from is .Some(s) { ordered = led_by(ordered, s.key()) }
+    let list = ordered.clone()
+    if ordered.len() > MOST {
+        list = most(ordered, MOST, if a.scope == .Front { a.front } else { 0 })
+        let bare = false
+        for i in list { if i.alone() { bare = true } }
+        if p.bare == .Finder && !bare { for i in ordered { if i.alone() && !bare {
+            list.push(i.clone())
+            bare = true
+        } } }
+    }
+    if whole { list = spread(backing, list) }
+    Chosen { list, sources }
+}
+fn in_order(all: Vec<Item>, uses: core.uses.Uses, depth: Vec<i64>) -> Vec<Item> {
+    let ids: Vec<(i64, i64)> = []
+    for i in all { ids.push((i.id, i.pid)) }
+    let out: Vec<Item> = []
+    for k in uses.order(ids, depth) { out.push(all[k].clone()) }
+    out
+}
+
+/// An app in the row of icons: the item that stands for it and how many it has.
+@derive(Copy)
+pub struct Group { pub pid: i64, pub at: u64, pub n: u64 }
+pub fn groups(all: Vec<Item>, here: bool) -> Vec<Group> {
+    let out: Vec<Group> = []
+    let at: Map<i64, u64> = Map.new()
+    for k in 0..all.len() {
+        let i = all[k]
+        if at.lookup(i.pid) is .Some(g) {
+            out[g].n += 1
+            if here && !i.away && all[out[g].at].away { out[g].at = k }
+        } else {
+            at.insert(i.pid, out.len())
+            out.push(Group { pid: i.pid, at: k, n: 1 })
+        }
+    }
+    out
+}
+fn group_of(gs: Vec<Group>, pid: i64) -> Option<u64> {
+    for g in 0..gs.len() { if gs[g].pid == pid { return .Some(g) } }
+    .None
+}
+/// Groups that start a run of apps with windows after ones without, or the other way round.
+pub fn splits(all: Vec<Item>) -> Vec<i64> {
+    let windowed: Set<i64> = Set.new()
+    for i in all { if !i.alone() { windowed.insert(i.pid) } }
+    let gs = groups(all, false)
+    let out: Vec<i64> = []
+    for g in 1..gs.len() { if windowed.contains(gs[g].pid) != windowed.contains(gs[g - 1].pid) { out.push(gs[g].pid) } }
+    out
+}
+
+/// Where the mark starts: on what was used before this, or on the last when going backwards.
+pub fn start(all: Vec<Item>, p: Prefs, s: Scope, back: bool, inside: bool, front: i64) -> u64 {
+    if all.is_empty() { return 0 }
+    if s != .Apps { return if back { all.len() - 1 } else if inside && all.len() > 1 { 1 } else { 0 } }
+    let pids: Vec<i64> = []
+    let gs = groups(all, p.here)
+    let by_app = p.row() && !p.window_row(s)
+    if by_app { for g in gs { pids.push(g.pid) } } else { for i in all { pids.push(i.pid) } }
+    let k: u64 = if back { pids.len() - 1 } else if inside { if pids.len() > 1 { 1 } else { 0 } } else {
+        let other: u64 = 0
+        let found = false
+        for n in 0..pids.len() { if !found && pids[n] != front {
+            other = n
+            found = true
+        } }
+        other
+    }
+    if by_app { gs[k].at } else { k }
+}
+fn wrap(at: u64, by: i64, n: u64) -> u64 { ((at.to_i64() + by) % n.to_i64() + n.to_i64()).to_u64() % n }
+/// On to the next app.
+pub fn next_app(all: Vec<Item>, at: u64, by: i64, round: bool, here: bool) -> u64 {
+    let gs = groups(all, here)
+    if gs.is_empty() { return 0 }
+    if at >= all.len() { return gs[0].at }
+    let g = group_of(gs, all[at].pid) ?? 0
+    let to = g.to_i64() + by
+    if !round && (to < 0 || to >= gs.len().to_i64()) { return gs[g].at }
+    gs[wrap(g, by, gs.len())].at
+}
+/// On to the next window of the same app.
+pub fn next_window(all: Vec<Item>, at: u64, by: i64) -> u64 {
+    if at >= all.len() { return 0 }
+    let own: Vec<u64> = []
+    let mine: u64 = 0
+    for k in 0..all.len() { if all[k].pid == all[at].pid {
+        if k == at { mine = own.len() }
+        own.push(k)
+    } }
+    own[wrap(mine, by, own.len())]
+}
+pub fn row_move(at: u64, n: u64, columns: u64, down: bool) -> u64 {
+    if n == 0 { return 0 }
+    let now = std.num.min(at, n - 1)
+    let c = std.num.max(1, columns)
+    if !down { return if now >= c { now - c } else { now } }
+    if (now / c + 1) * c >= n { now } else { std.num.min(now + c, n - 1) }
+}
+/// Up or down where the icons take more than one line.
+pub fn icon_move(all: Vec<Item>, at: u64, by_window: bool, columns: u64, down: bool, here: bool) -> Option<u64> {
+    if at >= all.len() { return .None }
+    let gs = if by_window { [] } else { groups(all, here) }
+    let now = if by_window { at } else { group_of(gs, all[at].pid) ?? 0 }
+    let to = row_move(now, if by_window { all.len() } else { gs.len() }, columns, down)
+    if to == now { .None } else if by_window { .Some(to) } else { .Some(gs[to].at) }
+}
+/// Where the mark is after an item went away.
+pub fn after_close(gone: u64, at: u64, n: u64) -> u64 {
+    if n <= 1 { return 0 }
+    let now = std.num.min(at, n - 1)
+    if gone < now { now - 1 } else { std.num.min(now, n - 2) }
+}
+/// What letting go opens when some of the list is on its way out.
+pub fn landing(all: Vec<Item>, at: u64, going: Vec<i64>) -> Option<u64> {
+    if at >= all.len() { return .None }
+    if !going.contains(all[at].key()) { return .Some(at) }
+    let left: Vec<u64> = []
+    let before: u64 = 0
+    for k in 0..all.len() { if !going.contains(all[k].key()) {
+        if k < at { before += 1 }
+        left.push(k)
+    } }
+    if left.is_empty() { .None } else { .Some(left[std.num.min(before, left.len() - 1)]) }
+}
+/// Which items have every word that was typed.
+pub fn found(all: Vec<Item>, typed: str) -> Vec<Item> needs { core.search.Folding } {
+    let words: Vec<str> = []
+    for w in core.search.normal(typed).split_whitespace() { words.push(w.clone()) }
+    let out: Vec<Item> = []
+    for i in all {
+        let hay = if words.is_empty() { "" } else { core.search.normal("${i.title} ${i.app}") }
+        let every = true
+        for w in words { if !hay.contains(w) { every = false } }
+        if every { out.push(i.clone()) }
+    }
+    out
+}
+
+/// The first icon on show in a row that is too long, so that `at` can be seen.
+pub fn slide(at: u64, n: u64, seen: u64, first: u64) -> u64 {
+    let v = std.num.max(1, seen)
+    if n <= v { return 0 }
+    let f = std.num.min(first, n - v)
+    let a = std.num.min(at, n - 1)
+    if a < f { a } else if a > f + v - 1 { a + 1 - v } else { f }
+}
+/// Which way a row that is too long goes while the pointer rests on its first or last icon; 0 for neither.
+pub fn edge(over: u64, first: u64, seen: u64, n: u64) -> i64 {
+    let v = std.num.max(1, seen)
+    if n <= v { return 0 }
+    let f = std.num.min(first, n - v)
+    let last = f + v - 1
+    let o = std.num.min(over, n - 1)
+    if o == last && last < n - 1 { 1 } else if o == f && f > 0 { -1 } else { 0 }
+}
+
+@derive(Copy, Eq)
+pub enum Letter { Close, Quit, Pin }
+/// What W, Q and S do: by the letter typed, or by where the key is when the layout has no such letter there.
+pub fn letter(typed: str, code: i64, pins: bool) -> Option<Letter> needs { core.search.Folding } {
+    let f = core.search.normal(typed)
+    let c = if f.len() == 1 && std.text.grapheme_count(typed) == 1 { f.byte(0) } else { 0u8 }
+    if !(c >= 'a' && c <= 'z') { return match code { 13 => .Some(.Close), 12 => .Some(.Quit), 1 => if pins { .Some(.Pin) } else { .None }, _ => .None } }
+    if c == 'w' { return .Some(.Close) }
+    if c == 'q' { return .Some(.Quit) }
+    if !pins { return .None }
+    if c == 's' || (code == 1 && !ascii(typed)) { .Some(.Pin) } else { .None }
+}
+
+fn ascii(s: str) -> bool {
+    for i in 0..s.len() { if s.byte(i) >= 0x80 { return false } }
+    true
+}
+
+/// Marks the window server keeps on a window.
+pub fn skipped(marks: u64) -> bool { marks & (1 << 18) != 0 }
+/// Whether an app's window that Accessibility doesn't list is still a window to offer.
+pub fn unlisted(away: bool, veiled: bool, skip: bool, ordered: Option<bool>, unsure: bool) -> bool {
+    if skip { return false }
+    veiled || (away && (unsure || ordered == .Some(true)))
+}
+/// Some windows without the usual kind can be switched to as well.
+pub fn odd_window(role: str, kind: str, fills: bool, normal: bool, layered: bool, minimizes: bool, skip: bool) -> bool {
+    if role != "AXWindow" || skip { return false }
+    match kind {
+        "AXUnknown" => normal || layered || fills
+        "AXDialog" => normal && minimizes
+        "AXFloatingWindow" => fills
+        _ => false
+    }
+}
+/// Windows programs run by Wine and its relatives, which describe their windows poorly.
+pub fn layered(bundle: str, path: str, name: str) -> bool {
+    if bundle != "" { return false }
+    if path == "" { return name.starts_with("wine") }
+    let parts: Vec<str> = []
+    for p in path.split("/") { if p != "" { parts.push(p.clone()) } }
+    if parts.is_empty() { return false }
+    if parts[parts.len() - 1].starts_with("wine") { return true }
+    for p in parts { if p.starts_with("winetemp-") { return true } }
+    false
+}
+const EDITORS: [str; 5] = ["com.adobe.audition", "com.adobe.aftereffects", "com.adobe.premiere", "com.adobe.mediaencoder", "com.adobe.characteranimator"]
+/// Adobe's video and sound apps, whose main windows call themselves something else.
+pub fn editor(bundle: str) -> bool {
+    let b = std.text.lower(bundle)
+    for e in EDITORS { if b.starts_with(e) { return true } }
+    false
+}
+/// The app a helper inside its bundle belongs to.
+pub fn host(helper: str, apps: Vec<(i64, str)>) -> i64 {
+    let best: i64 = 0
+    let long: u64 = 0
+    for (pid, path) in apps { if path.len() > long && helper.starts_with("$path/") {
+        best = pid
+        long = path.len()
+    } }
+    best
+}

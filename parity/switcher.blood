@@ -1,0 +1,185 @@
+namespace parity
+
+fn ints(s: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    if s != "-" { for p in s.split(",") { out.push(number(p)) } }
+    out
+}
+fn told_ints(all: Vec<i64>) -> str {
+    let out = ""
+    for v in all { out.push(if out == "" { "$v" } else { ",$v" }) }
+    if out == "" { "-" } else { out }
+}
+fn flag(s: str, i: u64) -> bool { s.byte(i) == '1' }
+fn told_items(s: str) -> Vec<core.switcher.Item> {
+    let out: Vec<core.switcher.Item> = []
+    if s == "-" { return out }
+    for one in s.split(";") {
+        let f = one.split(",")
+        out.push(core.switcher.Item {
+            id: number(f[0]), pid: number(f[1]), owner: number(f[2]), title: plain_of(f[3]), app: plain_of(f[4]), bundle: plain_of(f[5])
+            shown: flag(f[6], 0), veiled: flag(f[6], 1), small: flag(f[6], 2), full: flag(f[6], 3), spaced: flag(f[6], 4), away: flag(f[6], 5)
+            frame: core.layout.Rect { x: number(f[7]).to_f64(), y: number(f[8]).to_f64(), w: number(f[9]).to_f64(), h: number(f[10]).to_f64() }
+        })
+    }
+    out
+}
+fn keys_of(all: Vec<core.switcher.Item>) -> str {
+    let out: Vec<i64> = []
+    for i in all { out.push(i.key()) }
+    told_ints(out)
+}
+fn set_of(all: Vec<i64>) -> Set<i64> {
+    let out: Set<i64> = Set.new()
+    for v in all { let _ = out.insert(v) }
+    out
+}
+fn used(s: str) -> core.uses.Uses {
+    let u = core.uses.Uses {}
+    if s == "-" { return u }
+    let turns: Vec<core.uses.Turn> = []
+    let marks: Vec<u64> = [u.stamp]
+    for step in s.split("/") {
+        let f = step.split(":")
+        match f[0] {
+            "a" => if u.activated(number(f[1]), f[2] == "1") is .Some(t) { turns.push(t) }
+            "f" => { let _ = u.focused(number(f[1]), turns[number(f[2]).to_u64()]) }
+            "s" => turns.push(u.switched(number(f[1]), number(f[2]), number(f[3]), number(f[4])))
+            "c" => u.closed(number(f[1]))
+            "e" => u.ended(number(f[1]))
+            _ => u.settle(set_of(ints(f[1])), set_of(ints(f[2])), ints(f[3]), ints(f[4]), marks[number(f[5]).to_u64()])
+        }
+        marks.push(u.stamp)
+    }
+    u
+}
+fn cap_of(s: str) -> Option<u64> { core.switcher.most_columns(number(s)) }
+fn bit_of(b: bool) -> str { if b { "1" } else { "0" } }
+fn near(a: f64, b: str) -> str { if std.f64.abs(a - dec(b)) < 0.0000001 { b.clone() } else { "$a" } }
+fn switcher_case(f: Vec<str>) -> str needs { core.search.Folding } {
+    match f[0] {
+        "choose" => {
+            let v = f[6]
+            let rules: Vec<(str, core.switcher.AppRule)> = []
+            if f[7] != "-" { for r in f[7].split(",") {
+                let p = r.split("=")
+                rules.push((p[0].clone(), match p[1] { "showWithoutWindows" => .Always, "windowsOnly" => .Windows, _ => .Never }))
+            } }
+            let p = core.switcher.Prefs {
+                bare: match f[3] { "off" => .Off, "finder" => .Finder, _ => .All }, minimized: match f[4] { "normal" => .Normal, "end" => .End, _ => .Hidden }
+                veiled_too: flag(v, 0), full: flag(v, 1), merge: flag(v, 2), simple: flag(v, 3), icons: flag(v, 4), here: flag(v, 5), rules
+            }
+            let scope: core.switcher.Scope = match f[5] { "allApps" => .Apps, "frontmostApp" => .Front, _ => .Windows }
+            let shows = number(f[8])
+            let front = number(f[9])
+            let focused = number(f[10])
+            let c = core.switcher.choose(told_items(f[1]), p, core.switcher.Ask {
+                scope, front, focused, only_display: shows >= 0, display: if shows >= 0 { .Some(shows.to_u64()) } else { .None }
+                displays: [core.layout.Rect { x: 0.0, y: 0.0, w: 1512.0, h: 982.0 }, core.layout.Rect { x: 1512.0, y: -200.0, w: 1920.0, h: 1080.0 }, core.layout.Rect { x: -1000.0, y: 0.0, w: 1000.0, h: 1400.0 }]
+            }, used(f[2]))
+            let from = core.switcher.source(front, focused, c.sources)
+            let key = if from is .Some(s) { s.key() } else { 0 }
+            let inside = false
+            for i in c.list { if i.key() == key { inside = true } }
+            let app = core.switcher.app_of(front, c.list)
+            let apart = core.switcher.splits(c.list)
+            std.slice.sort(mut apart)
+            "${f[0]} ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${f[7]} ${f[8]} ${f[9]} ${f[10]} ${keys_of(c.list)} $key ${core.switcher.start(c.list, p, scope, false, inside, app)} ${core.switcher.start(c.list, p, scope, true, inside, app)} ${told_ints(apart)}"
+        }
+        "move" => {
+            let all = told_items(f[1])
+            let at = number(f[2]).to_u64()
+            let by = number(f[3])
+            let v = f[4]
+            let columns = number(f[5]).to_u64()
+            let gone = number(f[6]).to_u64()
+            let icon = core.switcher.icon_move(all, at, flag(v, 2), columns, flag(v, 3), flag(v, 1))
+            let end = core.switcher.landing(all, at, ints(f[7]))
+            let groups = ""
+            for g in core.switcher.groups(all, flag(v, 1)) { groups.push("${if groups == "" { "" } else { "," }}${g.pid}:${g.at}:${g.n}") }
+            let labels = ""
+            for i in all { labels.push("${if labels == "" { "" } else { "," }}${hex_of(i.label())}:${hex_of(i.under())}") }
+            "move ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${f[7]} ${core.switcher.next_app(all, at, by, flag(v, 0), flag(v, 1))} ${core.switcher.next_window(all, at, by)} ${core.switcher.row_move(at, all.len(), columns, flag(v, 3))} ${if icon is .Some(k) { "$k" } else { "-1" }} ${if at >= all.len() { 0 } else { core.switcher.after_close(gone, at, all.len()) }} ${if end is .Some(k) { "$k" } else { "-1" }} ${f[14]} ${keys_of(core.switcher.found(all, plain_of(f[14])))} ${if groups == "" { "-" } else { groups }} ${if labels == "" { "-" } else { labels }}"
+        }
+        "size" => {
+            let n = number(f[1]).to_u64()
+            let w = dec(f[2])
+            let h = dec(f[3])
+            let scale = core.switcher.scale_of(f[4])
+            let v = f[7]
+            let g = core.switcher.grid(n, w, h, scale, cap_of(f[5]), dec(f[6]))
+            let r = core.switcher.row(n, number(f[8]).to_u64(), number(f[9]).to_u64(), flag(v, 0), w, h, scale, core.switcher.row_tile(scale, flag(v, 2)), cap_of(f[5]), flag(v, 1), dec(f[6]))
+            let (pw, ph) = r.plain(false)
+            let (qw, qh) = r.plain(true)
+            let (ow, ox) = r.over(n, number(f[10]).to_u64(), r.shots_out)
+            // A row of windows has no pictures over it to place.
+            let out = ""
+            for i in 0..11 { out.push("${f[i]} ") }
+            "$out${g.columns} ${g.rows} ${g.seen} ${near(g.w, f[14])} ${near(g.h, f[15])} ${r.seen} ${r.columns} ${r.rows} ${r.lines} ${near(r.row, f[20])} ${near(r.row_out, f[21])} ${near(r.shots, f[22])} ${near(r.shots_out, f[23])} ${near(r.titles_out, f[24])} ${near(r.w, f[25])} ${near(r.h, f[26])} ${near(pw, f[27])} ${near(ph, f[28])} ${near(qw, f[29])} ${near(qh, f[30])} ${near(ow, f[31])} ${if flag(v, 2) { f[32].clone() } else { near(ox, f[32]) }}"
+        }
+        "shot" => {
+            let grid: Vec<f64> = []
+            for i in 0..f[1].len() { grid.push(if flag(f[1], i) { 1.0 } else { 0.0 }) }
+            let all: Vec<(i64, u64, u64)> = []
+            if f[6] != "-" { for one in f[6].split(",") {
+                let p = one.split(":")
+                all.push((number(p[0]), number(p[1]).to_u64(), number(p[2]).to_u64()))
+            } }
+            let gone = core.switcher.stale(all, ints(f[7]), 48, number(f[8]).to_u64())
+            std.slice.sort(mut gone)
+            let w = if f[4] == "inf" { 1.0 / 0.0 } else { dec(f[4]) }
+            "shot ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${f[7]} ${f[8]} ${bit_of(core.switcher.warped(grid))} ${bit_of(core.switcher.covers(number(f[2]).to_u64(), number(f[3]).to_u64(), w, dec(f[5])))} ${told_ints(gone)}"
+        }
+        "rule" => {
+            let at = number(f[1]).to_u64()
+            let n = number(f[2]).to_u64()
+            let seen = number(f[3]).to_u64()
+            let first = number(f[4]).to_u64()
+            let v = f[10]
+            let act = if core.switcher.letter(plain_of(f[5]), number(f[6]), f[7] == "1") is .Some(l) { match l { .Close => "closeWindow", .Quit => "quitApp", .Pin => "pinSearch" } } else { "none" }
+            let bundle = plain_of(f[12])
+            let apps: Vec<(i64, str)> = []
+            for k in ints(f[16]) { apps.push((k, match k { 1 => "/Applications/A.app", 2 => "/Applications", _ => "/Applications/A.app/Contents" })) }
+            let out = ""
+            for i in 0..17 { out.push("${f[i]} ") }
+            "$out${core.switcher.slide(at, n, seen, first)} ${core.switcher.edge(at, first, seen, n)} $act ${bit_of(core.switcher.odd_window(f[8], f[9], flag(v, 0), flag(v, 1), flag(v, 2), flag(v, 3), flag(v, 4)))} ${bit_of(core.switcher.unlisted(flag(v, 0), flag(v, 1), flag(v, 2), if f[11] == "-" { .None } else { .Some(f[11] == "1") }, flag(v, 3)))} ${bit_of(core.switcher.layered(bundle, plain_of(f[13]), plain_of(f[14])))} ${bit_of(core.switcher.editor(bundle))} ${core.switcher.host(plain_of(f[15]), apps)}"
+        }
+        "roll" => {
+            let r = core.switcher.Roll {}
+            let out: Vec<i64> = []
+            for one in f[1].split(";") {
+                let e = one.split(",")
+                out.push(r.turn(core.wheel.Wheel {
+                    continuous: e[0] == "1", v: core.wheel.Axis { line: number(e[1]), point: number(e[2]), fixed: dec(e[3]) }, h: core.wheel.Axis { line: number(e[4]), point: number(e[5]), fixed: dec(e[6]) }
+                    phase: number(e[7]), momentum: number(e[8]), tag: if e[11] == "1" { core.wheel.SYNTHETIC_TAG } else { 0 }
+                }, number(e[9]).to_u64(), e[10] == "1"))
+            }
+            "roll ${f[1]} ${told_ints(out)}"
+        }
+        _ => {
+            if core.shortcut.parse(f[1]) is .Some(s) { if core.shortcut.parse(f[2]) is .Some(h) {
+                let held = if f[3] == "1" { h.flags() & 0x1E0000 } else { 0 }
+                let flags = number(f[5]).to_u64()
+                let text = plain_of(f[6])
+                return "press ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${bit_of(s.hit(number(f[4]), flags, held))} ${bit_of(s.typed(text, flags, held))} ${bit_of(s.holds(flags))}"
+            } }
+            "press ?"
+        }
+    }
+}
+pub fn switcher(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    provide { Folded } {
+        for line in all.lines() {
+            n += 1
+            let now = switcher_case(line.split(" "))
+            if now != line {
+                bad += 1
+                if bad <= 8 { std.sys.Stdio.eprintln("was $line\nnow $now") }
+            }
+        }
+    }
+    std.sys.Stdio.eprintln("switcher: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

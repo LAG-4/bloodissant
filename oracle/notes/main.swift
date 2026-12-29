@@ -44,7 +44,7 @@ for _ in 0..<(Int(CommandLine.arguments[1]) ?? 20000) {
         let v = pick([Double(n(0...400)) / 10, .nan, .infinity]); _ = only
         print("key", hex(c), shift, tabs, a.map { "\($0)" } ?? "none", v, S.sanitizedTextSize(v), S.sanitizedBackgroundOpacity(v / 20))
     default:
-        let names = ["Scratchpad", "Scratchpad 1", "Scratchpad 2", "Scratchpad 3", " a  b\n", "", " ", String(repeating: "é", count: 45), "x/y:z", "👩‍👩‍👧"]
+        let names = ["Scratchpad", "text", "Scratchpad 1", "Scratchpad 2", "Scratchpad 3", " a  b\n", "", " ", String(repeating: "é", count: 45), "x/y:z", "👩‍👩‍👧"]
         let pads = (0..<n(0...14)).map { _ in let t = pick(["", "text", "a\nb"]); return ScratchpadPad(id: ids(n(1...16)), name: pick(names), text: t, modifiedAt: chance(4) ? nil : Date(timeIntervalSinceReferenceDate: Double(n(0...5_000_000)))) }
         var raw = String(decoding: ScratchpadDocument(pads: pads, selectedID: ids(n(1...16))).encoded()!, as: UTF8.self)
         if chance(5) { let (a, b) = pick([("\"text\"", "\"words\""), ("-4000-", "-40-"), ("\"modifiedAt\"", "\"new\""), ("]", ""), ("-8000-", "-80zz-"), ("\"selectedID\"", "\"selected\""), ("\"pads\"", "\"extra\":1,\"pads\"")]); raw = raw.replacingOccurrences(of: a, with: b) }

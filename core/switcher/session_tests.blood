@@ -1,0 +1,112 @@
+namespace core.switcher
+
+layer Low: core.search.Folding { fn fold(s: str) -> str { std.text.lower(s) } }
+fn win(id: i64, pid: i64, title: str) -> Item { Item { id, pid, owner: pid, title: title.clone(), app: "App $pid", shown: true } }
+fn tab(more: u64) -> Press { Press { code: 48, flags: 0x100000 | more } }
+fn opened(list: Vec<Item>, move p: Prefs, scope: Scope) -> Session {
+    let command = core.shortcut.Shortcut { code: 48, command: true }
+    let s = Session { all: list.clone(), list: list.clone(), scope, opened: command, apps: command, windows: core.shortcut.Shortcut { code: 50, command: true }, prefs: p, from: .Some(list[0].clone()), columns: 2 }
+    s.begin(false, list[0].pid)
+    s
+}
+fn five() -> Vec<Item> { [win(1, 10, "Trip"), win(2, 11, "Mail"), win(3, 10, "Notes"), win(4, 12, "Mail two"), win(5, 10, "End")] }
+fn at(s: Session) -> i64 { if s.now() is .Some(i) { i.key() } else { 0 } }
+
+test "tab walks, shift goes back, and letting go opens" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        assert(at(s) == 2)
+        assert(s.press(tab(0)) == .Moved)
+        assert(at(s) == 3)
+        assert(s.press(tab(0x20000)) == .Moved)
+        assert(at(s) == 2)
+        assert(s.modifiers(0x100000, 1.0) == .Nothing)
+        assert(s.modifiers(0, 1.1) == .Commit)
+    }
+}
+test "shift alone goes back one, and the tab right after it is the same move" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        assert(s.modifiers(0x120000, 5.0) == .Moved)
+        assert(at(s) == 1)
+        assert(s.press(Press { code: 48, flags: 0x120000, at: 5.2 }) == .Nothing)
+        assert(s.press(Press { code: 48, flags: 0x120000, at: 5.3 }) == .Moved)
+        assert(at(s) == 5)
+    }
+}
+test "a held key stops at the end instead of going round" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        for _ in 0..9 { let _ = s.press(Press { code: 48, flags: 0x100000, repeat: true }) }
+        assert(at(s) == 5)
+        let _ = s.press(tab(0))
+        assert(at(s) == 1)
+    }
+}
+test "with icons, tab goes by app and the window key within one" {
+    provide { Low } {
+        let s = opened(five(), move Prefs { icons: true }, .Apps)
+        assert(at(s) == 2)
+        let _ = s.press(tab(0))
+        assert(at(s) == 4)
+        let _ = s.press(tab(0))
+        assert(at(s) == 1)
+        let _ = s.press(Press { code: 50, flags: 0x100000, text: "`" })
+        assert(at(s) == 3)
+        assert(s.press(Press { code: 125, flags: 0x100000 }) == .Moved)
+        assert(at(s) == 5)
+    }
+}
+test "typing narrows the list and keeps the mark" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        for c in ["m", "a", "i", "l"] { assert(s.press(Press { code: 0, flags: 0x100000, text: c.clone() }) == .Resized) }
+        assert(s.list.len() == 2)
+        assert(at(s) == 2)
+        // With something typed, W and Q are letters like any other.
+        assert(s.press(Press { code: 13, flags: 0x100000, text: "w" }) == .Resized)
+        assert(s.list.is_empty())
+        assert(s.target([1, 2, 3, 4, 5]).is_none())
+        let _ = s.press(Press { code: 51 })
+        assert(s.typed == "mail")
+        assert(s.list.len() == 2)
+    }
+}
+test "W, Q and S act only on their own press" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        assert(s.press(Press { code: 13, flags: 0x100000, text: "w" }) == .Close)
+        assert(s.press(Press { code: 13, flags: 0x100000, text: "w", repeat: true }) == .Nothing)
+        assert(s.press(Press { code: 12, flags: 0x100000, text: "q" }) == .Quit)
+        s.pins = true
+        assert(s.press(Press { code: 1, flags: 0x100000, text: "s" }) == .Resized)
+        assert(s.pinned)
+        // Pinned, letting go keeps the panel, and the letter types.
+        assert(s.modifiers(0, 2.0) == .Nothing)
+        assert(s.press(Press { code: 13, text: "w" }) == .Resized)
+        assert(s.typed == "w")
+    }
+}
+test "windows that go away leave the mark in a sensible place" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        assert(s.drop(2))
+        assert(at(s) == 3)
+        assert(s.drop(1))
+        assert(at(s) == 3)
+        assert(s.from.is_none())
+        assert(s.ended(10))
+        assert(at(s) == 4)
+        assert(s.drop(4) == false)
+    }
+}
+test "letting go skips what is closing, except among one app's windows" {
+    provide { Low } {
+        let s = opened(five(), move Prefs {}, .Apps)
+        s.going = [2]
+        if s.target([1, 2, 3, 4, 5]) is .Some(i) { assert(i.key() == 3) } else { assert(false) }
+        if s.target([1, 4]) is .Some(i) { assert(i.key() == 4) } else { assert(false) }
+        s.scope = .Front
+        assert(s.target([1, 3, 4, 5]).is_none())
+    }
+}

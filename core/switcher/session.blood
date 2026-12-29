@@ -1,0 +1,200 @@
+/// One use of the window switcher, from the shortcut to letting go: what is listed, where the mark is, and what keys do.
+namespace core.switcher
+
+@derive(Copy, Eq)
+pub enum Act { Nothing, Moved, Resized, Cancel, Commit, Close, Quit }
+/// A key press: which key, what is held, what it types, and whether it repeats by itself.
+pub struct Press { pub code: i64, pub flags: u64 = 0, pub text: str = "", pub repeat: bool = false, pub at: f64 = 0.0 }
+
+pub struct Session {
+    pub all: Vec<Item>
+    /// What is left after typing.
+    pub list: Vec<Item>
+    pub at: u64 = 0
+    pub typed: str = ""
+    pub pinned: bool = false
+    pub scope: Scope
+    pub opened: core.shortcut.Shortcut
+    pub apps: core.shortcut.Shortcut
+    pub windows: core.shortcut.Shortcut
+    pub prefs: Prefs
+    pub pins: bool = false
+    /// Items on their way out, and apps told to quit.
+    pub going: Vec<i64> = []
+    pub quitting: Vec<i64> = []
+    pub waits: bool = false
+    /// The window or app the person came from.
+    pub from: Option<Item> = .None
+    pub columns: u64 = 1
+    pub wrapped: bool = false
+    shift: bool = false
+    chord: f64 = 0.0
+}
+const SHIFT: u64 = 0x20000
+const CHORD_S: f64 = 0.35
+const LONGEST: u64 = 64
+
+fn Session.by_app(s: Session) -> bool { s.prefs.row() && !s.prefs.window_row(s.scope) && s.scope == .Apps }
+pub fn Session.now(s: Session) -> Option<Item> { if s.at < s.list.len() { .Some(s.list[s.at].clone()) } else { .None } }
+fn Session.key(s: Session) -> Option<i64> { if s.at < s.list.len() { .Some(s.list[s.at].key()) } else { .None } }
+pub fn Session.begin(mut s: Session, back: bool, front: i64) {
+    let inside = false
+    if s.from is .Some(f) { for i in s.list { if i.key() == f.key() { inside = true } } }
+    s.at = start(s.list, s.prefs, s.scope, back, inside, app_of(front, s.list))
+    s.shift = back && !s.opened.shift
+}
+pub fn Session.step(mut s: Session, by: i64, round: bool) -> Act {
+    if s.list.is_empty() { return .Nothing }
+    if s.by_app() {
+        s.at = next_app(s.list, s.at, by, round, s.prefs.here)
+        return .Moved
+    }
+    let to = s.at.to_i64() + by
+    if !round && (to < 0 || to >= s.list.len().to_i64()) { return .Nothing }
+    s.at = wrap(s.at, by, s.list.len())
+    .Moved
+}
+fn Session.line(mut s: Session, down: bool) -> Act {
+    let was = s.at
+    if s.prefs.row() {
+        if s.wrapped { if icon_move(s.list, s.at, s.prefs.window_row(s.scope), s.columns, down, s.prefs.here) is .Some(to) { s.at = to } } else { s.at = next_window(s.list, s.at, if down { 1 } else { -1 }) }
+    } else { s.at = row_move(s.at, s.list.len(), s.columns, down) }
+    if s.at == was { .Nothing } else { .Moved }
+}
+fn Session.chorded(mut s: Session, at: f64) -> bool {
+    if at >= s.chord { return false }
+    s.chord = 0.0
+    true
+}
+fn Session.jump(mut s: Session, by: core.shortcut.Shortcut, p: Press) -> Act {
+    let back = !by.shift && p.flags & SHIFT != 0
+    // Shift already went back one; the key pressed right after it belongs to the same move.
+    if back && s.chorded(p.at) { return .Nothing }
+    s.step(if back { -1 } else { 1 }, !p.repeat)
+}
+
+pub fn Session.press(mut s: Session, p: Press) -> Act needs { core.search.Folding } {
+    let held = s.opened.flags() & 0x1E0000
+    if s.opened.hit(p.code, p.flags, 0) { return s.jump(s.opened, p) }
+    if s.scope != .Apps && s.apps.hit(p.code, p.flags, held) { return s.jump(s.apps, p) }
+    if s.typed == "" {
+        let same = s.windows.hit(p.code, p.flags, held)
+        if same || s.windows.typed(p.text, p.flags, held) {
+            let by = if same && !s.windows.shift && p.flags & SHIFT != 0 { -1 } else { 1 }
+            if s.scope == .Front { return s.step(by, !p.repeat) }
+            s.at = next_window(s.list, s.at, by)
+            return .Moved
+        }
+    }
+    match p.code {
+        124 => { return s.step(1, true) }
+        123 => { return s.step(-1, true) }
+        125 => { return s.line(true) }
+        126 => { return s.line(false) }
+        53 => { return .Cancel }
+        36 => { return .Commit }
+        51 => {
+            if s.typed == "" { return .Nothing }
+            s.typed = s.typed[0..std.text.prev_grapheme(s.typed, s.typed.len())].clone()
+            s.filter()
+            return .Resized
+        }
+        _ => {}
+    }
+    let clean = ""
+    for c in p.text.chars() { if c >= 0x20 && !(c >= 0x7F && c <= 0x9F) && !core.search.unseen(c) && c != 0x2028 && c != 0x2029 { clean.push_char(c) } }
+    if s.typed == "" && !s.pinned {
+        if letter(clean, p.code, s.pins) is .Some(l) {
+            if p.repeat { return .Nothing }
+            return match l { .Close => .Close, .Quit => .Quit, .Pin => {
+                s.pinned = true
+                .Resized
+            } }
+        }
+    }
+    if clean == "" { return .Nothing }
+    let n = std.text.grapheme_count(s.typed)
+    let end: u64 = 0
+    while end < clean.len() && n < LONGEST {
+        end = std.text.next_grapheme(clean, end)
+        n += 1
+    }
+    s.typed.push(clean[0..end])
+    s.filter()
+    .Resized
+}
+/// The modifiers changed. Letting go of the shortcut's own opens the choice; Shift alone goes back.
+pub fn Session.modifiers(mut s: Session, flags: u64, at: f64) -> Act {
+    if s.pinned { return .Nothing }
+    if !s.opened.holds(flags) { return .Commit }
+    let down = flags & SHIFT != 0
+    let was = s.shift
+    s.shift = down
+    if s.opened.shift || !down || was { return .Nothing }
+    s.chord = at + CHORD_S
+    s.step(-1, true)
+}
+/// Works out the list again after typing, keeping the mark on the same item when it is still there.
+pub fn Session.filter(mut s: Session) needs { core.search.Folding } {
+    let key = s.key()
+    s.list = found(s.all, s.typed)
+    let at = if s.list.is_empty() { 0 } else { std.num.min(s.at, s.list.len() - 1) }
+    if key is .Some(k) { for i in 0..s.list.len() { if s.list[i].key() == k { at = i } } }
+    s.at = at
+}
+/// New titles while the panel is open. Says whether anything changed.
+pub fn Session.rename(mut s: Session, now: Vec<Item>) -> bool needs { core.search.Folding } {
+    let changed = false
+    for i in now { for k in 0..s.all.len() { if s.all[k].key() == i.key() && s.all[k].pid == i.pid && s.all[k].owner == i.owner && s.all[k].title != i.title {
+        s.all[k].title = i.title.clone()
+        changed = true
+    } } }
+    if changed { s.filter() }
+    changed
+}
+/// An item is gone. False when nothing is left to choose from, which ends it.
+pub fn Session.drop(mut s: Session, key: i64) -> bool needs { core.search.Folding } {
+    if s.from is .Some(f) { if f.key() == key { s.from = .None } }
+    s.going = less(s.going, key)
+    s.all = lost(s.all, key)
+    let at: Option<u64> = .None
+    for k in 0..s.list.len() { if s.list[k].key() == key { at = .Some(k) } }
+    if at is .Some(k) {
+        let to = after_close(k, s.at, s.list.len())
+        s.list = lost(s.list, key)
+        s.at = to
+    }
+    !s.all.is_empty()
+}
+/// An app ended, with everything it had.
+pub fn Session.ended(mut s: Session, pid: i64) -> bool {
+    s.quitting = less(s.quitting, pid)
+    let before: u64 = 0
+    for k in 0..std.num.min(s.at, s.list.len()) { if s.list[k].pid == pid { before += 1 } }
+    let all: Vec<Item> = []
+    for i in s.all { if i.pid != pid { all.push(i.clone()) } else { s.going = less(s.going, i.key()) } }
+    let list: Vec<Item> = []
+    for i in s.list { if i.pid != pid { list.push(i.clone()) } }
+    s.all = all
+    s.list = list
+    s.at = if s.list.is_empty() { 0 } else { std.num.min(s.at - before, s.list.len() - 1) }
+    !s.all.is_empty()
+}
+fn lost(all: Vec<Item>, key: i64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in all { if i.key() != key { out.push(i.clone()) } }
+    out
+}
+fn less(all: Vec<i64>, v: i64) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for x in all { if x != v { out.push(x) } }
+    out
+}
+/// What letting go opens; `alive` holds the items that are still there.
+pub fn Session.target(s: Session, alive: Vec<i64>) -> Option<Item> {
+    let gone = s.going.clone()
+    for i in s.list { if !alive.contains(i.key()) { gone.push(i.key()) } }
+    // Pressed again in one app, a window that went away means stay, not go to another one.
+    if s.scope == .Front && s.key() is .Some(k) { if gone.contains(k) { return .None } }
+    if landing(s.list, s.at, gone) is .Some(k) { .Some(s.list[k].clone()) } else { .None }
+}

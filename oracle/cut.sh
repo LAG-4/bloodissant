@@ -45,3 +45,16 @@ mkdir -p build/oracle
     echo "import AppKit\nimport Carbon.HIToolbox"
     sed -n '/^struct GlobalShortcutModifiers/,/^}/p' "$src"/../Core/GlobalShortcut.swift
 } > build/oracle/hyper.swift
+{
+    echo "import AppKit\nimport Carbon.HIToolbox"
+    sed -n '/^struct GlobalShortcutModifiers/,/^}/p;/^struct GlobalShortcut:/,/^}/p' "$src"/../Core/GlobalShortcut.swift
+    sed -n '/^enum PreviewSizing/,/^}/p' "$src"/../Core/Defaults.swift
+    sed -n '/^enum WindowSwitchMinimizedPlacement/,/^}/p;/^struct SwitcherItem/,/^}/p' "$src"/Switcher/SwitcherModels.swift | sed '/var appIcon: NSImage?/,/^    }/d'
+    echo "enum WindowEnumerator {"
+    sed -n '/    struct WindowList/,/^    }/p;/    struct DisplayScope/,/^    }/p;/    static func selectWindows(/,/^    }/p;/    private static func orderByUse(/,/^    }/p' "$src"/Switcher/WindowEnumerator.swift
+    echo "}"
+    # Sizes come from a rectangle instead of a real screen.
+    sed -n '/^struct SwitcherGrid: /,/^}/p' "$src"/Switcher/AppSwitcher.swift | sed 's/on screen: NSScreen/on visible: CGRect/;s/screen\.visibleFrame/visible/'
+} > build/oracle/switcher.swift
+# Without the four rules that need other parts of the app.
+sed '/    static func screenIsInView(/,/^    }/d;/    static func shouldPausePreviewCapture(/,/^    }/d;/    static func nativeHotkeyIDs(/,/^    }/d;/    static func frontmostAppRaisesFullscreen(/,/^    }/d' "$src"/Switcher/SwitcherSupport.swift > build/oracle/switcher-rules.swift

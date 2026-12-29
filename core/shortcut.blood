@@ -36,6 +36,8 @@ fn label(code: u32) -> str {
         15 => "R", 16 => "Y", 17 => "T", 18 => "1", 19 => "2", 20 => "3", 21 => "4", 22 => "6", 23 => "5", 25 => "9", 26 => "7", 28 => "8", 29 => "0"
         31 => "O", 32 => "U", 34 => "I", 35 => "P", 37 => "L", 38 => "J", 40 => "K", 45 => "N", 46 => "M", 49 => "Space", 36 => "↩", 48 => "⇥"
         123 => "←", 124 => "→", 125 => "↓", 126 => "↑", 122 => "F1", 120 => "F2", 99 => "F3", 118 => "F4"
+        50 => "`", 27 => "-", 24 => "=", 33 => "[", 30 => "]", 42 => "\\", 41 => ";", 39 => "'", 43 => ",", 47 => ".", 44 => "/", 51 => "⌫", 117 => "⌦", 53 => "Esc"
+        115 => "↖", 119 => "↘", 116 => "⇞", 121 => "⇟"
         _ => "Key $code"
     }
 }
@@ -74,6 +76,22 @@ pub fn Shortcut.flags(s: Shortcut) -> u64 {
 }
 /// Whether a key press with these event flags is this shortcut.
 pub fn Shortcut.pressed(s: Shortcut, code: i64, flags: u64) -> bool { code == s.code.to_i64() && flags & 0x1E0000 == s.flags() & 0x1E0000 }
+const MODIFIERS: u64 = 0x1E0000
+const SHIFT: u64 = 0x20000
+/// The same, where Shift on top means backwards, and the keys in `held` may be down as well.
+pub fn Shortcut.hit(s: Shortcut, code: i64, flags: u64, held: u64) -> bool {
+    let own = s.flags() & MODIFIERS
+    let now = flags & MODIFIERS
+    code == s.code.to_i64() && now & own == own && now & ~(held | SHIFT | own) == 0
+}
+/// The same by the letter that was typed, for keyboards that have it somewhere else.
+pub fn Shortcut.typed(s: Shortcut, text: str, flags: u64, held: u64) -> bool {
+    let own = s.flags() & MODIFIERS
+    let now = flags & MODIFIERS
+    now & own == own && now & ~(held | SHIFT | 0x80000 | own) == 0 && std.text.upper(text.trim()) == label(s.code)
+}
+/// Whether the shortcut's modifiers are still down.
+pub fn Shortcut.holds(s: Shortcut, flags: u64) -> bool { flags & s.flags() & MODIFIERS == s.flags() & MODIFIERS }
 pub fn Shortcut.text(s: Shortcut) -> str {
     let out = ""
     for (on, name) in [(s.control, "control"), (s.option, "option"), (s.shift, "shift"), (s.command, "command")] {
