@@ -20,6 +20,19 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Whether an app has a window left, Spaces order | 200,000 cases | 0 |
 | Text snippets: matching, dates, deletions, library order | 200,000 cases | 0 |
 | Search ranking | 200,000 searches | 0 |
+| Calculator, units, time zones | 200,000 sums | 0, but for the faults below |
+| Colors: reading and writing them | 200,000 cases | 0 |
+| Screen rules | 200,000 cases | 0 |
+| Super key | 200,000 cases | 0 |
+| Which leftover belongs to which app, what may be cleaned | 220,082 cases | 0 |
+| Homebrew: reading its answers, its commands, shell set-up | 192,152 cases | 0 |
+
+Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
+
+| Search | Found | Differences | Vorssaint | Here |
+|---|---:|---:|---:|---:|
+| `oracle/disk.sh`, the cleaner | 137 items | 0 | 5.1 s | 0.36 s |
+| `oracle/leave.sh`, what 26 installed apps left | 26 lists | 0 | 193.4 s | 23.8 s |
 
 To check that the comparisons can fail, small bugs are put into the port on purpose, one at a time. Three slipped past the
 first password and text inputs, which now include real key names, closer lines and the edges of each script. All are
@@ -50,5 +63,22 @@ The list of listening ports was also compared with `lsof` once: 34 rows each, al
 
 Side buttons, quit protection, focus under the pointer and window layouts were also tried on a small test window, with
 simulated input. Each did what it should, including handing a side click back to an app that has no Back command.
+
+Removing an app was tried with a made-up one on a disk image: what was ticked went to that disk's Trash and the look-alikes
+stayed. Homebrew's install, stop, log, trust and password steps ran against a stand-in `brew` that changes nothing.
+
+## Faults left behind
+
+The comparison also turned up mistakes in Vorssaint 3.4.7. The port does these right:
+
+- pints, quarts, fluid ounces and tablespoons say US units where the imperial ones were asked for
+- carats show as `CD` and cups as `c`; very large and very small amounts are written badly
+- "beijing" and cities missing from the list give no time, and the Russian word for days never matches
+- the battery page points at settings under a name macOS doesn't use
+- a joined emoji is refused in the name of a new file
+- the cleaner opens every app's container, which can make macOS ask about each
+- a first scheduled clean that falls while the Mac sleeps is lost
+- Homebrew's newer `shellenv zsh` line isn't recognised, so it says Terminal can't find `brew`
+- the same outdated package listed twice would crash it
 
 What hasn't been run for real is marked **Untried** in [the status list](STATUS.md).

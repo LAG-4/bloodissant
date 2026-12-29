@@ -558,28 +558,33 @@ pub fn Page.press(p: Page, target: Obj, command: str, says: str) needs { Rt, Dra
     Draw.below(p.view, Rt.sel(c"addSubview:positioned:relativeTo:"), v, -1, NIL)
 }
 /// How far something has come, from 0 to 1, across the page.
-pub fn Page.progress(mut p: Page, share: f64) needs { Rt, Draw, Win } { p.shares([(std.f64.max(share, 0.004), "accent")]) }
+pub fn Page.progress(mut p: Page, share: f64) needs { Rt, Draw, Win } {
+    p.end()
+    p.y -= 8.0
+    p.band([(std.f64.max(share, 0.004), "accent")], 6.0)
+}
 /// Shares of a whole side by side, each in its colour. What is left over stays gray.
-pub fn Page.shares(mut p: Page, parts: Vec<(f64, str)>) needs { Rt, Draw, Win } {
+pub fn Page.shares(mut p: Page, parts: Vec<(f64, str)>) needs { Rt, Draw, Win } { p.band(parts, 22.0) }
+fn Page.band(mut p: Page, parts: Vec<(f64, str)>, high: f64) needs { Rt, Draw, Win } {
     p.end()
     let w = p.w - EDGE * 2.0
-    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), w, 22.0), Rt.sel(c"autorelease"))
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), w, high), Rt.sel(c"autorelease"))
     Rt.v(image, Rt.sel(c"lockFocus"))
-    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, w, 22.0, 7.0, 7.0), Rt.sel(c"addClip"))
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, w, high, high / 3.0, high / 3.0), Rt.sel(c"addClip"))
     Rt.v(color("card"), Rt.sel(c"setFill"))
-    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, w, 22.0, 0.0, 0.0), Rt.sel(c"fill"))
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, w, high, 0.0, 0.0), Rt.sel(c"fill"))
     let x = 0.0
     for (share, tint) in parts {
         // A sliver still shows.
         let part = std.f64.max(share * w, 3.0)
         Rt.v(color(tint), Rt.sel(c"setFill"))
-        Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), x, 0.0, std.f64.max(part - 1.5, 1.5), 22.0, 0.0, 0.0), Rt.sel(c"fill"))
+        Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), x, 0.0, std.f64.max(part - 1.5, 1.5), high, 0.0, 0.0), Rt.sel(c"fill"))
         x += part
     }
     Rt.v(image, Rt.sel(c"unlockFocus"))
-    let (v, _, _) = view_of(image, 22.0)
-    place(p, v, EDGE, p.y, w, 22.0)
-    p.y += 38.0
+    let (v, _, _) = view_of(image, high)
+    place(p, v, EDGE, p.y, w, high)
+    p.y += high + 16.0
 }
 /// Something is going on.
 pub fn spinner() -> (Obj, f64, f64) needs { Rt } {

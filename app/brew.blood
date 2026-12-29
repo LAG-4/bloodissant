@@ -124,7 +124,7 @@ fn fill_package(mut p: mac.Page, t: mac.Obj, b: Brews, k: core.brew.Package, und
     if k.home != "" { do_.push(mac.button(t, "open|${k.home}", "Website")) }
     let kind = if k.cask { "1" } else { "0" }
     if !b.busy() { do_.push(if k.here == "" { mac.button(t, "brew|do|install|$kind|${k.name}", "Install") } else { mac.button(t, "brew|do|uninstall|$kind|${k.name}", "Remove") }) }
-    let facts = if k.count > 0 { "Installed ${core.brew.short_count(k.count)} times last month, number ${k.rank}" } else if k.pinned { "Held back, so updates pass it by" } else if k.asked == .Some(false) { "Came along with something else" } else { k.name.clone() }
+    let facts = if k.count > 0 { "Installed ${core.brew.short_count(k.count)} times last month, number ${k.rank}" } else if k.pinned { "Held back, so updates pass it by" } else if k.asked == .Some(false) { "Came along with something else" } else if k.here != "" { "You asked for this one" } else if k.cask { "An app" } else { "A command line tool" }
     p.item([], facts, "", do_, inset + 34.0)
 }
 /// What Homebrew is doing or how it went.
@@ -181,7 +181,11 @@ fn brew_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
         "shell" => { a.brew.sent = mac.in_terminal(core.brew.shell_setup(a.brew.path, mac.home(), mac.login_shell())) }
         "only" => { a.brew.only = f[2].clone() }
         "more" => { a.brew.more += 1 }
-        "choose" => { a.brew.chosen = if a.brew.chosen == f[2] { "" } else { f[2].clone() } }
+        "choose" => {
+            a.brew.chosen = if a.brew.chosen == f[2] { "" } else { f[2].clone() }
+            // A search only gives names.
+            for k in a.brew.found { if k.id() == a.brew.chosen && k.about == "" && k.home == "" { send(a, "brew|info|${if k.cask { "1" } else { "0" }}|${k.name}") } }
+        }
         "fold" => {
             let left: Vec<str> = []
             for g in a.brew.open { if g != f[2] { left.push(g.clone()) } }
@@ -248,6 +252,10 @@ fn brew_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
             }
             "brew|found|${f[2]}|${std.json.encode(ranked)}"
         }
+        "info" => {
+            let s = mac.brew_ask(core.brew.arguments("info", f[2] == "1", f[3]))
+            "brew|about|${std.json.encode(if s.code == 0 { core.brew.packages(s.words) ?? [] } else { [] })}"
+        }
         "do" => {
             let s = mac.brew_do(brew_args(f[2], f[3] == "1", f[4]), target, "brew|said|")
             "brew|end|${s.code}|${core.brew.kept(s.words, 262144)}"
@@ -289,6 +297,16 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
             } } }
             a.brew.found = l
             a.brew.seeking = false
+        }
+        "about" => {
+            let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(rest)
+            for q in read ?? [] { for i in 0..a.brew.found.len() { if a.brew.found[i].id() == q.id() {
+                let k = q.clone()
+                k.count = a.brew.found[i].count
+                k.rank = a.brew.found[i].rank
+                k.next = a.brew.found[i].next.clone()
+                a.brew.found[i] = k
+            } } }
         }
         "bad" => {
             a.brew.loading = false

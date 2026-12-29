@@ -86,6 +86,12 @@ pub fn brew(all: str) -> u64 needs { std.sys.Stdio } {
                 let share = if core.brew.share(s) is .Some(v) { "${v.to_bits()}" } else { "-" }
                 got = [share, stage_name(core.brew.stage(s, f[2])), if core.brew.doing(s) is .Some(d) { hex_of(d) } else { "none" }, hex_of(core.brew.problem(s)), bit(core.brew.wants_terminal(s)), core.brew.tap_named(s) ?? "-"]
             }
+            "A" => {
+                want = f[4..6].to_vec()
+                let all: Vec<str> = []
+                for w in ["list", "outdated", "outdated-apps", "update", "upgrade-all", "search", "info", "trust", "install", "uninstall", "upgrade"] { all.push(std.text.join(core.brew.arguments(w, f[1] == "1", plain_of(f[2])), " ")) }
+                got = [hex_of(std.text.join(all, "\u{1}")), hex_of(std.text.join(core.brew.upgrade_apps(plain_of(f[3]).split("\u{1}")), " "))]
+            }
             "S" => {
                 let brew = plain_of(f[1])
                 let shell = plain_of(f[2])

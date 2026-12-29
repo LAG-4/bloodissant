@@ -105,7 +105,7 @@ fn fill_apps(mut p: mac.Page, mut a: App) needs { mac.Mac } {
     for i in 0..std.num.min(rows.len(), most) {
         let r = rows[i]
         let size = if r.size > 0 { mac.status(mac.size_text(r.size), "dim") } else { mac.status("", "dim") }
-        p.item([mac.file_icon(r.path, 30.0)], r.name, if r.used > 0.0 { "Last opened ${mac.date_text(r.used)}" } else if r.size == 0 { "" } else { "Not opened yet" }, [size, mac.symbol_view("chevron.right")], 0.0)
+        p.item([mac.file_icon(r.path, 30.0)], r.name, if r.used > 0.0 { "Last opened ${mac.date_text(r.used)}" } else if r.size == 0 { "" } else { "No record of it being opened" }, [size, mac.symbol_view("chevron.right")], 0.0)
         p.press(t, "leave|pick|${r.path}", "Remove ${r.name}")
     }
     if rows.len() > most { p.item([], "${rows.len() - most} more", "", [mac.button(t, "leave|more", "Show all")], 0.0) }

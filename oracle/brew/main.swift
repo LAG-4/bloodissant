@@ -55,7 +55,7 @@ func wrapped(_ s: String) -> String {
 func shown(_ p: HomebrewPackage) -> String {
     [p.kind.rawValue, p.name, p.displayName, p.desc ?? "", p.installedVersion ?? "", p.stableVersion ?? "", p.homepage ?? "", p.installedOnRequest.map { $0 ? "1" : "0" } ?? "?", p.requires.joined(separator: ","), p.update?.currentVersion ?? "", p.update?.isPinned == true ? "1" : "0"].joined(separator: "\u{2}")
 }
-let lines = ["==> Downloading https://ghcr.io/v2/x", "######                 12.5%", "############ 100.0%", "#=#=#", "$ brew upgrade", "", "   ", "==> -> Pouring wget.bottle.tar.gz", "\u{1b}[34m==>\u{1b}[0m \u{1b}[1mInstalling zed\u{1b}[0m", "Error: It seems there is already an App at '/Applications/Zed.app'.", "sudo: a terminal is required to read the password", "Password:", "==> Caveats", "🍺  /opt/homebrew/Cellar/wget/1.0: 90 files, 4MB", "Already up-to-date.", "Updated 2 taps", "==> Upgrading 1 outdated package:", "zed 1.0 -> 1.1", "==> Uninstalling Cask zed", "==> Purging files", "==> Running `brew cleanup`...", "1234%", "1.2.3%", "99.99999% done", "7%8%", ".5%", "%", "Refusing to load formula x from untrusted tap owner/repo.", "from untrusted tap a/b/c", "from untrusted tap nothing", "from untrusted tap ../x", "Administrator privileges are needed", "==> Moving App 'Zed.app'", "zed was successfully installed!", "\u{1b}[31", "ünïcode → line", "--> odd", "==>==> twice", "1 2 3 a"]
+let lines = ["==> Downloading https://ghcr.io/v2/x", "######                 12.5%", "############ 100.0%", "#=#=#", "$ brew upgrade", "", "   ", "==> -> Pouring wget.bottle.tar.gz", "\u{1b}[34m==>\u{1b}[0m \u{1b}[1mInstalling zed\u{1b}[0m", "Error: It seems there is already an App at '/Applications/Zed.app'.", "sudo: a terminal is required to read the password", "Password:", "a password is required", "PASSWORD IS REQUIRED here", "from untrusted tap /x", "from untrusted tap a/", "==> Caveats", "🍺  /opt/homebrew/Cellar/wget/1.0: 90 files, 4MB", "Already up-to-date.", "Updated 2 taps", "==> Upgrading 1 outdated package:", "zed 1.0 -> 1.1", "==> Uninstalling Cask zed", "==> Purging files", "==> Running `brew cleanup`...", "1234%", "1.2.3%", "99.99999% done", "7%8%", ".5%", "%", "Refusing to load formula x from untrusted tap owner/repo.", "from untrusted tap a/b/c", "from untrusted tap nothing", "from untrusted tap ../x", "Administrator privileges are needed", "==> Moving App 'Zed.app'", "zed was successfully installed!", "\u{1b}[31", "ünïcode → line", "--> odd", "==>==> twice", "1 2 3 a"]
 func output() -> String {
     var s = ""
     for _ in 0..<Int.random(in: 0...6, using: &rng) { s += pick(lines) + pick(["\n", "\n", "\r\n", "\r", "\u{2028}", "\u{b}"]) }
@@ -69,7 +69,15 @@ let brews = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew", "/odd path/it's/br
 
 let total = Int(CommandLine.arguments.dropFirst().first ?? "") ?? 1000
 for n in 0..<total {
-    switch n % 10 {
+    switch n % 11 {
+    case 10:
+        let k: HomebrewPackageKind = chance(2) ? .cask : .formula
+        let names = (0..<Int.random(in: 1...4, using: &rng)).map { _ in chance(3) ? pick(["", "-x", "a b", "/x", "../x", "x;y"]) : token() }.filter { !$0.contains(" ") || $0 == "a b" }
+        let one = names.first { HomebrewCommandBuilder.isValidToken($0) } ?? "x"
+        let p = HomebrewPackage(kind: k, name: one, displayName: one, desc: nil, installedVersion: "1", stableVersion: nil, homepage: nil), b = "/b"
+        typealias B = HomebrewCommandBuilder
+        let all: [HomebrewCommand] = [B.installed(brewPath: b), B.outdated(brewPath: b), B.outdatedCasksIncludingSelfUpdating(brewPath: b), B.update(brewPath: b), B.upgradeAll(brewPath: b), B.search(brewPath: b, kind: k, query: one), B.details(brewPath: b, package: p), B.trustTap(brewPath: b, tap: one), B.install(brewPath: b, package: p), B.uninstall(brewPath: b, package: p), B.upgrade(brewPath: b, package: p)]
+        out(["A", k == .cask ? "1" : "0", hex(one), hex(list(names)), hex(list(all.map { $0.arguments.joined(separator: " ") })), hex((B.upgradeCasks(brewPath: b, tokens: names)?.arguments ?? []).joined(separator: " "))])
     case 0:
         let t = chance(2) ? token() : token() + pick(["", "-", "/", ".", " ", "é"]) + token()
         out(["T", hex(t), HomebrewCommandBuilder.isValidToken(t) ? "1" : "0", hex(HomebrewCommandBuilder.shellQuote(t))])
