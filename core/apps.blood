@@ -1,0 +1,36 @@
+/// Which running apps a feature leaves alone.
+namespace core.apps
+
+/// Process ids of the listed apps that are running. Lists are short, so a scan beats a set.
+pub struct Pids { pub ids: Vec<i64> = [] }
+
+/// Whether either end of an event, the app that posted it or the app receiving it, is listed.
+pub fn Pids.has(p: Pids, source: i64, target: i64) -> bool {
+    for id in p.ids { if id == source || id == target { return true } }
+    false
+}
+
+/// One list per feature, because leaving an app out of one says nothing about the others.
+pub struct Skips { pub smooth: Pids = Pids {}, pub linear: Pids = Pids {}, pub speed: Pids = Pids {}, pub direction: Pids = Pids {} }
+
+const DOCK: str = "com.apple.dock"
+const LAUNCHPAD: str = "com.apple.launchpad.launcher"
+
+/// One running app as the lists can name it: its bundle identifiers (its own, then those of the apps it ships
+/// inside) and the path of its executable.
+pub struct Running { pub pid: i64, pub names: Vec<str>, pub path: str }
+
+/// The Dock draws Launchpad, so a listed Launchpad stands for the Dock.
+fn listed(r: Running, list: Vec<str>) -> bool {
+    for want in list {
+        if want == r.path && want != "" { return true }
+        for name in r.names { if want == name || (want == LAUNCHPAD && name == DOCK) { return true } }
+    }
+    false
+}
+
+pub fn pids(list: Vec<str>, running: Vec<Running>) -> Pids {
+    let ids: Vec<i64> = []
+    if !list.is_empty() { for r in running { if listed(r, list) { ids.push(r.pid) } } }
+    Pids { ids }
+}

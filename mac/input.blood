@@ -1,0 +1,473 @@
+/// The input thread. Every event tap lives on it, so scrolling and typing never wait for the interface and the taps
+/// share state without locks. Settings arrive as one boxed value that the thread copies in and acknowledges.
+namespace mac
+
+/// What the taps should do, worked out on the main thread whenever a setting or the running apps change.
+pub struct Config {
+    pub wheel: core.wheel.Prefs = core.wheel.Prefs {}
+    pub glide: core.glide.Feel = core.glide.Feel {}
+    /// Milliseconds; 0 is off.
+    pub click_ms: i64 = 0
+    /// One window per key code; `.None` is off.
+    pub key_ms: Option<[i16; 128]> = .None
+    pub skip: core.apps.Skips = core.apps.Skips {}
+}
+pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 }
+pub fn Config.filters(c: Config) -> bool { c.click_ms != 0 || c.key_ms.is_some() }
+pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() }
+
+/// State of the two scroll taps and the glide they feed.
+linear struct Scroll {
+    wheel: core.wheel.Prefs
+    feel: core.glide.Feel
+    skip: core.apps.Skips
+    carry: core.wheel.Carry = core.wheel.Carry {}
+    pinch: core.wheel.Pinch = core.wheel.Pinch {}
+    ledger: core.stamp.Ledger = core.stamp.Ledger {}
+    glide: core.glide.Glide = core.glide.Glide {}
+    /// Copy of the last swallowed tick. Its routing data takes the glide's events to the same view.
+    template: Obj = NIL
+    /// When the last glide frame ran, when the next one is due and the time between frames, in ns.
+    frame_ns: u64 = 0
+    due_ns: u64 = 0
+    period_ns: u64 = 0
+    /// Time of the last event with a gesture phase; 0 when there was none.
+    gesture_ns: u64 = 0
+    base: core.stamp.Timebase
+    me: i64
+    note: Obj = NIL
+    tap: Obj = NIL
+}
+
+/// State of the tap that filters worn buttons and keys.
+linear struct Worn {
+    clicks: core.debounce.Clicks = core.debounce.Clicks {}
+    keys: core.debounce.Keyboard = core.debounce.Keyboard {}
+    click_ms: i64
+    key_ms: Option<[i16; 128]>
+    base: core.stamp.Timebase
+    me: i64
+    tap: Obj = NIL
+}
+
+fn clock(base: core.stamp.Timebase) -> u64 needs { Ev } { core.stamp.from_ticks(Ev.ticks(), base) }
+
+fn post_pinch(phase: i64, amount: f64, p: core.wheel.Pinch) needs { Ev } {
+    let e = Ev.create(NIL)
+    if !e.ok() { return }
+    Ev.set_location(e, Point { x: p.x, y: p.y })
+    Ev.set_type(e, 29)
+    Ev.set_i(e, 110, 8)
+    Ev.set_i(e, 132, phase)
+    Ev.set_f(e, 113, amount)
+    Ev.post(STAGE_SESSION, e)
+    Ev.release(e)
+}
+
+/// Time between frames on the display under `at`.
+fn period(at: Point) -> u64 needs { Ev } {
+    let id: u32 = 0
+    let n: u32 = 0
+    let rate = 0.0
+    if Ev.displays_at(at, 1, mut id, mut n) == 0 && n != 0 {
+        let mode = Ev.display_mode(id)
+        if mode.ok() {
+            rate = Ev.mode_rate(mode)
+            Ev.release(mode)
+        }
+    }
+    (1e9 / (if rate >= 24.0 { rate } else { 60.0 })).to_u64()
+}
+
+fn drop_template(mut s: Scroll) needs { Ev } {
+    if s.template.ok() { Ev.release(s.template) }
+    s.template = NIL
+}
+fn stop_glide(mut s: Scroll) needs { Ev } {
+    s.glide.stop()
+    drop_template(mut s)
+}
+
+/// Posts the frame that is due, straight to the app the last tick was going to.
+fn glide_frame(mut s: Scroll) needs { Ev } {
+    let now = clock(s.base)
+    let elapsed = if now > s.frame_ns { (now - s.frame_ns).to_f64() / 1e9 } else { 0.0 }
+    s.frame_ns = now
+    // Frames keep to a grid, so waking late doesn't stretch the time between them.
+    s.due_ns += s.period_ns
+    if s.due_ns <= now { s.due_ns = now + s.period_ns }
+    let target = s.glide.target()
+    let f = s.glide.frame(elapsed, s.feel)
+    if (f.v != 0 || f.h != 0) && s.template.ok() && target is .Some(to) {
+        let e = Ev.copy(s.template)
+        let px = Ev.scroll(NIL, 0, 2, f.v.to_i32(), f.h.to_i32(), 0)
+        if e.ok() && px.ok() {
+            Ev.set_i(e, F_CONTINUOUS, 1)
+            for i in 0..3 {
+                // Lines first: writing one re-derives the other two.
+                Ev.set_i(e, F_LINE + i.to_u32(), Ev.get_i(px, F_LINE + i.to_u32()))
+                Ev.set_i(e, F_POINT + i.to_u32(), Ev.get_i(px, F_POINT + i.to_u32()))
+                Ev.set_f(e, F_FIXED + i.to_u32(), Ev.get_f(px, F_FIXED + i.to_u32()))
+            }
+            Ev.set_i(e, F_PHASE, 0)
+            Ev.set_i(e, F_MOMENTUM, 0)
+            Ev.set_i(e, F_COUNT, 0)
+            Ev.set_i(e, F_TAG, core.wheel.SYNTHETIC_TAG)
+            Ev.set_i(e, F_SOURCE_PID, s.me)
+            Ev.set_flags(e, s.glide.flags())
+            Ev.set_stamp(e, Ev.stamp(px))
+            Ev.post_to(to.pid.to_i32(), e)
+        }
+        if e.ok() { Ev.release(e) }
+        if px.ok() { Ev.release(px) }
+    }
+    if !s.glide.active() { drop_template(mut s) }
+}
+
+/// One scroll event at the annotated stage. Returns whether to deliver it.
+fn on_wheel(mut s: Scroll, e: Obj) -> bool needs { Ev } {
+    let ns = core.stamp.nanos(Ev.stamp(e), Ev.ticks(), s.base)
+    let source = Ev.get_i(e, F_SOURCE_PID)
+    if !s.ledger.passed(ns, source) { return true }
+    let was = read_wheel(e)
+    if was.tag == core.wheel.SYNTHETIC_TAG || source == s.me { return true }
+    let since: Option<f64> = if s.gesture_ns == 0 || ns < s.gesture_ns { .None } else { .Some((ns - s.gesture_ns).to_f64() / 1e9) }
+    if was.momentum != 0 || was.phase != 0 { s.gesture_ns = ns }
+    if !core.wheel.is_mouse(was, since) {
+        stop_glide(mut s)
+        return true
+    }
+    let to = Ev.get_i(e, F_TARGET_PID)
+    let spot = core.wheel.Spot {
+        no_direction: s.skip.direction.has(source, to)
+        no_linear: s.skip.linear.has(source, to)
+        no_speed: s.skip.speed.has(source, to)
+        own_window: to == s.me
+    }
+    if s.feel.step != 0 {
+        let window = Ev.get_i(e, F_WINDOW)
+        let plan: core.glide.Plan = if to <= 0 || window <= 0 || s.skip.smooth.has(source, to) { .Raw } else { core.glide.plan(was, s.wheel, s.feel.step, spot) }
+        match plan {
+            .Raw => stop_glide(mut s)
+            .Leave => {}
+            .Go { tick } => {
+                let copy = Ev.copy(e)
+                if copy.ok() {
+                    let at = Ev.location(e)
+                    if !s.glide.active() {
+                        s.period_ns = period(at)
+                        s.due_ns = clock(s.base)
+                        s.frame_ns = s.due_ns - s.period_ns
+                    }
+                    s.glide.add(tick, core.glide.Target { x: at.x, y: at.y, pid: to, window })
+                    drop_template(mut s)
+                    s.template = copy
+                    return false
+                }
+            }
+        }
+    }
+    let now = was
+    match core.wheel.apply(mut now, s.wheel, spot, mut s.carry) {
+        .Drop => false
+        .Zoom { delta, key } => {
+            let at = Ev.location(e)
+            let old = s.pinch
+            let step = s.pinch.at(key, at.x, at.y)
+            if step.ends { post_pinch(4, 0.0, old) }
+            if step.begins { post_pinch(1, 0.0, s.pinch) }
+            post_pinch(2, delta * 0.005, s.pinch)
+            false
+        }
+        .Pass => {
+            write_wheel(e, was, now)
+            true
+        }
+    }
+}
+
+@c_fn("bl_wheel")
+pub fn wheel_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Ev } {
+        let s = std.hot.box_take<Scroll>(user)
+        let keep = true
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            stop_glide(mut s)
+            if s.tap.ok() { Ev.tap_enable(s.tap, true) }
+        } else if kind == FLAGS_CHANGED {
+            let held = if s.pinch.key is .Some(k) { k.alone(Ev.flags(e)) } else { true }
+            if !held && s.pinch.end() { post_pinch(4, 0.0, s.pinch) }
+        } else if kind == SCROLL {
+            keep = on_wheel(mut s, e)
+        }
+        std.hot.box_put<Scroll>(user, move s)
+        if keep { e } else { NIL }
+    }
+}
+
+/// Notes what came in at the hardware stage. An active tap, so the note is always there before the event
+/// reaches `wheel_tap`.
+@c_fn("bl_wheel_note")
+pub fn note_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Ev } {
+        let s = std.hot.box_take<Scroll>(user)
+        if kind == SCROLL {
+            s.ledger.note(core.stamp.nanos(Ev.stamp(e), Ev.ticks(), s.base))
+        } else if (kind == OFF_TIMEOUT || kind == OFF_USER) && s.note.ok() {
+            Ev.tap_enable(s.note, true)
+        }
+        std.hot.box_put<Scroll>(user, move s)
+        e
+    }
+}
+
+fn on_worn(mut w: Worn, kind: u32, e: Obj) -> bool needs { Ev } {
+    if Ev.get_i(e, F_SOURCE_PID) == w.me { return false }
+    let at = core.stamp.nanos(Ev.stamp(e), Ev.ticks(), w.base)
+    if kind == KEY_DOWN || kind == KEY_UP {
+        let code = Ev.get_i(e, F_KEY)
+        if code < 0 || code >= core.debounce.KEYS { return false }
+        if w.key_ms is .Some(ms) {
+            return w.keys.drop(code, Ev.get_i(e, F_REPEAT) != 0, kind == KEY_DOWN, at, ms[code.to_u64()].to_i64())
+        }
+        return false
+    }
+    if w.click_ms == 0 { return false }
+    let press: core.debounce.Press = match kind {
+        LEFT_DOWN | RIGHT_DOWN | OTHER_DOWN => .Down
+        LEFT_DRAG | RIGHT_DRAG | OTHER_DRAG => .Drag
+        _ => .Up
+    }
+    w.clicks.drop(Ev.get_i(e, F_BUTTON), press, at, w.click_ms)
+}
+
+const LEFT_DOWN: u32 = 1
+const LEFT_UP: u32 = 2
+const RIGHT_DOWN: u32 = 3
+const RIGHT_UP: u32 = 4
+const LEFT_DRAG: u32 = 6
+const RIGHT_DRAG: u32 = 7
+const KEY_DOWN: u32 = 10
+const KEY_UP: u32 = 11
+const OTHER_DOWN: u32 = 25
+const OTHER_UP: u32 = 26
+const OTHER_DRAG: u32 = 27
+const CLICK_MASK: u64 = 0xE0000DE
+const KEY_MASK: u64 = 0xC00
+
+/// Filters worn buttons and keys at the hardware stage, ahead of everything else.
+@c_fn("bl_worn")
+pub fn worn_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Ev } {
+        let w = std.hot.box_take<Worn>(user)
+        let hide = false
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            // Events were missed, so nothing remembered about a press can be trusted.
+            w.clicks = core.debounce.Clicks {}
+            w.keys = core.debounce.Keyboard {}
+            if w.tap.ok() { Ev.tap_enable(w.tap, true) }
+        } else {
+            hide = on_worn(mut w, kind, e)
+        }
+        std.hot.box_put<Worn>(user, move w)
+        if hide { NIL } else { e }
+    }
+}
+
+fn attach(port: Obj, l: Obj, mode: Obj) needs { Ev } {
+    let source = Ev.port_source(NIL, port, 0)
+    if source.ok() {
+        Ev.loop_add(l, source, mode)
+        Ev.release(source)
+    }
+    Ev.tap_enable(port, true)
+}
+fn detach(port: Obj) needs { Ev } {
+    if !port.ok() { return }
+    Ev.tap_enable(port, false)
+    Ev.port_invalidate(port)
+    Ev.release(port)
+}
+
+fn peek(c: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { c.with { a => a.load(.Acquire) } }
+fn poke(c: std.sync.Shared<std.sync.Atomic<u64>>, v: u64) { c.with { a => a.store(v, .Release) } }
+
+/// `mail` carries a boxed `Config` or `STOP` to the thread, which puts 0 back once it has acted on it. `status` is the
+/// thread's run loop once it is up. `broken` is 1 while macOS refuses a tap the settings ask for.
+linear struct Lines { mail: std.sync.Shared<std.sync.Atomic<u64>>, status: std.sync.Shared<std.sync.Atomic<u64>>, broken: std.sync.Shared<std.sync.Atomic<u64>> }
+fn Lines.share(l: Lines) -> Lines { Lines { mail: l.mail.share(), status: l.status.share(), broken: l.broken.share() } }
+fn free_lines(move l: Lines) {
+    let Lines { mail, status, broken } = move l
+    std.sync.Shared.release_atomic(move mail)
+    std.sync.Shared.release_atomic(move status)
+    std.sync.Shared.release_atomic(move broken)
+}
+const STOP: u64 = 1
+
+fn end_scroll(id: u64) needs { Ev } {
+    let s = std.hot.box_into_inner<Scroll>(id)
+    detach(s.tap)
+    detach(s.note)
+    stop_glide(mut s)
+    if s.pinch.end() { post_pinch(4, 0.0, s.pinch) }
+    let Scroll { .. } = move s
+}
+fn end_worn(id: u64) needs { Ev } {
+    let w = std.hot.box_into_inner<Worn>(id)
+    detach(w.tap)
+    let Worn { .. } = move w
+}
+
+/// Brings the scroll taps in line with the settings. Returns the state's box, or 0.
+fn set_scroll(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Ev } {
+    if !c.scrolls() {
+        if id != 0 { end_scroll(id) }
+        return 0
+    }
+    if id != 0 {
+        let s = std.hot.box_take<Scroll>(id)
+        s.wheel = c.wheel
+        s.feel = c.glide
+        s.skip = c.skip.clone()
+        stop_glide(mut s)
+        std.hot.box_put<Scroll>(id, move s)
+        return id
+    }
+    let fresh = Scroll { wheel: c.wheel, feel: c.glide, skip: c.skip.clone(), base: timebase(), me: Ev.getpid().to_i64() }
+    let made: u64 = match std.hot.try_box_new<Scroll>(move fresh) { .Ok(n) => n, .Err(s) => {
+        let Scroll { .. } = move s
+        return 0
+    } }
+    let scroll: u64 = 1 << SCROLL.to_u64()
+    let tap = Ev.tap_create(STAGE_ANNOTATED, 1, 0, scroll | 1 << FLAGS_CHANGED.to_u64(), Ev.wheel_tap(), made)
+    if !tap.ok() {
+        end_scroll(made)
+        return 0
+    }
+    // Without this one remote scrolling counts as local; the wheel features still work.
+    let note = Ev.tap_create(STAGE_HID, 1, 0, scroll, Ev.note_tap(), made)
+    let s = std.hot.box_take<Scroll>(made)
+    s.tap = tap
+    s.note = note
+    s.ledger.watching = note.ok()
+    std.hot.box_put<Scroll>(made, move s)
+    if note.ok() { attach(note, l, mode) }
+    attach(tap, l, mode)
+    made
+}
+
+fn set_worn(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Ev } {
+    // A changed setting starts from a clean slate, as the tap's mask may have to change with it.
+    if id != 0 { end_worn(id) }
+    if !c.filters() { return 0 }
+    let fresh = Worn { click_ms: c.click_ms, key_ms: c.key_ms, base: timebase(), me: Ev.getpid().to_i64() }
+    let made: u64 = match std.hot.try_box_new<Worn>(move fresh) { .Ok(n) => n, .Err(w) => {
+        let Worn { .. } = move w
+        return 0
+    } }
+    let mask = (if c.click_ms != 0 { CLICK_MASK } else { 0 }) | (if c.key_ms.is_some() { KEY_MASK } else { 0 })
+    let tap = Ev.tap_create(STAGE_HID, 0, 0, mask, Ev.worn_tap(), made)
+    if !tap.ok() {
+        end_worn(made)
+        return 0
+    }
+    let w = std.hot.box_take<Worn>(made)
+    w.tap = tap
+    std.hot.box_put<Worn>(made, move w)
+    attach(tap, l, mode)
+    made
+}
+
+/// How long the thread may sleep: until the next glide frame, or for good.
+fn nap(scroll: u64) -> f64 needs { Ev } {
+    if scroll == 0 { return 1e9 }
+    let s = std.hot.box_take<Scroll>(scroll)
+    let wait = 1e9
+    if s.glide.active() {
+        if clock(s.base) >= s.due_ns { glide_frame(mut s) }
+        let now = clock(s.base)
+        if s.glide.active() { wait = if s.due_ns > now { (s.due_ns - now).to_f64() / 1e9 } else { 0.0 } }
+    }
+    std.hot.box_put<Scroll>(scroll, move s)
+    wait
+}
+
+@c_fn("bl_input")
+pub fn input_thread(arg: u64) -> u64 {
+    provide { Ev } {
+        let lines = std.hot.box_into_inner<Lines>(arg)
+        let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
+        let l = Ev.loop_current()
+        // Kept until `input_stop` is done with it, which may be after this thread has ended.
+        let _ = Ev.retain(l)
+        poke(lines.status, l.raw)
+        let scroll: u64 = 0
+        let worn: u64 = 0
+        loop {
+            let mail = peek(lines.mail)
+            if mail == STOP { break }
+            if mail != 0 {
+                let c = std.hot.box_into_inner<Config>(mail)
+                scroll = set_scroll(scroll, c, l, mode)
+                worn = set_worn(worn, c, l, mode)
+                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0)
+                poke(lines.broken, if missing { 1 } else { 0 })
+                poke(lines.mail, 0)
+            }
+            // With no tap attached the loop returns at once instead of sleeping.
+            if Ev.loop_run(mode, nap(scroll), true) == 1 { let _ = Ev.usleep(20000) }
+            continue
+        }
+        if scroll != 0 { end_scroll(scroll) }
+        if worn != 0 { end_worn(worn) }
+        Ev.release(mode)
+        poke(lines.mail, 0)
+        free_lines(move lines)
+        0
+    }
+}
+
+/// The main thread's side of the input thread.
+pub linear struct Input { lines: Lines, thread: u64 }
+
+/// Starts the thread. `.None` when macOS has no thread to give.
+pub fn input_start(move c: Config) -> Option<Input> needs { Ev } {
+    let lines = Lines { mail: std.sync.Shared.new_atomic<u64>(0), status: std.sync.Shared.new_atomic<u64>(0), broken: std.sync.Shared.new_atomic<u64>(0) }
+    let arg: u64 = match std.hot.try_box_new_shared<Lines>(lines.share()) { .Ok(id) => id, .Err(l) => {
+        free_lines(move l)
+        free_lines(move lines)
+        return .None
+    } }
+    let thread: u64 = 0
+    if Ev.thread(mut thread, 0, Ev.input_thread(), arg) != 0 {
+        free_lines(std.hot.box_into_inner<Lines>(arg))
+        free_lines(move lines)
+        return .None
+    }
+    while peek(lines.status) == 0 { let _ = Ev.usleep(100) }
+    let input = Input { lines: move lines, thread }
+    input.set(move c)
+    .Some(input)
+}
+
+/// Hands over new settings and returns once they are in force.
+pub fn Input.set(i: Input, move c: Config) needs { Ev } { deliver(i, std.hot.box_new_shared<Config>(move c)) }
+/// Whether macOS refused a tap, so the settings should be sent again.
+pub fn Input.broken(i: Input) -> bool { peek(i.lines.broken) != 0 }
+
+fn deliver(i: Input, mail: u64) needs { Ev } {
+    poke(i.lines.mail, mail)
+    // A nudge that lands just before the loop starts waiting is lost, so ask until it answers.
+    while peek(i.lines.mail) != 0 {
+        Ev.loop_stop(Obj { raw: peek(i.lines.status) })
+        let _ = Ev.usleep(100)
+    }
+}
+
+pub fn input_stop(move i: Input) needs { Ev } {
+    deliver(i, STOP)
+    let Input { lines, thread } = move i
+    let _ = Ev.join(thread, 0)
+    Ev.release(Obj { raw: peek(lines.status) })
+    free_lines(move lines)
+}

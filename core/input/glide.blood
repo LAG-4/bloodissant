@@ -79,3 +79,115 @@ pub fn Axis.advance(mut a: Axis, elapsed: f64, response: i64, coast: i64) -> f64
     a.remaining -= d
     d
 }
+
+/// Glide settings; `step` 0 is off.
+@derive(Copy, Eq, Show)
+pub struct Feel { pub step: i64 = 0, pub response: i64 = 65, pub coast: i64 = 0 }
+
+/// One wheel tick as the glide should spend it.
+@derive(Copy, Eq, Show)
+pub struct Tick { pub v: f64, pub h: f64, pub flags: u64, pub sideways: bool, pub continuous: bool }
+
+@derive(Copy, Eq, Show)
+pub enum Plan {
+    /// Ends the glide; the tick takes the ordinary wheel path.
+    Raw
+    /// No distance: the tick takes the ordinary path and the glide goes on.
+    Leave
+    Go { tick: Tick }
+}
+
+/// The glide swallows the tick before the wheel rules see it, so direction, linear lines and speed are applied
+/// here with the same exceptions they have there.
+pub fn plan(w: core.wheel.Wheel, p: core.wheel.Prefs, step: i64, spot: core.wheel.Spot) -> Plan {
+    if spot.own_window { return .Raw }
+    let directs = p.directs() && !spot.no_direction
+    if directs && core.wheel.held(p.zoom, w.flags) && (w.v.moves() || w.h.moves()) { return .Raw }
+    let key: Option<core.wheel.Key> = if directs { p.sideways } else { .None }
+    let fast = core.wheel.fast_key(w, p, spot, key)
+    let now = w
+    let sideways = if key is .Some(k) { core.wheel.redirect(mut now, k) } else { false }
+    let flags = if fast is .Some(k) { now.flags & ~k.flag() } else { now.flags }
+    if (flags & core.wheel.CONTROL) != 0 { return .Raw }
+    let lines = if spot.no_linear { 0 } else { p.linear }
+    let v = distance(now.v, w.continuous, lines, step)
+    let h = distance(now.h, w.continuous, lines, step)
+    if !w.continuous && (flags & core.wheel.SHIFT) != 0 && v != 0.0 && h == 0.0 {
+        // The app below would send this tick sideways; a continuous glide has to do it itself.
+        h = v
+        v = 0.0
+    }
+    if v == 0.0 && h == 0.0 { return .Leave }
+    if directs && p.flip_v { v = -v }
+    if directs && p.flip_h { h = -h }
+    let times = if fast.is_some() { p.times.to_f64() } else { 1.0 }
+    .Go { tick: Tick { v: v * times, h: h * times, flags, sideways, continuous: w.continuous } }
+}
+
+/// Pixels one axis asks for. Discrete wheels count ticks; the fixed-point field carries the fractions that
+/// high-resolution ones report.
+fn distance(a: core.wheel.Axis, continuous: bool, lines: i64, step: i64) -> f64 {
+    let s = step.to_f64()
+    if continuous {
+        if lines == 0 { return continuous_distance(a.fixed, a.point.to_f64(), s) }
+        return continuous_distance(core.wheel.linear_lines(core.wheel.continuous_ticks(a.fixed, a.point.to_f64()), lines), 0.0, s)
+    }
+    if lines != 0 { return core.wheel.linear_lines(core.wheel.discrete_ticks(a), lines) * s }
+    (if a.fixed != 0.0 { a.fixed } else { a.line.to_f64() }) * s
+}
+
+/// Where the glide's events go: the window that was under the pointer at the last tick.
+@derive(Copy, Eq, Show)
+pub struct Target { pub x: f64, pub y: f64, pub pid: i64, pub window: i64 }
+/// A hand on the mouse drifts between ticks, so a tick this near in the same window extends the glide.
+const DRIFT: f64 = 24.0
+fn same_place(a: Target, b: Target) -> bool { a.pid == b.pid && a.window == b.window && std.f64.hypot(b.x - a.x, b.y - a.y) <= DRIFT }
+
+@derive(Copy)
+pub struct Glide {
+    v: Axis = Axis {}
+    h: Axis = Axis {}
+    carry_v: f64 = 0.0
+    carry_h: f64 = 0.0
+    last: Tick = Tick { v: 0.0, h: 0.0, flags: 0, sideways: false, continuous: false }
+    target: Option<Target> = .None
+}
+@derive(Copy, Eq, Show)
+pub struct Frame { pub v: i64, pub h: i64 }
+
+pub fn Glide.active(g: Glide) -> bool { g.v.remaining != 0.0 || g.h.remaining != 0.0 }
+pub fn Glide.flags(g: Glide) -> u64 { g.last.flags }
+pub fn Glide.target(g: Glide) -> Option<Target> { g.target }
+/// The flags of the last tick stay, as Vorssaint keeps them.
+pub fn Glide.stop(mut g: Glide) { g = Glide { last: g.last } }
+
+pub fn Glide.add(mut g: Glide, t: Tick, at: Target) {
+    let moved = if g.target is .Some(old) { !same_place(old, at) } else { true }
+    g.target = .Some(at)
+    // A new axis, a different kind of wheel or another window: drop the old tail instead of fighting it.
+    if moved || ((g.last.flags ^ t.flags) & core.wheel.SHIFT) != 0 || g.last.sideways != t.sideways || g.last.continuous != t.continuous {
+        g = Glide { last: g.last, target: g.target }
+    }
+    g.carry_v = carry(g.carry_v, t.v)
+    g.carry_h = carry(g.carry_h, t.h)
+    g.v.add(t.v)
+    g.h.add(t.h)
+    g.last = t
+}
+
+/// Whole pixels to post for this frame. The frame that empties the budget spends the leftover fractions too.
+pub fn Glide.frame(mut g: Glide, elapsed: f64, feel: Feel) -> Frame {
+    let v = g.v.advance(elapsed, feel.response, feel.coast)
+    let h = g.h.advance(elapsed, feel.response, feel.coast)
+    if !g.active() {
+        let f = Frame { v: field(final_pixels(v, g.carry_v)), h: field(final_pixels(h, g.carry_h)) }
+        g.stop()
+        return f
+    }
+    let a = whole_pixels(v, g.carry_v)
+    let b = whole_pixels(h, g.carry_h)
+    g.carry_v = a.carry
+    g.carry_h = b.carry
+    Frame { v: field(a.whole), h: field(b.whole) }
+}
+fn field(x: f64) -> i64 { std.f64.clamp(x, -1000000.0, 1000000.0).to_i64() }

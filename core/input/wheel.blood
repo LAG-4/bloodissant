@@ -158,11 +158,7 @@ pub struct Spot {
     pub own_window: bool = false
 }
 
-/// Whether `spot.own_window` can matter, so the window lookup is skipped for ordinary ticks.
-pub fn asks_window(w: Wheel, p: Prefs) -> bool {
-    held(p.sideways, w.flags) || held(p.zoom, w.flags) || held(p.fast, w.flags)
-}
-fn held(k: Option<Key>, flags: u64) -> bool { if k is .Some(key) { key.alone(flags) } else { false } }
+pub fn held(k: Option<Key>, flags: u64) -> bool { if k is .Some(key) { key.alone(flags) } else { false } }
 
 pub fn zoom_amount(a: Axis) -> Option<f64> {
     if a.point != 0 { return .Some(a.point.to_f64()) }
@@ -181,6 +177,13 @@ pub enum Verdict {
 @derive(Copy)
 pub struct Carry { pub v: f64 = 0.0, pub h: f64 = 0.0 }
 
+/// The speed key, when it is held and this event is its to scale. The sideways key wins on a vertical tick when
+/// both features use the same one.
+pub fn fast_key(w: Wheel, p: Prefs, spot: Spot, sideways: Option<Key>) -> Option<Key> {
+    if !held(p.fast, w.flags) || spot.no_speed || spot.own_window { return .None }
+    if w.h.moves() || (w.v.moves() && sideways != p.fast) { p.fast } else { .None }
+}
+
 /// The whole raw-wheel path for one event already known to be a local mouse wheel.
 pub fn apply(mut w: Wheel, p: Prefs, spot: Spot, mut carry: Carry) -> Verdict {
     let directs = p.directs() && !spot.no_direction
@@ -196,14 +199,11 @@ pub fn apply(mut w: Wheel, p: Prefs, spot: Spot, mut carry: Carry) -> Verdict {
         }
     }
     let sideways: Option<Key> = if directs { p.sideways } else { .None }
+    let speed_key = fast_key(w, p, spot, sideways)
     let times: i64 = 1
-    if p.fast is .Some(key) && key.alone(w.flags) && !spot.no_speed && !spot.own_window {
-        // The sideways key wins on a vertical tick when both features use the same one.
-        let free = if sideways is .Some(s) { s != key } else { true }
-        if w.h.moves() || (w.v.moves() && free) {
-            times = p.times
-            w.flags = w.flags & ~key.flag()
-        }
+    if speed_key is .Some(key) {
+        times = p.times
+        w.flags = w.flags & ~key.flag()
     }
     let control_redirects = sideways == .Some(Key.Control) && Key.Control.alone(w.flags) && w.vertical_only() && !spot.own_window
     let native_zoom = (w.flags & CONTROL) != 0 && !control_redirects
@@ -223,25 +223,6 @@ pub fn apply(mut w: Wheel, p: Prefs, spot: Spot, mut carry: Carry) -> Verdict {
         direct(mut w, directs && p.flip_v, directs && p.flip_h, times)
     }
     .Pass
-}
-
-fn code(k: Option<Key>) -> u64 {
-    if k is .Some(key) { match key { .Shift => 1, .Option => 2, .Control => 3, .Command => 4 } } else { 0 }
-}
-fn decode(n: u64) -> Option<Key> {
-    match n & 7 { 1 => .Some(.Shift), 2 => .Some(.Option), 3 => .Some(.Control), 4 => .Some(.Command), _ => .None }
-}
-/// Every setting in one word, so the main thread can hand them to the input thread with one atomic store.
-pub fn Prefs.pack(p: Prefs) -> u64 {
-    let v: u64 = if p.flip_v { 1 } else { 0 }
-    let h: u64 = if p.flip_h { 2 } else { 0 }
-    v | h | code(p.sideways) << 2 | code(p.zoom) << 5 | code(p.fast) << 8 | p.linear.to_u64() << 12 | p.times.to_u64() << 16
-}
-pub fn Prefs.unpack(n: u64) -> Prefs {
-    Prefs {
-        flip_v: (n & 1) != 0, flip_h: (n & 2) != 0, sideways: decode(n >> 2), zoom: decode(n >> 5), fast: decode(n >> 8)
-        linear: ((n >> 12) & 15).to_i64(), times: ((n >> 16) & 15).to_i64()
-    }
 }
 
 /// A pinch in progress. AppKit latches a gesture to the view it began over, so moving the pointer or changing

@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed.
+**Working** means you can use it from the menu, with the gaps listed. No feature has its settings window yet.
 
 ## Windows and Dock
 
@@ -21,19 +21,19 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `scrollInverter` | Working. Missing: app exceptions, skipping our own windows |
-| `scrollHorizontal` | Working. Missing: app exceptions, skipping our own windows |
-| `scrollZoom` | Working. Missing: app exceptions, skipping our own windows |
+| `scrollInverter` | Working |
+| `scrollHorizontal` | Working |
+| `scrollZoom` | Working |
 | `focusFollowsMouse` | Not started |
-| `smoothScroll` | Glide math ported, not compared yet |
-| `linearScroll` | Working. Missing: app exceptions, skipping our own windows |
-| `scrollSpeed` | Working. Missing: app exceptions, skipping our own windows |
+| `smoothScroll` | Working |
+| `linearScroll` | Working |
+| `scrollSpeed` | Working |
 | `mouseAcceleration` | Not started |
 | `mouseNavigation` | Not started |
 | `mouseButtonShortcuts` | Not started |
 | `middleClick` | Not started |
-| `mouseClickDebounce` | Not started |
-| `keyboardDebounce` | Not started |
+| `mouseClickDebounce` | Working |
+| `keyboardDebounce` | Working. Per-key windows are read but have no editor |
 | `textSnippets` | Not started |
 | `superKey` | Not started |
 | `quitWindowProtection` | Not started |

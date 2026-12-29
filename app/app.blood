@@ -1,131 +1,233 @@
-/// The menu bar app: one menu, and the input features its settings turn on.
+/// The menu bar app: one menu, and the features its settings turn on.
 namespace app
 
 extern service Hooks {
     @c_symbol("bl_choose") fn choose() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
+    @c_symbol("bl_open") fn open() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
+    @c_symbol("bl_poll") fn poll() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
+    @c_symbol("bl_running") fn running() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj, mac.Obj, mac.Obj, u64) -> ()>;
+    @c_symbol("bl_event") fn event() -> std.ffi.CFn<fn(mac.Obj, mac.Sel, mac.Obj) -> ()>;
 }
 
-const TAG_QUIT: i64 = 1
-const TAG_TRUST: i64 = 2
-const TAG_TOGGLE: i64 = 100
-/// A choice's tag is this plus its index times 100, plus the option.
-const TAG_CHOICE: i64 = 1000
-
 linear struct App {
-    item: mac.Obj
+    menu: mac.Obj
     target: mac.Obj
-    wheel: Option<mac.WheelHandle>
+    input: Option<mac.Input>
+    /// Looks for a permission change or a refused tap. Runs only while one of those is awaited.
+    timer: mac.Obj
+    timer_s: f64
+    /// False while another user's session is on screen; the taps are handed back until it returns.
+    here: bool
+    trusted: bool
 }
 
 fn option_title(v: core.settings.Values, i: u64) -> str {
-    match v { .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, .. } => "${lo + i.to_i64()}" }
+    match v { .Keys { keys, .. } => core.settings.key_title(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
 }
 fn option_count(v: core.settings.Values) -> u64 {
-    match v { .Keys { keys, .. } => keys.len(), .Range { lo, hi, .. } => (hi - lo + 1).to_u64() }
+    match v { .Keys { keys, .. } => keys.len(), .Range { lo, hi, by, .. } => ((hi - lo) / by + 1).to_u64() }
+}
+fn option_value(v: core.settings.Values, i: u64) -> str {
+    match v { .Keys { keys, .. } => core.settings.key_name(keys[i]), .Range { lo, by, .. } => "${lo + i.to_i64() * by}" }
 }
 
-fn build_menu(a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
-    let m = mac.menu("Bloodissant")
-    if !mac.trusted() {
-        let _ = mac.menu_item(m, "Allow Accessibility to use these features…", a.target, TAG_TRUST, false)
-        mac.menu_line(m)
-    }
-    let choices = core.settings.scroll_choices()
-    let i: i64 = 0
-    for t in core.settings.scroll_toggles() {
+fn fill_group(m: mac.Obj, target: mac.Obj, g: core.settings.Group, running: Vec<mac.App>) needs { mac.Rt, core.settings.Store } {
+    for t in g.toggles {
         let on = core.settings.on(t.key)
-        let _ = mac.menu_item(m, t.title, a.target, TAG_TOGGLE + i, on)
-        let c: u64 = 0
-        while c < choices.len() {
-            if on && choices[c].owner == t.key {
-                let now = core.settings.chosen(choices[c])
-                let head = mac.menu_item(m, "    ${choices[c].title}", mac.NIL, 0, false)
-                let sub = mac.menu(choices[c].title)
-                for o in 0..option_count(choices[c].values) {
-                    let _ = mac.menu_item(sub, option_title(choices[c].values, o), a.target, TAG_CHOICE + c.to_i64() * 100 + o.to_i64(), now == .Some(o))
-                }
-                mac.menu_sub(head, sub)
+        let _ = mac.menu_item(m, t.title, target, "toggle|${t.key}", on)
+        if !on { continue }
+        for c in core.settings.choices() {
+            if c.owner != t.key { continue }
+            let now = core.settings.chosen(c)
+            let sub = mac.menu(c.title)
+            for o in 0..option_count(c.values) {
+                let _ = mac.menu_item(sub, option_title(c.values, o), target, "set|${c.key}|${option_value(c.values, o)}", now == .Some(o))
             }
-            c += 1
+            mac.menu_sub(mac.menu_item(m, "    ${c.title}", mac.NIL, "", false), sub)
         }
-        i += 1
+        if t.skip != "" { fill_skips(m, target, t.skip, running) }
     }
-    mac.menu_line(m)
-    let _ = mac.menu_item(m, "Quit Bloodissant", a.target, TAG_QUIT, false)
-    mac.set_menu(a.item, m)
 }
 
-/// Starts, updates or stops the input taps to match the settings.
-fn sync(mut a: App) needs { mac.Ev, core.settings.Store } {
-    let p = core.settings.wheel()
-    let want = p.wanted() && mac.trusted()
-    let old = std.mem.replace(mut a.wheel, .None)
-    let next: Option<mac.WheelHandle> = match move old {
-        .Some(h) => if want {
-            h.set(p)
-            .Some(h)
+/// Every listed app, open or not, then the other open ones.
+fn fill_skips(m: mac.Obj, target: mac.Obj, key: str, running: Vec<mac.App>) needs { mac.Rt, core.settings.Store } {
+    let listed = core.settings.Store.list(key)
+    let sub = mac.menu("Leave these apps alone")
+    for id in listed {
+        let name = id.clone()
+        for a in running { if a.id == id { name = a.name.clone() } }
+        let _ = mac.menu_item(sub, name, target, "skip|$key|$id", true)
+    }
+    for a in running { if !listed.contains(a.id) { let _ = mac.menu_item(sub, a.name, target, "skip|$key|${a.id}", false) } }
+    mac.menu_sub(mac.menu_item(m, "    Leave these apps alone", mac.NIL, "", false), sub)
+}
+
+fn fill_menu(a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
+    mac.menu_clear(a.menu)
+    if !mac.trusted() {
+        let _ = mac.menu_item(a.menu, "Allow Accessibility to use these features…", a.target, "trust", false)
+        mac.menu_line(a.menu)
+    }
+    let running = mac.regular_apps()
+    for g in core.settings.groups() {
+        let sub = mac.menu(g.title)
+        fill_group(sub, a.target, g, running)
+        mac.menu_sub(mac.menu_item(a.menu, g.title, mac.NIL, "", false), sub)
+    }
+    mac.menu_line(a.menu)
+    let _ = mac.menu_item(a.menu, "Quit Bloodissant", a.target, "quit", false)
+}
+
+/// Whether any feature has an app to leave alone.
+fn any_listed() -> bool needs { core.settings.Store } {
+    for g in core.settings.groups() { for t in g.toggles { if t.skip != "" && !core.settings.Store.list(t.skip).is_empty() { return true } } }
+    false
+}
+
+fn config() -> mac.Config needs { mac.Rt, core.settings.Store } {
+    let running: Vec<core.apps.Running> = if any_listed() { mac.running() } else { [] }
+    mac.Config {
+        wheel: core.settings.wheel(), glide: core.settings.feel()
+        click_ms: core.settings.click_ms(), key_ms: core.settings.key_ms(), skip: core.settings.skips(running)
+    }
+}
+
+/// Starts, updates or stops the input thread to match the settings, the permission and the session.
+fn sync(mut a: App) needs { mac.Rt, mac.Ev, core.settings.Store } {
+    let c = config()
+    let wanted = c.wanted()
+    a.trusted = mac.trusted()
+    let run = wanted && a.trusted && a.here
+    let old = std.mem.replace(mut a.input, .None)
+    let next: Option<mac.Input> = match move old {
+        .Some(i) => if run {
+            i.set(move c)
+            .Some(i)
         } else {
-            mac.wheel_stop(move h)
+            mac.input_stop(move i)
             .None
         }
-        .None => if want { mac.wheel_start(p) } else { .None }
+        .None => if run { mac.input_start(move c) } else { .None }
     }
-    stop_wheel(std.mem.replace(mut a.wheel, move next))
+    stop_input(std.mem.replace(mut a.input, move next))
+    let broken = if a.input is .Some(i) { i.broken() } else { run }
+    // Waiting for a grant needs a quick look; keeping one needs a rare one, and nothing on needs none.
+    watch(mut a, if !wanted || !a.here { 0.0 } else if a.trusted && !broken { 60.0 } else { 2.5 })
 }
 
-fn stop_wheel(move w: Option<mac.WheelHandle>) needs { mac.Ev } {
-    if move w is .Some(h) { mac.wheel_stop(move h) }
+fn watch(mut a: App, seconds: f64) needs { mac.Rt } {
+    if a.timer_s == seconds { return }
+    mac.timer_stop(a.timer)
+    a.timer = if seconds > 0.0 { mac.every(seconds, seconds / 5.0, a.target, c"poll:") } else { mac.NIL }
+    a.timer_s = seconds
 }
 
-fn act(mut a: App, tag: i64) needs { mac.Rt, mac.Ev, core.settings.Store } {
-    if tag == TAG_TRUST { let _ = mac.ask_trust() }
-    if tag >= TAG_CHOICE {
-        let choices = core.settings.scroll_choices()
-        let c = ((tag - TAG_CHOICE) / 100).to_u64()
-        let o = ((tag - TAG_CHOICE) % 100).to_u64()
-        match choices[c].values {
-            .Keys { keys, .. } => mac.save_text(choices[c].key, core.settings.key_name(keys[o]))
-            .Range { lo, .. } => mac.save_int(choices[c].key, lo + o.to_i64())
-        }
-    } else if tag >= TAG_TOGGLE {
-        let t = core.settings.scroll_toggles()[(tag - TAG_TOGGLE).to_u64()]
-        mac.save_flag(t.key, !core.settings.on(t.key))
+fn stop_input(move w: Option<mac.Input>) needs { mac.Ev } {
+    if move w is .Some(i) { mac.input_stop(move i) }
+}
+
+fn act(command: str) needs { mac.Rt, mac.Ev, core.settings.Store } {
+    let f = command.split("|")
+    if f[0] == "trust" { let _ = mac.ask_trust() }
+    if f[0] == "toggle" { mac.save_flag(f[1], !core.settings.on(f[1])) }
+    if f[0] == "set" {
+        let n: Option<i64> = try std.num.parse_i64(f[2])
+        if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], f[2]) }
     }
-    sync(mut a)
-    build_menu(a)
+    if f[0] == "skip" {
+        let list = core.settings.Store.list(f[1])
+        let kept: Vec<str> = []
+        for id in list { if id != f[2] { kept.push(id.clone()) } }
+        if kept.len() == list.len() { kept.push(f[2].clone()) }
+        mac.save_list(f[1], kept)
+    }
 }
 
 @c_fn("bl_choose")
 pub fn choose(this: mac.Obj, _cmd: mac.Sel, sender: mac.Obj) {
     provide { mac.Rt, mac.Ev, mac.Defaults } {
         let id = mac.state_of(this)
-        let tag = mac.tag(sender)
+        let command = mac.command_of(sender)
         let a = std.hot.box_take<App>(id)
-        if tag == TAG_QUIT {
-            // Hand the taps back before the process goes, so no wheel event waits on them.
-            stop_wheel(std.mem.replace(mut a.wheel, .None))
+        if command == "quit" {
+            // Hand the taps back before the process goes, so no event waits on them.
+            stop_input(std.mem.replace(mut a.input, .None))
         } else {
-            act(mut a, tag)
+            act(command)
+            sync(mut a)
         }
         std.hot.box_put<App>(id, move a)
-        if tag == TAG_QUIT { mac.quit() }
+        if command == "quit" { mac.quit() }
+    }
+}
+
+@c_fn("bl_open")
+pub fn open(this: mac.Obj, _cmd: mac.Sel, _menu: mac.Obj) {
+    provide { mac.Rt, mac.Ev, mac.Defaults } { std.hot.with_box<App, ()>(mac.state_of(this), { a => fill_menu(a) }) }
+}
+
+@c_fn("bl_poll")
+pub fn poll(this: mac.Obj, _cmd: mac.Sel, _timer: mac.Obj) {
+    provide { mac.Rt, mac.Ev, mac.Defaults } {
+        let id = mac.state_of(this)
+        let a = std.hot.box_take<App>(id)
+        let broken = if a.input is .Some(i) { i.broken() } else { true }
+        if broken || mac.trusted() != a.trusted { sync(mut a) }
+        std.hot.box_put<App>(id, move a)
+    }
+}
+
+@c_fn("bl_running")
+pub fn running_changed(this: mac.Obj, _cmd: mac.Sel, _path: mac.Obj, _of: mac.Obj, _change: mac.Obj, _context: u64) {
+    provide { mac.Rt, mac.Ev, mac.Defaults } {
+        // Only the exception lists care who is running.
+        if !any_listed() { return }
+        let id = mac.state_of(this)
+        let a = std.hot.box_take<App>(id)
+        sync(mut a)
+        std.hot.box_put<App>(id, move a)
+    }
+}
+
+/// The session changed hands or the Mac is about to sleep. A sync also ends a glide.
+@c_fn("bl_event")
+pub fn event(this: mac.Obj, _cmd: mac.Sel, note: mac.Obj) {
+    provide { mac.Rt, mac.Ev, mac.Defaults } {
+        let id = mac.state_of(this)
+        let name = mac.notification_name(note)
+        let a = std.hot.box_take<App>(id)
+        if name == "NSWorkspaceSessionDidResignActiveNotification" { a.here = false }
+        if name == "NSWorkspaceSessionDidBecomeActiveNotification" { a.here = true }
+        sync(mut a)
+        std.hot.box_put<App>(id, move a)
     }
 }
 
 pub fn main() {
     provide { mac.Rt, mac.Ev, mac.Defaults, Hooks } {
         let _ = mac.shared_app()
-        let a = App { item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, wheel: .None }
+        let menu = mac.menu("Bloodissant")
+        let a = App { menu, target: mac.NIL, input: .None, timer: mac.NIL, timer_s: 0.0, here: true, trusted: false }
         let id: u64 = match std.hot.try_box_new<App>(move a) { .Ok(id) => id, .Err(b) => {
-            let App { wheel, .. } = move b
-            stop_wheel(move wheel)
+            let App { input, .. } = move b
+            stop_input(move input)
             return
         } }
-        let t = mac.target(c"BLTarget", c"choose:", Hooks.choose(), id)
+        let t = mac.target(c"BLTarget", [
+            mac.Method { name: c"choose:", f: Hooks.choose() }
+            mac.Method { name: c"menuNeedsUpdate:", f: Hooks.open() }
+            mac.Method { name: c"poll:", f: Hooks.poll() }
+            mac.Method { name: c"event:", f: Hooks.event() }
+        ], Hooks.running(), id)
+        mac.menu_delegate(menu, t)
+        mac.set_menu(mac.status_item("drop.fill", "Bloodissant"), menu)
+        for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep"] {
+            mac.on_workspace("NSWorkspace${n}Notification", t, c"event:")
+        }
+        mac.on_running(t)
         let b = std.hot.box_take<App>(id)
         b.target = t
         sync(mut b)
-        build_menu(b)
         std.hot.box_put<App>(id, move b)
         mac.run_app(1)
     }

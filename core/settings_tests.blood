@@ -4,11 +4,30 @@ layer Fixed(m: view Map<str, str>): Store {
     fn flag(key: str) -> Option<bool> { if m.get_view(key) is .Some(v) { .Some(v == "1") } else { .None } }
     fn int(key: str) -> Option<i64> { if m.get_view(key) is .Some(v) { .Some(std.num.parse_i64(v) ?? 0) } else { .None } }
     fn text(key: str) -> Option<str> { m.lookup(key) }
+    fn list(key: str) -> Vec<str> { if m.lookup(key) is .Some(v) { v.clone().split(",") } else { [] } }
 }
 
 test "nothing runs until it is turned on" {
     let m: Map<str, str> = Map.new()
     provide { Fixed(m) } { assert !wheel().wanted() }
+}
+
+test "an app list holds only while its feature is on" {
+    let m: Map<str, str> = Map.new()
+    m.insert("smoothScrollExceptions", "com.a,/usr/bin/java,com.apple.launchpad.launcher")
+    let apps: Vec<core.apps.Running> = [
+        core.apps.Running { pid: 7, names: ["com.b", "com.a"], path: "/Applications/A.app/Contents/Helpers/B" }
+        core.apps.Running { pid: 8, names: [], path: "/usr/bin/java" }
+        core.apps.Running { pid: 9, names: ["com.apple.dock"], path: "/d" }
+        core.apps.Running { pid: 10, names: ["com.c"], path: "/c" }
+    ]
+    provide { Fixed(m) } { assert skips(apps).smooth.ids.is_empty() }
+    m.insert("smoothScrollEnabled", "1")
+    provide { Fixed(m) } {
+        let s = skips(apps)
+        assert s.smooth.ids == [7, 8, 9] && s.linear.ids.is_empty()
+        assert s.smooth.has(7, 0) && s.smooth.has(0, 9) && !s.smooth.has(0, 10)
+    }
 }
 
 test "defaults and bad values match Vorssaint" {

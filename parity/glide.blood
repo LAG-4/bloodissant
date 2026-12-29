@@ -1,0 +1,52 @@
+namespace parity
+
+pub fn glide(text: str) -> u64 needs { std.sys.Stdio } {
+    let g = core.glide.Glide {}
+    let bad: u64 = 0
+    let n: u64 = 0
+    let frames: u64 = 0
+    // Blood's `exp` and Apple's can differ in the last bit, which now and then moves one pixel to the frame before
+    // or after. The running totals may never be more than that pixel apart.
+    let early: u64 = 0
+    let off_v: i64 = 0
+    let off_h: i64 = 0
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f.len() < 28 { continue }
+        n += 1
+        let step = core.glide.step(int(f, 20))
+        let got = match core.glide.plan(wheel(f), prefs(f), step, spot(f)) {
+            .Raw => {
+                g.stop()
+                "R"
+            }
+            .Leave => "L"
+            .Go { tick } => {
+                g.add(tick, core.glide.Target { x: int(f, 21).to_f64(), y: 100.0, pid: int(f, 22), window: int(f, 23) })
+                "G"
+            }
+        }
+        let ok = got == f[24] && g.flags() == int(f, 25).to_u64()
+        let feel = core.glide.Feel { step, response: int(f, 26), coast: int(f, 27) }
+        if !g.active() {
+            off_v = 0
+            off_h = 0
+        }
+        let i: u64 = 28
+        while i + 2 < f.len() {
+            frames += 1
+            let frame = g.frame(real(f[i]), feel)
+            off_v += frame.v - int(f, i + 1)
+            off_h += frame.h - int(f, i + 2)
+            if off_v * off_v > 1 || off_h * off_h > 1 { ok = false }
+            if frame.v != int(f, i + 1) || frame.h != int(f, i + 2) { early += 1 }
+            i += 3
+        }
+        if !ok {
+            bad += 1
+            if bad <= 5 { std.sys.Stdio.eprintln("case $n: $line\n  got $got flags=${g.flags()}") }
+        }
+    }
+    std.sys.Stdio.eprintln("glide: $n ticks, $frames frames, $bad ticks differ; $early frames one pixel early or late")
+    if frames == 0 { 1 } else { bad }
+}

@@ -4,23 +4,25 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 [Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: the app contains no Swift
 or Objective-C. The only Swift here is the [test oracle](docs/PARITY.md), which runs Vorssaint's code to compare results.
 
-> **Early work in progress.** Five mouse wheel features work today, out of 81 in the original. For a complete app, use
+> **Early work in progress.** Eight mouse and keyboard features work today, out of 81 in the original. For a complete app, use
 > Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Credits and license](NOTICE.md)
 
 ## What works
 
-Everything is in the menu bar item, and all of it leaves the trackpad alone.
+Everything is in the menu bar item. The wheel features leave the trackpad alone, and most can skip apps you choose.
 
+- **Smooth scrolling** with adjustable distance, response and coast
 - **Invert scrolling** vertically, horizontally or both
 - **Linear scrolling**: the same number of lines per notch, however fast the wheel spins
 - **Scroll sideways** while holding a key
 - **Scroll faster** while holding a key, 2 to 15 times
 - **Pinch Zoom** with a key and the wheel
+- **Ignore accidental double clicks and repeated keys** from worn mice and keyboards
 
 They need Accessibility permission, which the menu asks for. Quit Vorssaint first, or both apps will change the same
-wheel events.
+events.
 
 ## Build
 

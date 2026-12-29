@@ -1,11 +1,5 @@
 namespace core.wheel
 
-test "settings survive packing" {
-    let p = Prefs { flip_v: true, flip_h: true, sideways: .Some(.Command), zoom: .Some(.Control), linear: 10, fast: .Some(.Shift), times: 15 }
-    assert Prefs.unpack(p.pack()) == p
-    assert Prefs.unpack(Prefs {}.pack()) == Prefs {}
-}
-
 test "a pinch restarts when the pointer or the key changes" {
     let p = Pinch {}
     assert p.at(.Option, 1.0, 1.0) == PinchStep { ends: false, begins: true }

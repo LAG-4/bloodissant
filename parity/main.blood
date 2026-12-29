@@ -5,7 +5,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         let a = std.os.args()
         if a.len() == 2 && a[0] == "scroll" { return if scroll(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "debounce" { return if debounce(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
-        std.sys.Stdio.eprintln("usage: parity scroll|debounce FILE")
+        if a.len() == 2 && a[0] == "glide" { return if glide(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
+        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce FILE")
         2
     }
 }

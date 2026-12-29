@@ -15,6 +15,17 @@ fn same(a: core.wheel.Axis, b: core.wheel.Axis) -> bool {
     a.line == b.line && a.point == b.point && stored(a.fixed) == b.fixed
 }
 
+fn wheel(f: Vec<str>) -> core.wheel.Wheel { core.wheel.Wheel { continuous: int(f, 0) == 1, v: axis(f, 1), h: axis(f, 4), flags: int(f, 7).to_u64() } }
+fn prefs(f: Vec<str>) -> core.wheel.Prefs {
+    core.wheel.Prefs {
+        flip_v: int(f, 8) == 1, flip_h: int(f, 9) == 1, sideways: key(int(f, 10)), zoom: key(int(f, 11)), fast: key(int(f, 12))
+        times: core.wheel.speed(int(f, 13)), linear: if int(f, 14) == 1 { core.wheel.lines(int(f, 15)) } else { 0 }
+    }
+}
+fn spot(f: Vec<str>) -> core.wheel.Spot {
+    core.wheel.Spot { no_direction: int(f, 16) == 1, no_linear: int(f, 17) == 1, no_speed: int(f, 18) == 1, own_window: int(f, 19) == 1 }
+}
+
 pub fn scroll(text: str) -> u64 needs { std.sys.Stdio } {
     let bad: u64 = 0
     let n: u64 = 0
@@ -23,12 +34,9 @@ pub fn scroll(text: str) -> u64 needs { std.sys.Stdio } {
         let f = line.split(" ")
         if f.len() < 30 { continue }
         n += 1
-        let w = core.wheel.Wheel { continuous: int(f, 0) == 1, v: axis(f, 1), h: axis(f, 4), flags: int(f, 7).to_u64() }
-        let p = core.wheel.Prefs {
-            flip_v: int(f, 8) == 1, flip_h: int(f, 9) == 1, sideways: key(int(f, 10)), zoom: key(int(f, 11)), fast: key(int(f, 12))
-            times: core.wheel.speed(int(f, 13)), linear: if int(f, 14) == 1 { core.wheel.lines(int(f, 15)) } else { 0 }
-        }
-        let spot = core.wheel.Spot { no_direction: int(f, 16) == 1, no_linear: int(f, 17) == 1, no_speed: int(f, 18) == 1, own_window: int(f, 19) == 1 }
+        let w = wheel(f)
+        let p = prefs(f)
+        let spot = spot(f)
         let verdict = core.wheel.apply(mut w, p, spot, mut carry)
         let want = f[20].clone()
         let ok = match verdict {

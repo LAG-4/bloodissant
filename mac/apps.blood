@@ -1,0 +1,50 @@
+/// Running apps.
+namespace mac
+
+pub fn workspace() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSWorkspace"), Rt.sel(c"sharedWorkspace")) }
+
+/// A file URL's path with links followed.
+pub fn real_path(url: Obj) -> str needs { Rt } { text(Rt.o(Rt.o(url, Rt.sel(c"URLByResolvingSymlinksInPath")), Rt.sel(c"path"))) }
+
+/// Every running app with the names the exception lists may use. A helper also answers to the apps it ships inside.
+pub fn running() -> Vec<core.apps.Running> needs { Rt } {
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    let out: Vec<core.apps.Running> = []
+    for i in 0..count(list) {
+        let app = at(list, i)
+        let path = real_path(Rt.o(app, Rt.sel(c"executableURL")))
+        let names: Vec<str> = []
+        let own = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
+        if own != "" { names.push(own) }
+        let from: u64 = 0
+        loop {
+            let hit: Option<u64> = try path[from..path.len()].find(".app/")
+            let n = if hit is .Some(k) { k } else { break }
+            let end = from + n + 4
+            let id = text(Rt.o(Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns(path[0..end])), Rt.sel(c"bundleIdentifier")))
+            if id != "" && !names.contains(id) { names.push(id) }
+            from = end
+            continue
+        }
+        out.push(core.apps.Running { pid: Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64(), names, path })
+    }
+    out
+}
+
+/// An app that has windows and a Dock icon, for menus that let the user pick one.
+pub struct App { pub id: str, pub name: str, pub pid: i64 }
+pub fn regular_apps() -> Vec<App> needs { Rt } {
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    let out: Vec<App> = []
+    for i in 0..count(list) {
+        let app = at(list, i)
+        if Rt.i(app, Rt.sel(c"activationPolicy")) != 0 { continue }
+        let id = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
+        out.push(App {
+            id: if id != "" { id } else { real_path(Rt.o(app, Rt.sel(c"executableURL"))) }
+            name: text(Rt.o(app, Rt.sel(c"localizedName")))
+            pid: Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64()
+        })
+    }
+    out
+}

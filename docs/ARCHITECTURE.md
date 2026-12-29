@@ -15,9 +15,23 @@ Blood's own `objc` package can't be used as a downloaded dependency in 0.0.23: t
 
 ## Input
 
-Wheel events are handled on their own thread, so scrolling never waits for the interface. When a setting changes, the
-main thread packs all of them into one 64-bit word and stores it atomically. The tap loads that word once per event and
-reads no preferences, takes no lock and allocates nothing in the rules. Vorssaint reads its preferences on every event.
+Every event tap lives on one thread, so scrolling and typing never wait for the interface and the taps share state
+without locks. When a setting or the list of running apps changes, the main thread boxes a new `Config` and waits for
+the input thread to copy it in. Handling an event reads no preferences and takes no lock. Vorssaint reads its
+preferences on every wheel event and guards shared state with locks.
 
-A second tap notes what arrives at the hardware stage. Scrolling that enters later comes from Screen Sharing or VNC and
-is left as it is.
+| Tap | Stage | Job |
+|---|---|---|
+| Scroll | Annotated | Wheel rules and smooth scrolling |
+| Scroll note | Hardware | Remembers what came from hardware. Scrolling that enters later comes from Screen Sharing or VNC and is left as it is |
+| Clicks and keys | Hardware | Filters worn buttons and keys |
+
+Taps exist only while a feature needs them, and the thread only while a tap does.
+
+At the annotated stage macOS has already decided which app gets a scroll event. The port reads that answer to apply
+app exceptions and to skip its own windows. Vorssaint reads it for smooth scrolling and otherwise searches the window
+list, which its own comments put at about 190 µs, caching the result for half a second.
+
+Smooth scrolling runs on the same thread: the run loop sleeps until the next frame is due on the display under the
+pointer. Vorssaint uses a display link on the main thread, which follows the display's refresh exactly but waits
+whenever the interface is busy.

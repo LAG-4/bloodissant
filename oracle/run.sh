@@ -11,14 +11,17 @@ mkdir -p build/oracle
 # The areas don't depend on each other, so they compile at the same time.
 swiftc -O oracle/scroll/main.swift "$src"/{ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift -o build/oracle/scroll &
 scroll=$!
+swiftc -O oracle/glide/main.swift "$src"/{ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift -o build/oracle/glide &
+glide=$!
 swiftc -O oracle/debounce/main.swift "$src"/MouseClickDebounce/MouseClickDebounceSupport.swift "$src"/KeyboardDebounce/KeyboardDebounceSupport.swift -o build/oracle/debounce &
 debounce=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
+wait $glide
 wait $debounce
 
 failed=0
-for area in scroll debounce; do
+for area in scroll glide debounce; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

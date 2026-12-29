@@ -14,6 +14,7 @@ pub extern service Rt {
     fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName";
     fn cls(name: std.ffi.CStr) -> Obj = "objc_getClass";
     fn alloc_class(sup: Obj, name: std.ffi.CStr, extra: u64) -> Obj = "objc_allocateClassPair";
+    fn add_observer(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
     fn register_class(c: Obj) -> () = "objc_registerClassPair";
     fn add_method(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
     /// Policy 0 stores the word as it is, which is how a callback finds its state from `self`.
@@ -29,11 +30,15 @@ pub extern service Rt {
     fn v(r: Obj, s: Sel) -> () = "objc_msgSend";
     fn v_o(r: Obj, s: Sel, a: Obj) -> () = "objc_msgSend";
     fn v_i(r: Obj, s: Sel, a: i64) -> () = "objc_msgSend";
+    fn v_f(r: Obj, s: Sel, a: f64) -> () = "objc_msgSend";
+    fn v_osoo(r: Obj, s: Sel, a: Obj, b: Sel, c: Obj, d: Obj) -> () = "objc_msgSend";
+    fn v_ooiu(r: Obj, s: Sel, a: Obj, b: Obj, c: i64, d: u64) -> () = "objc_msgSend";
     fn v_b(r: Obj, s: Sel, a: bool) -> () = "objc_msgSend";
     fn v_oo(r: Obj, s: Sel, a: Obj, b: Obj) -> () = "objc_msgSend";
     fn v_bo(r: Obj, s: Sel, a: bool, b: Obj) -> () = "objc_msgSend";
     fn v_io(r: Obj, s: Sel, a: i64, b: Obj) -> () = "objc_msgSend";
     fn i(r: Obj, s: Sel) -> i64 = "objc_msgSend";
+    fn i32(r: Obj, s: Sel) -> i32 = "objc_msgSend";
     fn i_o(r: Obj, s: Sel, a: Obj) -> i64 = "objc_msgSend";
     fn b_i(r: Obj, s: Sel, a: i64) -> bool = "objc_msgSend";
     fn b_o(r: Obj, s: Sel, a: Obj) -> bool = "objc_msgSend";

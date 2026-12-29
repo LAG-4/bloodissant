@@ -6,32 +6,50 @@ pub service Store {
     fn flag(key: str) -> Option<bool>;
     fn int(key: str) -> Option<i64>;
     fn text(key: str) -> Option<str>;
+    fn list(key: str) -> Vec<str>;
 }
 
 pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? false }
 
-pub struct Toggle { pub key: str, pub title: str }
-pub enum Values { Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, Range { lo: i64, hi: i64, default: i64 } }
+/// A switch. `skip` names its list of apps to leave alone, when it has one.
+pub struct Toggle { pub key: str, pub title: str, pub skip: str = "" }
+pub struct Group { pub title: str, pub toggles: Vec<Toggle> }
+pub enum Values { Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, Range { lo: i64, hi: i64, by: i64, default: i64 } }
 /// A setting with a value, shown as a submenu under the toggle it belongs to.
 pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
 
-pub fn scroll_toggles() -> Vec<Toggle> {
+pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }] }
+
+fn worn_toggles() -> Vec<Toggle> {
     [
-        Toggle { key: "scrollInverterEnabled", title: "Invert vertical scrolling" }
+        Toggle { key: "mouseClickDebounceEnabled", title: "Ignore accidental double clicks" }
+        Toggle { key: "keyboardDebounceEnabled", title: "Ignore repeated keys" }
+    ]
+}
+
+fn wheel_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "smoothScrollEnabled", title: "Smooth scrolling", skip: "smoothScrollExceptions" }
+        Toggle { key: "scrollInverterEnabled", title: "Invert vertical scrolling", skip: "scrollInverterExceptions" }
         Toggle { key: "scrollInverterHorizontalEnabled", title: "Invert horizontal scrolling" }
-        Toggle { key: "linearScrollEnabled", title: "Linear scrolling" }
+        Toggle { key: "linearScrollEnabled", title: "Linear scrolling", skip: "linearScrollExceptions" }
         Toggle { key: "scrollHorizontalEnabled", title: "Scroll sideways while holding a key" }
-        Toggle { key: "scrollSpeedEnabled", title: "Scroll faster while holding a key" }
+        Toggle { key: "scrollSpeedEnabled", title: "Scroll faster while holding a key", skip: "scrollSpeedExceptions" }
         Toggle { key: "pinchZoomEnabled", title: "Pinch Zoom" }
     ]
 }
 
-pub fn scroll_choices() -> Vec<Choice> {
+pub fn choices() -> Vec<Choice> {
     [
-        Choice { key: "linearScrollLines", title: "Lines per step", owner: "linearScrollEnabled", values: .Range { lo: 1, hi: 10, default: 3 } }
+        Choice { key: "smoothScrollStep", title: "Distance", owner: "smoothScrollEnabled", values: .Range { lo: 20, hi: 100, by: 10, default: 40 } }
+        Choice { key: "smoothScrollResponse", title: "Response", owner: "smoothScrollEnabled", values: .Range { lo: 0, hi: 100, by: 5, default: 65 } }
+        Choice { key: "smoothScrollCoast", title: "Coast", owner: "smoothScrollEnabled", values: .Range { lo: 0, hi: 100, by: 10, default: 0 } }
+        Choice { key: "mouseClickDebounceWindowMs", title: "Window in milliseconds", owner: "mouseClickDebounceEnabled", values: .Range { lo: 5, hi: 100, by: 5, default: 25 } }
+        Choice { key: "keyboardDebounceWindowMs", title: "Window in milliseconds", owner: "keyboardDebounceEnabled", values: .Range { lo: 0, hi: 100, by: 5, default: 5 } }
+        Choice { key: "linearScrollLines", title: "Lines per step", owner: "linearScrollEnabled", values: .Range { lo: 1, hi: 10, by: 1, default: 3 } }
         Choice { key: "scrollHorizontalModifier", title: "Sideways key", owner: "scrollHorizontalEnabled", values: .Keys { keys: [.Shift, .Option, .Control, .Command], default: .Shift } }
         Choice { key: "scrollSpeedModifier", title: "Faster key", owner: "scrollSpeedEnabled", values: .Keys { keys: [.Shift, .Option, .Control, .Command], default: .Option } }
-        Choice { key: "scrollSpeedMultiplier", title: "Speed", owner: "scrollSpeedEnabled", values: .Range { lo: 2, hi: 15, default: 3 } }
+        Choice { key: "scrollSpeedMultiplier", title: "Speed", owner: "scrollSpeedEnabled", values: .Range { lo: 2, hi: 15, by: 1, default: 3 } }
         Choice { key: "pinchZoomModifier", title: "Zoom key", owner: "pinchZoomEnabled", values: .Keys { keys: [.Option, .Control, .Command], default: .Control } }
     ]
 }
@@ -63,15 +81,45 @@ pub fn wheel() -> core.wheel.Prefs needs { Store } {
     }
 }
 
+pub fn feel() -> core.glide.Feel needs { Store } {
+    if !on("smoothScrollEnabled") { return core.glide.Feel {} }
+    core.glide.Feel {
+        step: core.glide.step(Store.int("smoothScrollStep") ?? 0)
+        response: core.glide.percent(Store.int("smoothScrollResponse") ?? 65)
+        coast: core.glide.percent(Store.int("smoothScrollCoast") ?? 0)
+    }
+}
+pub fn click_ms() -> i64 needs { Store } {
+    if on("mouseClickDebounceEnabled") { core.debounce.click_ms(Store.int("mouseClickDebounceWindowMs") ?? core.debounce.CLICK_MS) } else { 0 }
+}
+pub fn key_ms() -> Option<[i16; 128]> needs { Store } {
+    if !on("keyboardDebounceEnabled") { return .None }
+    .Some(core.debounce.windows(Store.int("keyboardDebounceWindowMs") ?? core.debounce.KEY_MS, Store.text("keyboardDebounceKeyWindows") ?? ""))
+}
+fn listed(key: str, wanted: bool, running: Vec<core.apps.Running>) -> core.apps.Pids needs { Store } {
+    if wanted { core.apps.pids(Store.list(key), running) } else { core.apps.Pids {} }
+}
+/// The apps each wheel feature leaves alone. A feature that is off has nothing to look up.
+pub fn skips(running: Vec<core.apps.Running>) -> core.apps.Skips needs { Store } {
+    core.apps.Skips {
+        smooth: listed("smoothScrollExceptions", on("smoothScrollEnabled"), running)
+        linear: listed("linearScrollExceptions", on("linearScrollEnabled"), running)
+        speed: listed("scrollSpeedExceptions", on("scrollSpeedEnabled"), running)
+        direction: listed("scrollInverterExceptions", wheel().directs(), running)
+    }
+}
+
 pub fn key_name(k: core.wheel.Key) -> str { match k { .Shift => "shift", .Option => "option", .Control => "control", .Command => "command" } }
 pub fn key_title(k: core.wheel.Key) -> str { match k { .Shift => "Shift", .Option => "Option", .Control => "Control", .Command => "Command" } }
 
 /// Index of the option in use.
 pub fn chosen(c: Choice) -> Option<u64> needs { Store } {
     match c.values {
-        .Range { lo, hi, default } => {
-            let n = Store.int(c.key) ?? 0
-            .Some((std.num.clamp(if n == 0 { default } else { n }, lo, hi) - lo).to_u64())
+        .Range { lo, hi, by, default } => {
+            // Where 0 isn't on the scale it means "never set".
+            let n = Store.int(c.key) ?? default
+            let v = std.num.clamp(if n == 0 && lo > 0 { default } else { n }, lo, hi) - lo
+            if v % by == 0 { .Some((v / by).to_u64()) } else { .None }
         }
         .Keys { keys, default } => {
             let k: Option<core.wheel.Key> = if Store.text(c.key) is .Some(s) { core.wheel.Key.parse(s) } else { .Some(default) }

@@ -14,13 +14,37 @@ pub layer Defaults: core.settings.Store needs { Rt } {
         let v = Rt.o_o(prefs(), Rt.sel(c"stringForKey:"), ns(key))
         if v.ok() { .Some(text(v)) } else { .None }
     }
+    /// Program paths come back with links followed, the way `running` reports them.
+    fn list(key: str) -> Vec<str> {
+        let out: Vec<str> = []
+        for s in texts(Rt.o_o(prefs(), Rt.sel(c"stringArrayForKey:"), ns(key))) {
+            out.push(if s.starts_with("/") { real_path(Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"fileURLWithPath:"), ns(s))) } else { s.clone() })
+        }
+        out
+    }
 }
+
+/// An NSArray of strings as a list; nil is empty.
+pub fn texts(a: Obj) -> Vec<str> needs { Rt } {
+    let out: Vec<str> = []
+    if !a.ok() { return out }
+    for i in 0..count(a) { out.push(text(at(a, i))) }
+    out
+}
+pub fn count(a: Obj) -> i64 needs { Rt } { Rt.i(a, Rt.sel(c"count")) }
+pub fn at(a: Obj, i: i64) -> Obj needs { Rt } { Rt.o_i(a, Rt.sel(c"objectAtIndex:"), i) }
 
 fn prefs() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSUserDefaults"), Rt.sel(c"standardUserDefaults")) }
 fn is_number(v: Obj) -> bool needs { Rt } { Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSNumber")) }
 pub fn save_flag(key: str, on: bool) needs { Rt } { Rt.v_bo(prefs(), Rt.sel(c"setBool:forKey:"), on, ns(key)) }
 pub fn save_int(key: str, n: i64) needs { Rt } { Rt.v_io(prefs(), Rt.sel(c"setInteger:forKey:"), n, ns(key)) }
 pub fn save_text(key: str, s: str) needs { Rt } { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), ns(s), ns(key)) }
+
+pub fn save_list(key: str, items: Vec<str>) needs { Rt } {
+    let a = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
+    for s in items { Rt.v_o(a, Rt.sel(c"addObject:"), ns(s)) }
+    Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), a, ns(key))
+}
 
 pub fn shared_app() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSApplication"), Rt.sel(c"sharedApplication")) }
 
@@ -29,19 +53,23 @@ pub fn menu(title: str) -> Obj needs { Rt } {
     Rt.v_b(m, Rt.sel(c"setAutoenablesItems:"), false)
     Rt.o(m, Rt.sel(c"autorelease"))
 }
-pub fn menu_item(m: Obj, title: str, target: Obj, tag: i64, on: bool) -> Obj needs { Rt } {
+/// `command` comes back from `command_of` when the item is chosen. A nil target makes a plain label or a submenu head.
+pub fn menu_item(m: Obj, title: str, target: Obj, command: str, on: bool) -> Obj needs { Rt } {
     let it = Rt.o_oso(Rt.o(Rt.cls(c"NSMenuItem"), Rt.sel(c"alloc")), Rt.sel(c"initWithTitle:action:keyEquivalent:"), ns(title), if target.ok() { Rt.sel(c"choose:") } else { Sel { raw: 0 } }, ns(""))
     Rt.v_o(it, Rt.sel(c"setTarget:"), target)
-    Rt.v_i(it, Rt.sel(c"setTag:"), tag)
+    Rt.v_o(it, Rt.sel(c"setRepresentedObject:"), ns(command))
     Rt.v_i(it, Rt.sel(c"setState:"), if on { 1 } else { 0 })
     Rt.v_o(m, Rt.sel(c"addItem:"), it)
     Rt.v(it, Rt.sel(c"release"))
     it
 }
+pub fn command_of(item: Obj) -> str needs { Rt } { text(Rt.o(item, Rt.sel(c"representedObject"))) }
+pub fn menu_clear(m: Obj) needs { Rt } { Rt.v(m, Rt.sel(c"removeAllItems")) }
+/// Calls the delegate's `menuNeedsUpdate:` each time the menu is about to open.
+pub fn menu_delegate(m: Obj, d: Obj) needs { Rt } { Rt.v_o(m, Rt.sel(c"setDelegate:"), d) }
 pub fn menu_enable(it: Obj, on: bool) needs { Rt } { Rt.v_b(it, Rt.sel(c"setEnabled:"), on) }
 pub fn menu_sub(it: Obj, sub: Obj) needs { Rt } { Rt.v_o(it, Rt.sel(c"setSubmenu:"), sub) }
 pub fn menu_line(m: Obj) needs { Rt } { Rt.v_o(m, Rt.sel(c"addItem:"), Rt.o(Rt.cls(c"NSMenuItem"), Rt.sel(c"separatorItem"))) }
-pub fn tag(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"tag")) }
 
 /// A menu bar item showing an SF Symbol. It lives as long as the app.
 pub fn status_item(symbol: str, label: str) -> Obj needs { Rt } {
@@ -53,10 +81,12 @@ pub fn status_item(symbol: str, label: str) -> Obj needs { Rt } {
 }
 pub fn set_menu(item: Obj, m: Obj) needs { Rt } { Rt.v_o(item, Rt.sel(c"setMenu:"), m) }
 
-/// An object whose `name` method is a Blood function. `state` comes back from `state_of`.
-pub fn target(class: std.ffi.CStr, name: std.ffi.CStr, f: std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>, state: u64) -> Obj needs { Rt } {
+/// An object whose methods are Blood functions taking one object. `state` comes back from `state_of`.
+pub struct Method { pub name: std.ffi.CStr, pub f: std.ffi.CFn<fn(Obj, Sel, Obj) -> ()> }
+pub fn target(class: std.ffi.CStr, methods: Vec<Method>, observe: std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj, u64) -> ()>, state: u64) -> Obj needs { Rt } {
     let c = Rt.alloc_class(Rt.cls(c"NSObject"), class, 0)
-    let _ = Rt.add_method(c, Rt.sel(name), f, c"v@:@")
+    for m in methods { let _ = Rt.add_method(c, Rt.sel(m.name), m.f, c"v@:@") }
+    let _ = Rt.add_observer(c, Rt.sel(c"observeValueForKeyPath:ofObject:change:context:"), observe, c"v@:@@@^v")
     Rt.register_class(c)
     let t = Rt.o(Rt.o(c, Rt.sel(c"alloc")), Rt.sel(c"init"))
     Rt.attach(t, Rt.sel(c"bl_state"), state, 0)
@@ -78,3 +108,24 @@ pub fn run_app(policy: i64) needs { Rt } {
     Rt.v(app, Rt.sel(c"run"))
 }
 pub fn quit() needs { Rt } { Rt.v_o(shared_app(), Rt.sel(c"terminate:"), NIL) }
+
+/// Calls `method` on `target` for a workspace notification such as `NSWorkspaceDidWakeNotification`.
+pub fn on_workspace(name: str, target: Obj, method: std.ffi.CStr) needs { Rt } {
+    let ws = Rt.o(Rt.cls(c"NSWorkspace"), Rt.sel(c"sharedWorkspace"))
+    Rt.v_osoo(Rt.o(ws, Rt.sel(c"notificationCenter")), Rt.sel(c"addObserver:selector:name:object:"), target, Rt.sel(method), ns(name), NIL)
+}
+pub fn notification_name(n: Obj) -> str needs { Rt } { text(Rt.o(n, Rt.sel(c"name"))) }
+
+/// Tells `target` when the list of running apps changes. The launch notifications leave out apps without a Dock icon.
+pub fn on_running(target: Obj) needs { Rt } {
+    Rt.v_ooiu(workspace(), Rt.sel(c"addObserver:forKeyPath:options:context:"), target, ns("runningApplications"), 0, 0)
+}
+
+/// A repeating timer that also fires while a menu is open. `tolerance` lets macOS group its wakeups with others.
+pub fn every(seconds: f64, tolerance: f64, target: Obj, method: std.ffi.CStr) -> Obj needs { Rt } {
+    let t = Rt.timer(Rt.cls(c"NSTimer"), Rt.sel(c"timerWithTimeInterval:target:selector:userInfo:repeats:"), seconds, target, Rt.sel(method), NIL, true)
+    Rt.v_f(t, Rt.sel(c"setTolerance:"), tolerance)
+    Rt.v_oo(Rt.o(Rt.cls(c"NSRunLoop"), Rt.sel(c"mainRunLoop")), Rt.sel(c"addTimer:forMode:"), t, ns("kCFRunLoopCommonModes"))
+    t
+}
+pub fn timer_stop(t: Obj) needs { Rt } { if t.ok() { Rt.v(t, Rt.sel(c"invalidate")) } }
