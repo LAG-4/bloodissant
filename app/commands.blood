@@ -7,6 +7,16 @@ fn send(a: App, job: str) needs { mac.Mac } { mac.in_background(a.target, c"work
 fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
     let f = command.split("|")
     match f[0] {
+        "settings" => {
+            if f.len() > 1 { a.tab = std.num.min(std.num.parse_u64(f[1]) ?? 0, tabs().len() - 1) }
+            open_settings(mut a)
+        }
+        "tab" => {
+            a.tab = std.num.parse_u64(f[1]) ?? 0
+            fill_settings(a, false)
+        }
+        "keys" => new_keys(mut a, f)
+        "login" => if !mac.set_at_login(!mac.at_login()) { a.note = "macOS didn't change the login item" }
         "trust" => { let _ = mac.ask_trust() }
         "toggle" => {
             mac.save_flag(f[1], !core.settings.on(f[1]))
@@ -25,11 +35,6 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             for id in list { if id != f[2] { kept.push(id.clone()) } }
             if kept.len() == list.len() { kept.push(f[2].clone()) }
             mac.save_list(f[1], kept)
-            sync(mut a)
-        }
-        // One button's shortcut, or none.
-        "bind" => {
-            mac.save_entry("mouseButtonShortcuts", f[1], f[2])
             sync(mut a)
         }
         "awake" => awake_command(mut a, f)

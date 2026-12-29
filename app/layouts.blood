@@ -86,10 +86,6 @@ fn arrange_window(mut p: Placed, w: mac.Window, action: core.layout.Action) need
 const LAYOUTS: str = "Window layout"
 fn fill_layouts(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
     let on = core.settings.on(core.settings.LAYOUT)
-    let _ = mac.menu_item(m, "Use shortcuts", t, "toggle|${core.settings.LAYOUT}", on)
-    fill_choices(m, t, core.settings.LAYOUT)
-    let _ = mac.menu_item(m, "Repeat a side for two thirds, then one", t, "toggle|windowLayoutSideRepeatCyclesThirds", core.settings.on("windowLayoutSideRepeatCyclesThirds"))
-    mac.menu_line(m)
     for a in core.layout.actions() {
         let key = if on { if core.settings.layout_key(a) is .Some(s) { "  ${s.title()}" } else { "" } } else { "" }
         let _ = mac.menu_item(m, "${a.title}$key", t, "layout|${a.id}", false)

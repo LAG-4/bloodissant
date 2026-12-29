@@ -1,0 +1,146 @@
+/// The settings window. Its pages come from the same lists the menu uses, so a feature added there has a page here.
+namespace app
+
+struct Tab { title: str, symbol: str, tint: str }
+fn tabs() -> Vec<Tab> {
+    [
+        Tab { title: "General", symbol: "gearshape.fill", tint: "gray" }
+        Tab { title: AWAKE, symbol: "cup.and.saucer.fill", tint: "orange" }
+        Tab { title: "Mouse wheel", symbol: "computermouse.fill", tint: "blue" }
+        Tab { title: "Buttons and pointer", symbol: "cursorarrow.click.2", tint: "indigo" }
+        Tab { title: "Worn hardware", symbol: "bandage.fill", tint: "pink" }
+        Tab { title: "Quit protection", symbol: "hand.raised.fill", tint: "red" }
+        Tab { title: "Finder", symbol: "folder.fill", tint: "blue" }
+        Tab { title: "Windows and Dock", symbol: "macwindow", tint: "teal" }
+        Tab { title: LAYOUTS, symbol: "rectangle.split.2x2.fill", tint: "purple" }
+        Tab { title: CLIPBOARD, symbol: "doc.on.clipboard.fill", tint: "green" }
+        Tab { title: SOUND, symbol: "speaker.wave.2.fill", tint: "pink" }
+        Tab { title: MENU_BAR, symbol: "menubar.rectangle", tint: "gray" }
+        Tab { title: SHORTCUTS, symbol: "command", tint: "indigo" }
+    ]
+}
+
+fn open_settings(mut a: App) needs { mac.Mac } {
+    a.settings.open("Bloodissant Settings")
+    fill_settings(a, false)
+    a.settings.front()
+}
+fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
+    let all = tabs()
+    let rows: Vec<(str, str, str, str)> = []
+    for i in 0..all.len() { rows.push((all[i].title.clone(), all[i].symbol.clone(), all[i].tint.clone(), "tab|$i")) }
+    a.settings.list(a.target, rows, a.tab)
+    let p = mac.page(mac.PAGE_W, a.target)
+    let title = all[a.tab].title.clone()
+    p.title(title)
+    match title {
+        "General" => {
+            let ok = mac.trusted()
+            p.row("Accessibility", if ok { [mac.status("Allowed", "green")] } else { [mac.button(a.target, "trust", "Allow…")] }, false)
+            p.row("Open at login", [mac.switch_(a.target, "login", mac.at_login(), "Open at login")], false)
+            p.note("Mouse, keyboard, window and paste features need Accessibility. Turn off the same features in other apps, or both will change the same events.")
+            p.heading("Notices")
+            for t in core.settings.notices() { add_row(mut p, a, t) }
+        }
+        x if x == AWAKE => {
+            for t in core.settings.awake_toggles() { add_row(mut p, a, t) }
+            let limit = core.settings.awake().limit
+            let items: Vec<(str, str, bool)> = []
+            for l in core.awake.LIMITS { items.push((if l == 0 { "Never" } else { "$l%" }, "set|batteryLimitPercent|$l", l == limit)) }
+            p.row("Stop on battery at", [mac.popup(a.target, items, 150.0)], false)
+            p.heading("Start by itself")
+            for t in core.settings.awake_conditions() {
+                add_row(mut p, a, t)
+                if t.key == "keepAwakeRunningApps" && core.settings.on(t.key) { p.row("Apps", [pick_apps(a.target, core.settings.AWAKE_APPS)], true) }
+            }
+            p.heading("While the Mac sleeps")
+            add_row(mut p, a, core.settings.Toggle { key: "bluetoothSleepEnabled", title: "Turn Bluetooth off" })
+            if core.settings.on("bluetoothSleepEnabled") { p.row("Turn it back on after", [mac.switch_(a.target, "toggle|bluetoothSleepRestoreOnWake", core.settings.on("bluetoothSleepRestoreOnWake"), "Turn it back on after")], true) }
+        }
+        x if x == LAYOUTS => {
+            // The gaps matter without the shortcuts too, so they always show.
+            p.row("Use shortcuts", [mac.switch_(a.target, "toggle|${core.settings.LAYOUT}", core.settings.on(core.settings.LAYOUT), "Use shortcuts")], false)
+            for c in core.settings.choices() { if c.owner == core.settings.LAYOUT { add_choice(mut p, a.target, c) } }
+            add_row(mut p, a, core.settings.Toggle { key: "windowLayoutSideRepeatCyclesThirds", title: "Repeat a side for two thirds, then one" })
+            p.heading("Shortcuts")
+            for l in core.layout.actions() { p.row(l.title, [mac.recorder(a.target, "keys|layout|${l.key()}", if core.settings.layout_key(l) is .Some(s) { s.title() } else { "" })], false) }
+        }
+        x if x == CLIPBOARD => for t in core.settings.clipboard_toggles() { add_row(mut p, a, t) }
+        x if x == SOUND => {
+            for t in core.settings.sound_toggles() { add_row(mut p, a, t) }
+            let chosen = core.settings.Store.list(OUTPUTS)
+            let items: Vec<(str, str, bool)> = []
+            for d in mac.sound_devices(false) { items.push((d.name.clone(), "skip|$OUTPUTS|${d.uid}", chosen.contains(d.uid))) }
+            p.row("Outputs the shortcut goes through", [mac.picks(a.target, count_words(chosen.len(), "output"), items, 150.0)], false)
+        }
+        x if x == MENU_BAR => for t in core.settings.metrics() { add_row(mut p, a, t) }
+        x if x == SHORTCUTS => {
+            for h in core.shortcut.hotkeys() {
+                let on = core.settings.on(h.on)
+                p.row(h.title, [mac.recorder(a.target, "keys|hot|${h.key}|${h.on}", if on { core.settings.hotkey(h).title() } else { "" })], false)
+            }
+            p.note("Click a shortcut and press the new keys. Delete removes it.")
+        }
+        _ => {
+            for g in core.settings.groups() { if g.title == title { for t in g.toggles { add_row(mut p, a, t) } } }
+            if title == "Quit protection" {
+                p.heading("Quit all apps")
+                p.row("Always keep open", [pick_apps(a.target, KEPT)], false)
+            }
+        }
+    }
+    a.settings.fill(move p, keep)
+}
+/// A switch, and below it what it lets you choose while it is on.
+fn add_row(mut p: mac.Page, a: App, t: core.settings.Toggle) needs { mac.Mac } {
+    let on = core.settings.on(t.key)
+    p.row(t.title, [mac.switch_(a.target, "toggle|${t.key}", on, t.title)], false)
+    if !on { return }
+    for c in core.settings.choices() { if c.owner == t.key { add_choice(mut p, a.target, c) } }
+    if t.key == core.settings.BUTTONS {
+        let map = core.settings.buttons()
+        for b in [3i64, 4, 5, 6, 7, core.buttons.TILT_LEFT, core.buttons.TILT_RIGHT] { p.row(core.buttons.name(b), [mac.recorder(a.target, "keys|button|$b", if map.keys(b) is .Some(k) { k.title() } else { "" })], true) }
+    }
+    if t.key == "finderRenameEnabled" { p.row("Key", [mac.recorder(a.target, "keys|text|finderRenameShortcut", core.settings.rename_key().title())], true) }
+    if t.skip != "" { p.row(t.skip_title, [pick_apps(a.target, t.skip)], true) }
+}
+fn add_choice(mut p: mac.Page, target: mac.Obj, c: core.settings.Choice) needs { mac.Mac } {
+    let now = core.settings.chosen(c)
+    let items: Vec<(str, str, bool)> = []
+    for i in 0..option_count(c.values) { items.push((option_title(c.values, i), "set|${c.key}|${option_value(c.values, i)}", now == .Some(i))) }
+    p.row(c.title, [mac.popup(target, items, 150.0)], true)
+}
+fn count_words(n: u64, what: str) -> str { if n == 0 { "None" } else if n == 1 { "1 $what" } else { "$n ${what}s" } }
+/// Listed apps first, then the other open ones.
+fn pick_apps(target: mac.Obj, key: str) -> (mac.Obj, f64, f64) needs { mac.Mac } {
+    let listed = core.settings.Store.list(key)
+    let running = mac.regular_apps()
+    let items: Vec<(str, str, bool)> = []
+    for id in listed {
+        let name = mac.app_name(id)
+        items.push((name, "skip|$key|$id", true))
+    }
+    for r in running { if !listed.contains(r.id) { items.push((r.name.clone(), "skip|$key|${r.id}", false)) } }
+    mac.picks(target, count_words(listed.len(), "app"), items, 150.0)
+}
+
+/// A shortcut from a recorder: `keys|kind|where…|new`.
+fn new_keys(mut a: App, f: Vec<str>) needs { mac.Mac, Hooks } {
+    let keys = f[f.len() - 1].clone()
+    if keys != "keep" {
+        match f[1] {
+            "hot" => {
+                mac.save_flag(f[3], keys != "none")
+                if keys != "none" { mac.save_text(f[2], keys) }
+            }
+            "layout" => mac.save_text(f[2], keys)
+            "button" => mac.save_entry("mouseButtonShortcuts", f[2], if keys == "none" { "" } else { keys })
+            _ => if keys == "none" { mac.drop_key(f[2]) } else { mac.save_text(f[2], keys) }
+        }
+    }
+    sync(mut a)
+}
+
+/// Titles used only here.
+const MENU_BAR: str = "Menu bar"
+const SHORTCUTS: str = "Shortcuts"

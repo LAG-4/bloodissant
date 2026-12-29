@@ -39,3 +39,12 @@ word bl_boot(void) {
     word size = sizeof t;
     return sysctlbyname("kern.boottime", &t, &size, 0, 0) == 0 ? (word)t.seconds : 0;
 }
+
+// Methods AppKit asks for an answer.
+typedef signed char yes_no;
+static yes_no yes(void *self, void *cmd) { return 1; }
+void *bl_yes_address(void) { return (void *)yes; }
+_Bool bl_takes_key(void *self, void *cmd, void *event);
+void *bl_takes_key_address(void) { return (void *)bl_takes_key; }
+void bl_pressed(void *self, void *cmd, void *event);
+void *bl_pressed_address(void) { return (void *)bl_pressed; }

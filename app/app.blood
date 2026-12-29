@@ -35,6 +35,9 @@ linear struct App {
     cleaning: bool = false
     sound: Sound = Sound {}
     notice: mac.Notice = mac.Notice {}
+    settings: mac.Settings = mac.Settings {}
+    /// The settings page on show.
+    tab: u64 = 0
     /// Counts notices, so an old timer doesn't hide a newer one.
     notices: i64 = 0
     placed: Vec<Placed> = []
@@ -244,7 +247,12 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             mac.menu_open(arg, mac.argument(1) != "--show")
             return
         }
-        let command = if name == "choose:" { mac.command_of(arg) } else { "" }
+        // A recorder only starts listening; what it hears comes back as a command.
+        if name == "control:" && mac.is_recorder(arg) {
+            mac.listen(arg, true)
+            return
+        }
+        let command = match name { "choose:" => mac.command_of(arg), "command:" => mac.text(arg), "control:" => if mac.is_field(arg) { "${mac.control_command(arg)}|${mac.control_text(arg)}" } else { mac.control_command(arg) }, _ => "" }
         if command == "trash" {
             // The question runs the event loop, so it is asked before the state is taken.
             if mac.confirm("Empty the Trash?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { mac.in_background(this, c"work:", mac.ns("trash")) }
@@ -253,7 +261,12 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         let id = mac.state_of(this)
         let a = std.hot.box_take<App>(id)
         match name {
-            "choose:" => act(mut a, command)
+            "choose:" | "control:" | "command:" => {
+                act(mut a, command)
+                // Once the switch has finished moving.
+                if a.settings.shown() && !mac.is_typing(arg) { mac.later(this, c"refill:", 0.25) }
+            }
+            "refill:" => if a.settings.shown() { fill_settings(a, true) }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)
                 a.note = ""
@@ -409,9 +422,10 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
+        mac.edit_menu()
         for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake", "ActiveSpaceDidChange"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
         mac.on_app("NSApplicationDidChangeScreenParametersNotification", t, c"event:")
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
@@ -434,6 +448,8 @@ pub fn main() {
         // Opens one menu by its title, to take its picture without touching the pointer.
         if mac.argument(1) == "--show" && mac.argument(2) == "Notice" {
             mac.on_main(t, c"notice:", mac.ns(core.guard.ask(.Quit, core.guard.Rule {})))
+        } else if mac.argument(1) == "--settings" {
+            mac.on_main(t, c"command:", mac.ns("settings|${mac.argument(2)}"))
         } else if mac.argument(1) == "--show" {
             let title = mac.argument(2)
             let shown = if title == "" { menu } else { mac.menu(title) }

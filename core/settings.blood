@@ -22,7 +22,7 @@ pub enum Values { Names { names: Vec<(str, str)>, default: str }, Keys { keys: V
 /// A setting with a value, shown as a submenu under the toggle it belongs to.
 pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
 
-pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }, Group { title: "Finder", toggles: finder_toggles() }, Group { title: "Window buttons and Dock", toggles: window_toggles() }] }
+pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }, Group { title: "Finder", toggles: finder_toggles() }, Group { title: "Windows and Dock", toggles: window_toggles() }] }
 
 /// How a keep-awake session behaves.
 pub fn awake_toggles() -> Vec<Toggle> {
@@ -59,6 +59,30 @@ pub fn awake() -> core.awake.Rules needs { Store } {
         pause_locked: on("keepAwakePauseWhenLocked"), grace_s: if grace > 0 && grace <= 60 && grace % 5 == 0 { grace } else { 0 }
         limit: one_of("batteryLimitPercent", core.awake.LIMITS, 10)
     }
+}
+
+/// Words shown on screen for a moment.
+pub fn notices() -> Vec<Toggle> {
+    [
+        Toggle { key: "quitProtectionQuitShowFeedback", title: "Say how to confirm ⌘Q" }
+        Toggle { key: "quitProtectionCloseShowFeedback", title: "Say how to confirm ⌘W" }
+        Toggle { key: "finderCutPasteShowHUD", title: "Say what happened to cut files" }
+        Toggle { key: "screenOCRShowCopyConfirmation", title: "Show text copied from the screen" }
+    ]
+}
+pub fn clipboard_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "urlCleanerEnabled", title: "Remove trackers from copied links" }
+        Toggle { key: "clipboardHistoryEnabled", title: "Remember copied text", skip: "clipboardHistoryIgnoredApps", skip_title: "Except from these apps" }
+        Toggle { key: "clipboardHistoryFilterSensitiveText", title: "Except what looks like a password" }
+        Toggle { key: "screenOCRRemoveLineBreaks", title: "Put text from the screen on one line" }
+    ]
+}
+pub fn sound_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "audioPriorityOutputEnabled", title: "Keep the best output when devices change" }
+        Toggle { key: "audioPriorityInputEnabled", title: "Keep the best input when devices change" }
+    ]
 }
 
 /// The readings that can sit in the menu bar, in Vorssaint's order.
@@ -116,7 +140,7 @@ pub fn finder_toggles() -> Vec<Toggle> {
         Toggle { key: "finderRenameEnabled", title: "Rename with a shortcut" }
     ]
 }
-/// Window buttons and Dock icons.
+/// Windows and Dock icons.
 pub fn window_toggles() -> Vec<Toggle> {
     [
         Toggle { key: AUTO_QUIT, title: "Quit an app when its last window closes", skip: "autoQuitExceptions", skip_title: "Keep these apps open" }

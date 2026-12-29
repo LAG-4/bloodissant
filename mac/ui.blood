@@ -1,0 +1,396 @@
+/// Windows made of plain AppKit controls. Every control carries a command in its identifier and sends `control:` to the app,
+/// which reads the command and the control's value. Positions are worked out here, from the top down.
+namespace mac
+
+pub extern service Draw {
+    fn flipped() -> std.ffi.CFn<fn(Obj, Sel) -> bool> = "bl_yes_address";
+    fn takes_key() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> bool> = "bl_takes_key_address";
+    fn pressed() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()> = "bl_pressed_address";
+    fn add_yes(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel) -> bool>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn add_key(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj) -> bool>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn below(r: Obj, s: Sel, view: Obj, place: i64, other: Obj) -> () = "objc_msgSend";
+    fn window(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, style: u64, backing: u64, wait: bool) -> Obj = "objc_msgSend";
+    fn frame(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";
+    fn size(r: Obj, s: Sel, w: f64, h: f64) -> () = "objc_msgSend";
+    fn sized(r: Obj, s: Sel, w: f64, h: f64) -> Obj = "objc_msgSend";
+    fn round(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, a: f64, b: f64) -> Obj = "objc_msgSend";
+    fn paint(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";
+    fn font(r: Obj, s: Sel, size: f64, weight: f64, scale: i64) -> Obj = "objc_msgSend";
+    fn set_action(r: Obj, s: Sel, a: Sel) -> () = "objc_msgSend";
+    fn popup(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, down: bool) -> Obj = "objc_msgSend";
+}
+
+/// A view that counts from its top, as pages are laid out.
+fn flipped_class() -> Obj needs { Rt, Draw } {
+    let c = Rt.cls(c"BLPage")
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSView"), c"BLPage", 0)
+    let _ = Draw.add_yes(c, Rt.sel(c"isFlipped"), Draw.flipped(), c"c@:")
+    Rt.register_class(c)
+    c
+}
+/// A button that takes the next key press as a shortcut while it has the keyboard.
+fn recorder_class() -> Obj needs { Rt, Draw } {
+    let c = Rt.cls(c"BLRecorder")
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSButton"), c"BLRecorder", 0)
+    let _ = Rt.add_method(c, Rt.sel(c"keyDown:"), Draw.pressed(), c"v@:@")
+    let _ = Draw.add_key(c, Rt.sel(c"performKeyEquivalent:"), Draw.takes_key(), c"c@:@")
+    let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstResponder"), Draw.flipped(), c"c@:")
+    Rt.register_class(c)
+    c
+}
+fn alloc(class: Obj) -> Obj needs { Rt } { Rt.o(class, Rt.sel(c"alloc")) }
+fn color(name: str) -> Obj needs { Rt } {
+    match name {
+        "blue" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemBlueColor")), "orange" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemOrangeColor"))
+        "green" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemGreenColor")), "red" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemRedColor"))
+        "purple" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemPurpleColor")), "pink" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemPinkColor"))
+        "teal" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemTealColor")), "indigo" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemIndigoColor"))
+        "yellow" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemYellowColor")), "gray" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemGrayColor"))
+        "white" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"whiteColor")), "accent" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"controlAccentColor"))
+        "dim" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"secondaryLabelColor")), "clear" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"clearColor"))
+        "black" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"blackColor")), "card" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"quaternarySystemFillColor"))
+        "line" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"separatorColor")), _ => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"labelColor"))
+    }
+}
+fn font(size: f64, bold: bool) -> Obj needs { Rt } { Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"systemFontOfSize:weight:"), size, if bold { 0.3 } else { 0.0 }) }
+
+/// An SF Symbol in white on a rounded square, as System Settings draws its sidebar.
+pub fn tile(symbol: str, tint: str, side: f64) -> Obj needs { Rt, Draw, Win } {
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), side, side), Rt.sel(c"autorelease"))
+    Rt.v(image, Rt.sel(c"lockFocus"))
+    Rt.v(color(tint), Rt.sel(c"setFill"))
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, side, side, side * 0.24, side * 0.24), Rt.sel(c"fill"))
+    let look = Rt.o_o(Draw.font(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPointSize:weight:scale:"), side * 0.52, 0.23, 2), Rt.sel(c"configurationByApplyingConfiguration:"), Rt.o_o(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPaletteColors:"), array([color("white")])))
+    let s = Rt.o_o(Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(symbol), NIL), Rt.sel(c"imageWithSymbolConfiguration:"), look)
+    if s.ok() {
+        let z = Win.size(s, Rt.sel(c"size"))
+        Draw.paint(s, Rt.sel(c"drawInRect:"), (side - z.x) / 2.0, (side - z.y) / 2.0, z.x, z.y)
+    }
+    Rt.v(image, Rt.sel(c"unlockFocus"))
+    image
+}
+
+/// A page being filled from the top. `w` is its width.
+pub struct Page { pub view: Obj, pub y: f64 = 20.0, pub w: f64, pub target: Obj, card: f64 = -1.0 }
+const EDGE: f64 = 22.0
+const ROW: f64 = 42.0
+
+pub fn page(w: f64, target: Obj) -> Page needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(flipped_class()), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Page { view: v, w, target }
+}
+fn place(p: Page, v: Obj, x: f64, y: f64, w: f64, h: f64) needs { Rt, Draw } {
+    Draw.frame(v, Rt.sel(c"setFrame:"), x, y, w, h)
+    Rt.v_o(p.view, Rt.sel(c"addSubview:"), v)
+}
+pub fn label(words: str, size: f64, bold: bool, tint: str) -> Obj needs { Rt } {
+    let l = Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"labelWithString:"), ns(words))
+    Rt.v_o(l, Rt.sel(c"setFont:"), font(size, bold))
+    Rt.v_o(l, Rt.sel(c"setTextColor:"), color(tint))
+    // Cuts long words at the end.
+    Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 4)
+    l
+}
+pub fn Page.title(mut p: Page, words: str) needs { Rt, Draw } {
+    place(p, label(words, 22.0, true, ""), EDGE, p.y, p.w - EDGE * 2.0, 28.0)
+    p.y += 42.0
+}
+pub fn Page.heading(mut p: Page, words: str) needs { Rt, Draw } {
+    p.end()
+    place(p, label(words, 13.0, true, ""), EDGE + 2.0, p.y, p.w - EDGE * 2.0, 18.0)
+    p.y += 26.0
+}
+/// A sentence that wraps.
+pub fn Page.note(mut p: Page, words: str) needs { Rt, Draw, Win } {
+    p.end()
+    let l = Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"wrappingLabelWithString:"), ns(words))
+    Rt.v_o(l, Rt.sel(c"setFont:"), font(12.0, false))
+    Rt.v_o(l, Rt.sel(c"setTextColor:"), color("dim"))
+    let w = p.w - EDGE * 2.0 - 4.0
+    Rt.v_f(l, Rt.sel(c"setPreferredMaxLayoutWidth:"), w)
+    let h = Win.size(l, Rt.sel(c"intrinsicContentSize")).y
+    place(p, l, EDGE + 2.0, p.y, w, h)
+    p.y += h + 16.0
+}
+fn Page.begin(mut p: Page) { if p.card < 0.0 { p.card = p.y } }
+/// Closes the rounded panel behind the rows so far.
+pub fn Page.end(mut p: Page) needs { Rt, Draw } {
+    if p.card < 0.0 { return }
+    let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
+    Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
+    Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
+    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 10.0)
+    Rt.v_o(b, Rt.sel(c"setFillColor:"), color("card"))
+    Draw.frame(b, Rt.sel(c"setFrame:"), EDGE, p.card, p.w - EDGE * 2.0, p.y - p.card)
+    Draw.below(p.view, Rt.sel(c"addSubview:positioned:relativeTo:"), b, -1, NIL)
+    p.y += 20.0
+    p.card = -1.0
+}
+/// One line of a panel: words at the left, controls at the right in the order given. `inset` moves it under the line above.
+pub fn Page.row(mut p: Page, words: str, controls: Vec<(Obj, f64, f64)>, inset: bool) needs { Rt, Draw } {
+    p.begin()
+    if p.y > p.card {
+        let line = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+        Rt.v_i(line, Rt.sel(c"setBoxType:"), 2)
+        place(p, line, EDGE + 14.0, p.y, p.w - EDGE * 2.0 - 28.0, 1.0)
+    }
+    let right = p.w - EDGE - 14.0
+    let i = controls.len()
+    while i > 0 {
+        i -= 1
+        let (v, w, h) = controls[i]
+        right -= w
+        place(p, v, right, p.y + (ROW - h) / 2.0, w, h)
+        right -= 8.0
+    }
+    // The words name the control for VoiceOver too.
+    if controls.len() == 1 && Rt.b_o(controls[0].0, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSControl")) && !is_field(controls[0].0) { Rt.v_o(controls[0].0, Rt.sel(c"setAccessibilityLabel:"), ns(words)) }
+    let x = EDGE + (if inset { 34.0 } else { 14.0 })
+    place(p, label(words, 13.0, false, if inset { "dim" } else { "" }), x, p.y + 12.0, right - x - 4.0, 18.0)
+    p.y += ROW
+}
+/// Something as wide as a panel, without words beside it.
+pub fn Page.wide(mut p: Page, v: Obj, h: f64) needs { Rt, Draw } {
+    p.begin()
+    place(p, v, EDGE + 14.0, p.y + 12.0, p.w - EDGE * 2.0 - 28.0, h)
+    p.y += h + 24.0
+}
+
+fn send_to(v: Obj, target: Obj, command: str) needs { Rt, Draw } {
+    Rt.v_o(v, Rt.sel(c"setIdentifier:"), ns(command))
+    Rt.v_o(v, Rt.sel(c"setTarget:"), target)
+    Draw.set_action(v, Rt.sel(c"setAction:"), Rt.sel(c"control:"))
+}
+pub fn switch_(target: Obj, command: str, on: bool, says: str) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSSwitch")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(v, Rt.sel(c"setControlSize:"), 1)
+    Rt.v_i(v, Rt.sel(c"setState:"), if on { 1 } else { 0 })
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(v, target, command)
+    (v, 32.0, 18.0)
+}
+pub fn button(target: Obj, command: str, words: str) -> (Obj, f64, f64) needs { Rt, Draw, Win } {
+    let v = Rt.o_oso(Rt.cls(c"NSButton"), Rt.sel(c"buttonWithTitle:target:action:"), ns(words), Sel { raw: target.raw }, Obj { raw: Rt.sel(c"control:").raw })
+    send_to(v, target, command)
+    let z = Win.size(v, Rt.sel(c"intrinsicContentSize"))
+    (v, z.x + 4.0, 26.0)
+}
+/// Shows a shortcut, and takes a new one after a click. "" is none.
+pub fn recorder(target: Obj, command: str, shown: str) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(recorder_class()), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(v, Rt.sel(c"setBezelStyle:"), 1)
+    Rt.v_o(v, Rt.sel(c"setTitle:"), ns(if shown == "" { "None" } else { shown }))
+    send_to(v, target, command)
+    Rt.v_o(v, Rt.sel(c"setAccessibilityValue:"), ns(if shown == "" { "None" } else { shown }))
+    Rt.attach(v, Rt.sel(c"bl_target"), target.raw, 0)
+    (v, 128.0, 26.0)
+}
+/// Whether this recorder is waiting for a key. Clicking another one makes that the listener.
+fn listening(v: Obj) -> bool needs { Rt } { Rt.attached(v, Rt.sel(c"bl_listening")) == 1 && Rt.o(Rt.o(v, Rt.sel(c"window")), Rt.sel(c"firstResponder")) == v }
+pub fn listen(v: Obj, on: bool) needs { Rt } {
+    Rt.attach(v, Rt.sel(c"bl_listening"), if on { 1 } else { 0 }, 0)
+    if on {
+        Rt.v_o(v, Rt.sel(c"setTitle:"), ns("Press keys…"))
+        let _ = Rt.b_o(Rt.o(v, Rt.sel(c"window")), Rt.sel(c"makeFirstResponder:"), v)
+    }
+}
+pub fn is_recorder(v: Obj) -> bool needs { Rt } { Rt.cls(c"BLRecorder").ok() && Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"BLRecorder")) }
+@c_fn("bl_takes_key")
+pub fn takes_key(this: Obj, _cmd: Sel, event: Obj) -> bool {
+    provide { Rt } {
+        if !listening(this) { return false }
+        recorded(this, event)
+        true
+    }
+}
+@c_fn("bl_pressed")
+pub fn recorder_pressed(this: Obj, _cmd: Sel, event: Obj) { provide { Rt } { if listening(this) { recorded(this, event) } } }
+/// Tells the app `command|keys`: Delete clears the shortcut, Escape leaves it.
+fn recorded(v: Obj, event: Obj) needs { Rt } {
+    let code = Rt.i(event, Rt.sel(c"keyCode")) & 0xFFFF
+    let f = Rt.i(event, Rt.sel(c"modifierFlags")).to_u64()
+    let s = core.shortcut.Shortcut { code: code.to_u32(), shift: f & 0x20000 != 0, control: f & 0x40000 != 0, option: f & 0x80000 != 0, command: f & 0x100000 != 0 }
+    let bare = !s.shift && !s.control && !s.option && !s.command
+    let words = if bare && code == 53 { "keep" } else if bare && code == 51 { "none" } else if core.shortcut.parse(s.text()).is_some() { s.text() } else { return }
+    Rt.attach(v, Rt.sel(c"bl_listening"), 0, 0)
+    on_main(Obj { raw: Rt.attached(v, Rt.sel(c"bl_target")) }, c"command:", ns("${control_command(v)}|$words"))
+}
+
+pub fn control_command(v: Obj) -> str needs { Rt } { text(Rt.o(v, Rt.sel(c"identifier"))) }
+/// A menu that shows its choice. Its items send `choose:`, as a menu's do.
+pub fn popup(target: Obj, items: Vec<(str, str, bool)>, width: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Draw.popup(alloc(Rt.cls(c"NSPopUpButton")), Rt.sel(c"initWithFrame:pullsDown:"), 0.0, 0.0, width, 26.0, false), Rt.sel(c"autorelease"))
+    let m = menu("")
+    let picked: i64 = -1
+    let n: i64 = 0
+    for (title, command, on) in items {
+        let _ = menu_item(m, title, target, command, on)
+        if on { picked = n }
+        n += 1
+    }
+    Rt.v_o(v, Rt.sel(c"setMenu:"), m)
+    Rt.v_i(v, Rt.sel(c"selectItemAtIndex:"), picked)
+    (v, width, 26.0)
+}
+/// A button that opens a list to tick, with its own words on it.
+pub fn picks(target: Obj, words: str, items: Vec<(str, str, bool)>, width: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Draw.popup(alloc(Rt.cls(c"NSPopUpButton")), Rt.sel(c"initWithFrame:pullsDown:"), 0.0, 0.0, width, 26.0, true), Rt.sel(c"autorelease"))
+    let m = menu("")
+    let _ = menu_item(m, words, NIL, "", false)
+    for (title, command, on) in items { let _ = menu_item(m, title, target, command, on) }
+    Rt.v_o(v, Rt.sel(c"setMenu:"), m)
+    (v, width, 26.0)
+}
+/// A line to type in. It sends `control:` after Return or when the typing moves on.
+pub fn entry(target: Obj, command: str, value: str, hint: str, width: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"textFieldWithString:"), ns(value))
+    Rt.v_o(v, Rt.sel(c"setPlaceholderString:"), ns(hint))
+    Rt.v_o(v, Rt.sel(c"setFont:"), font(13.0, false))
+    Rt.v_b(Rt.o(v, Rt.sel(c"cell")), Rt.sel(c"setSendsActionOnEndEditing:"), true)
+    send_to(v, target, command)
+    (v, width, 24.0)
+}
+pub fn control_text(v: Obj) -> str needs { Rt } { text(Rt.o(v, Rt.sel(c"stringValue"))) }
+pub fn is_field(v: Obj) -> bool needs { Rt } { Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSTextField")) }
+/// Several lines to type in. Its delegate hears `textDidChange:`, and finds the command on the text view.
+pub fn editor(target: Obj, command: str, value: str) -> Obj needs { Rt, Win, Draw } {
+    let scroll = Rt.o(Win.framed(alloc(Rt.cls(c"NSScrollView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, 300.0, 100.0), Rt.sel(c"autorelease"))
+    Rt.v_b(scroll, Rt.sel(c"setHasVerticalScroller:"), true)
+    Rt.v_b(scroll, Rt.sel(c"setDrawsBackground:"), false)
+    let t = Rt.o(Win.framed(alloc(Rt.cls(c"NSTextView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, 300.0, 100.0), Rt.sel(c"autorelease"))
+    Rt.v_i(t, Rt.sel(c"setAutoresizingMask:"), 2)
+    Rt.v_b(t, Rt.sel(c"setRichText:"), false)
+    Rt.v_b(t, Rt.sel(c"setAllowsUndo:"), true)
+    for s in [c"setAutomaticQuoteSubstitutionEnabled:", c"setAutomaticDashSubstitutionEnabled:", c"setAutomaticTextReplacementEnabled:", c"setDrawsBackground:"] { Rt.v_b(t, Rt.sel(s), false) }
+    Rt.v_o(t, Rt.sel(c"setFont:"), font(13.0, false))
+    Rt.v_o(t, Rt.sel(c"setString:"), ns(value))
+    Rt.v_o(t, Rt.sel(c"setIdentifier:"), ns(command))
+    Rt.v_o(t, Rt.sel(c"setDelegate:"), target)
+    Rt.v_o(scroll, Rt.sel(c"setDocumentView:"), t)
+    scroll
+}
+pub fn editor_text(t: Obj) -> str needs { Rt } { text(Rt.o(t, Rt.sel(c"string"))) }
+
+/// A window with a sidebar and a page beside it. Made once, then filled again whenever its content changes.
+@derive(Copy)
+pub struct Settings { pub window: Obj = NIL, side: Obj = NIL, main: Obj = NIL }
+const SIDE: f64 = 216.0
+const WIDE: f64 = 760.0
+const TALL: f64 = 540.0
+pub const PAGE_W: f64 = 544.0
+fn scroller(x: f64, w: f64, h: f64, sizing: i64) -> Obj needs { Rt, Win } {
+    let s = Win.framed(alloc(Rt.cls(c"NSScrollView")), Rt.sel(c"initWithFrame:"), x, 0.0, w, h)
+    Rt.v_b(s, Rt.sel(c"setHasVerticalScroller:"), true)
+    Rt.v_b(s, Rt.sel(c"setAutohidesScrollers:"), true)
+    Rt.v_b(s, Rt.sel(c"setDrawsBackground:"), false)
+    Rt.v_i(s, Rt.sel(c"setAutoresizingMask:"), sizing)
+    s
+}
+pub fn Settings.open(mut s: Settings, title: str) needs { Rt, Win, Draw } {
+    if s.window.ok() { return }
+    // Titled, closable, minimizable, resizable, and the content reaches under the title.
+    let w = Draw.window(alloc(Rt.cls(c"NSWindow")), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, WIDE, TALL, 1 | 2 | 4 | 8 | 1 << 15, 2, false)
+    Rt.v_b(w, Rt.sel(c"setReleasedWhenClosed:"), false)
+    Rt.v_b(w, Rt.sel(c"setTitlebarAppearsTransparent:"), true)
+    Rt.v_i(w, Rt.sel(c"setTitleVisibility:"), 1)
+    Rt.v_o(w, Rt.sel(c"setTitle:"), ns(title))
+    Draw.size(w, Rt.sel(c"setContentMinSize:"), WIDE, 360.0)
+    Draw.size(w, Rt.sel(c"setContentMaxSize:"), WIDE, 1400.0)
+    let all = Rt.o(w, Rt.sel(c"contentView"))
+    let glass = Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, SIDE, TALL)
+    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 7)
+    Rt.v_i(glass, Rt.sel(c"setAutoresizingMask:"), 16)
+    Rt.v_o(all, Rt.sel(c"addSubview:"), glass)
+    s.side = scroller(0.0, SIDE, TALL - 44.0, 16)
+    s.main = scroller(SIDE, WIDE - SIDE, TALL - 28.0, 16)
+    Rt.v_o(glass, Rt.sel(c"addSubview:"), s.side)
+    Rt.v_o(all, Rt.sel(c"addSubview:"), s.main)
+    Rt.v(w, Rt.sel(c"center"))
+    s.window = w
+}
+pub fn Settings.front(s: Settings) needs { Rt } {
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    Rt.v_o(s.window, Rt.sel(c"makeKeyAndOrderFront:"), NIL)
+}
+pub fn Settings.shown(s: Settings) -> bool needs { Rt } { s.window.ok() && Rt.b(s.window, Rt.sel(c"isVisible")) }
+/// Puts a page in place. `keep` leaves the scrolling where it is, for the same page filled again.
+fn fill(scroll: Obj, p: Page, keep: bool) needs { Rt, Draw, Win } {
+    let clip = Rt.o(scroll, Rt.sel(c"contentView"))
+    let at = Win.rect(clip, Rt.sel(c"bounds")).y
+    let h = std.f64.max(p.y, Win.rect(clip, Rt.sel(c"frame")).h)
+    Draw.frame(p.view, Rt.sel(c"setFrame:"), 0.0, 0.0, p.w, h)
+    Rt.v_o(scroll, Rt.sel(c"setDocumentView:"), p.view)
+    Draw.size(p.view, Rt.sel(c"scrollPoint:"), 0.0, if keep { at } else { 0.0 })
+}
+pub fn Settings.fill(s: Settings, move p: Page, keep: bool) needs { Rt, Draw, Win } {
+    p.end()
+    fill(s.main, p, keep)
+}
+/// The sidebar's rows: what is shown, its symbol, its colour and the command.
+pub fn Settings.list(s: Settings, target: Obj, rows: Vec<(str, str, str, str)>, picked: u64) needs { Rt, Draw, Win } {
+    let p = page(SIDE, target)
+    p.y = 4.0
+    for i in 0..rows.len() {
+        let (title, symbol, tint, command) = rows[i]
+        if i == picked {
+            let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+            Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
+            Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
+            Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
+            Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 7.0)
+            Rt.v_o(b, Rt.sel(c"setFillColor:"), color("accent"))
+            place(p, b, 10.0, p.y, SIDE - 20.0, 32.0)
+        }
+        let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+        Rt.v_b(v, Rt.sel(c"setBordered:"), false)
+        Rt.v_i(v, Rt.sel(c"setAlignment:"), 0)
+        Rt.v_o(v, Rt.sel(c"setImage:"), tile(symbol, tint, 20.0))
+        Rt.v_i(v, Rt.sel(c"setImagePosition:"), 7)
+        Rt.v_o(v, Rt.sel(c"setTitle:"), ns("  $title"))
+        Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(title))
+        Rt.v_o(v, Rt.sel(c"setFont:"), font(13.0, false))
+        if i == picked { Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("white")) }
+        send_to(v, target, command)
+        place(p, v, 18.0, p.y, SIDE - 36.0, 32.0)
+        p.y += 34.0
+    }
+    fill(s.side, p, true)
+}
+
+/// Lets ⌘C, ⌘V and the like reach text fields. An app without a menu bar of its own has no other way.
+pub fn edit_menu() needs { Rt } {
+    let top = menu("")
+    let sub = menu("Edit")
+    for (title, action, key) in [("Undo", c"undo:", "z"), ("Cut", c"cut:", "x"), ("Copy", c"copy:", "c"), ("Paste", c"paste:", "v"), ("Select All", c"selectAll:", "a"), ("Close", c"performClose:", "w")] {
+        let it = Rt.o_oso(alloc(Rt.cls(c"NSMenuItem")), Rt.sel(c"initWithTitle:action:keyEquivalent:"), ns(title), Rt.sel(action), ns(key))
+        Rt.v_o(sub, Rt.sel(c"addItem:"), it)
+        Rt.v(it, Rt.sel(c"release"))
+    }
+    menu_sub(menu_item(top, "Edit", NIL, "", false), sub)
+    Rt.v_o(shared_app(), Rt.sel(c"setMainMenu:"), top)
+}
+/// A word in place of a control.
+pub fn status(words: str, tint: str) -> (Obj, f64, f64) needs { Rt, Win } {
+    let l = label(words, 13.0, false, tint)
+    let z = Win.size(l, Rt.sel(c"intrinsicContentSize"))
+    (l, z.x + 12.0, 18.0)
+}
+/// What an app is called, from its identifier or path. Works for apps that aren't open.
+pub fn app_name(id: str) -> str needs { Rt } {
+    let path = if id.starts_with("/") { id.clone() } else { text(Rt.o(Rt.o_o(workspace(), Rt.sel(c"URLForApplicationWithBundleIdentifier:"), ns(id)), Rt.sel(c"path"))) }
+    if path == "" { return id.clone() }
+    let shown = text(Rt.o_o(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"displayNameAtPath:"), ns(path)))
+    if shown.ends_with(".app") { shown[0..shown.len() - 4].clone() } else { shown }
+}
+fn login_item() -> Obj needs { Rt, Dl } {
+    let _ = Dl.open(c"/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement", 1)
+    Rt.o(Rt.cls(c"SMAppService"), Rt.sel(c"mainAppService"))
+}
+/// Whether macOS opens this app at login, and changing that.
+pub fn at_login() -> bool needs { Rt, Dl } { Rt.i(login_item(), Rt.sel(c"status")) == 1 }
+pub fn set_at_login(on: bool) -> bool needs { Rt, Dl } { Rt.b_i(login_item(), if on { Rt.sel(c"registerAndReturnError:") } else { Rt.sel(c"unregisterAndReturnError:") }, 0) }
+/// Whether this control is a line being typed in, which filling the page again would interrupt.
+pub fn is_typing(v: Obj) -> bool needs { Rt } { v.ok() && is_field(v) }
