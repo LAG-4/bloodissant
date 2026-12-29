@@ -7,7 +7,7 @@ mkdir -p "$work" docs/images
 # A copy under another name keeps its own settings, so yours stay as they are.
 cp build/bloodissant "$work/bloodissant-shots"
 swiftc -O docs/window.swift -o "$work/window"
-for k in smoothScrollEnabled scrollInverterEnabled middleClickEnabled mouseNavigationEnabled quitProtectionQuitEnabled; do defaults write bloodissant-shots $k -bool true; done
+for k in smoothScrollEnabled scrollInverterEnabled middleClickEnabled mouseNavigationEnabled quitProtectionQuitEnabled clipboardHistoryEnabled; do defaults write bloodissant-shots $k -bool true; done
 trap 'defaults delete bloodissant-shots 2>/dev/null; rm -f ~/Library/Preferences/bloodissant-shots.plist' EXIT
 take() {
   "$work/bloodissant-shots" --show "$1" & local app=$!
@@ -25,4 +25,6 @@ take "Keep awake" awake
 take "Mouse wheel" wheel
 take "Buttons and pointer" pointer
 take "Quit protection" quit
+take Clipboard clipboard
+take Screen screen
 take Notice notice

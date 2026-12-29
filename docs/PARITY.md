@@ -15,6 +15,10 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Link cleaning | 200,000 links | 0 |
 | Window layouts: frames, gaps, displays | 200,000 windows | 0 |
 | Middle click, side buttons and quit protection rules | 199,236 cases | 0 |
+| Password check and joining read text | 200,000 texts | 0 |
+
+To check that the last three can fail, eleven small bugs were put into the port one at a time. Three slipped past the first
+password and text inputs, which now include real key names, closer lines and the edges of each script. All are caught now.
 
 The wheel oracle uses real `CGEvent` objects, so it includes how macOS re-derives scroll fields. The order in which the
 rules run is transcribed from `ScrollInverter.handle`, with app and window lookups replaced by random answers. Those
@@ -26,10 +30,13 @@ ever more than one pixel apart.
 
 ## Live checks
 
-Some code only means something against the real system. `build/bench live <pid>` runs 22 checks on it, where `<pid>` is
+Some code only means something against the real system. `build/bench live <pid>` runs 29 checks on it, where `<pid>` is
 a `sleep` process it may end. They cover:
 
 - cleaning links on a private clipboard, including HTML, previews, and passwords and pictures it must leave alone
+- remembering copies, except private ones and, when asked, what looks like a password
+- reading the text in a generated picture
+- setting each display to the brightness it already has
 - muting the microphones and restoring each one's own level
 - ending a process, refusing one whose start time doesn't match, and refusing `launchd`
 - holding and releasing the sleep assertions

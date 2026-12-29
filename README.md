@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 32 of the original's 81 features work today, most with gaps, and there is no settings window.
+> **Early work in progress.** 34 of the original's 81 features work today, most with gaps, and there is no settings window.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -22,7 +22,8 @@ Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what 
 - **Window layout**: 41 layouts by shortcut or menu, with gaps and undo
 - **Keep awake**: for a set time, or while chosen apps, power, a display or an unlocked screen call for it
 - **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, in the menu or the menu bar
-- **Clipboard**: removes trackers from copied links, and pastes without formatting
+- **Clipboard**: removes trackers from copied links, pastes without formatting, and remembers copied text until you quit
+- **Screen**: copies text out of anything on screen, sets the brightness, and takes simple screenshots
 - **Sound**: switches devices, mutes the microphones, and can keep your best device selected
 - **Tools**: quick toggles, a color picker, quitting all apps, and ending a process by name or by port
 
@@ -33,9 +34,13 @@ first, or both apps will change the same events.
 |---|---|---|---|
 | ![The main menu](docs/images/menu.png) | ![Live system readings](docs/images/system.png) | ![Keep awake choices](docs/images/awake.png) | ![Mouse wheel settings](docs/images/wheel.png) |
 
-| Buttons and pointer | Quit protection | Its reminder |
-|---|---|---|
-| ![Pointer settings](docs/images/pointer.png) | ![Quit protection settings](docs/images/quit.png) | ![Keep holding Command Q to quit](docs/images/notice.png) |
+| Buttons and pointer | Quit protection | Clipboard | Screen |
+|---|---|---|---|
+| ![Pointer settings](docs/images/pointer.png) | ![Quit protection settings](docs/images/quit.png) | ![Clipboard choices](docs/images/clipboard.png) | ![Brightness, text and pictures](docs/images/screen.png) |
+
+Holding ⌘Q too briefly shows a reminder:
+
+![Keep holding Command Q to quit](docs/images/notice.png)
 
 ## Build
 

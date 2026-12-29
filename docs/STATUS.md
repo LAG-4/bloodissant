@@ -3,7 +3,8 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it from the menu, with the gaps listed. **32 of 81 work.** No feature has its settings
+**Working** means you can use it from the menu, with the gaps listed. **34 of 81 work.**
+**Basic** means it covers only a small part of the original: 2 more. No feature has its settings
 window yet, and the app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -43,7 +44,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 
 | Feature | Status |
 |---|---|
-| `clipboardHistory` | Not started |
+| `clipboardHistory` | Basic. Remembers text until you quit, from the menu or by shortcut, and can skip what looks like a password. No images, files, pins, notes, search, preview or saving. Untried with the real clipboard |
 | `pastePlain` | Working. Untried in a real app |
 | `finderCutPaste` | Not started |
 | `finderRename` | Not started |
@@ -67,7 +68,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | Feature | Status |
 |---|---|
 | `keepAwake` | Working. No closed-lid mode, "until a time" picker, end notice or icon choice. Untried: pointer nudge; the power, lock and display rules |
-| `brightness` | Not started |
+| `brightness` | Working. Steps of 10% in the menu, for displays macOS can dim. No keys, slider or control of other monitors |
 | `extraBrightness` | Not started |
 | `bluetoothSleep` | Working. Untried across a real sleep |
 
@@ -79,14 +80,14 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `quickToggles` | Working. Untried: every action (dark mode, Finder options, lock, display off, screen saver, Trash, eject) |
 | `quitApps` | Working. No panel; the choices are in the menu. Untried |
 | `colorPicker` | Working. Uses the system picker, without a color history. Untried |
-| `screenOCR` | Not started |
+| `screenOCR` | Working. No QR codes. Untried: picking the area by hand |
 | `cleaningMode` | Not started |
 | `mediaTools` | Not started |
 | `cleaner` | Not started |
 | `uninstaller` | Not started |
 | `homebrew` | Not started |
 | `appUpdates` | Not started |
-| `screenshot` | Not started |
+| `screenshot` | Basic. Takes an area, a window or everything with the macOS tool. No editor, scrolling capture, pins or upload. Untried |
 | `cameraPreview` | Not started |
 | `radialMenu` | Not started |
 | `scratchpad` | Not started |
