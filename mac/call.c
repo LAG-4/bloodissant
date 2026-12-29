@@ -31,3 +31,11 @@ word bl_symbolic(int (*f)(int, unsigned *, unsigned *, unsigned *), int id) {
     unsigned options = 0, key = 0, mods = 0;
     return f(id, &options, &key, &mods) == 0 && key != 0 ? ((word)mods << 32) | key : 0;
 }
+
+// When the Mac started, in seconds since 1970.
+int sysctlbyname(const char *, void *, word *, void *, word);
+word bl_boot(void) {
+    struct { long seconds; int rest; } t = {0, 0};
+    word size = sizeof t;
+    return sysctlbyname("kern.boottime", &t, &size, 0, 0) == 0 ? (word)t.seconds : 0;
+}

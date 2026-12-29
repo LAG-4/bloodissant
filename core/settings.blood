@@ -95,6 +95,7 @@ fn hand_toggles() -> Vec<Toggle> {
         Toggle { key: "mouseNavigationEnabled", title: "Go back and forward with the side buttons", skip: "mouseNavigationExceptions" }
         Toggle { key: "focusFollowsMouseEnabled", title: "Focus the window under the pointer", skip: "focusFollowsMouseExceptions" }
         Toggle { key: BUTTONS, title: "Give extra buttons a shortcut", skip: "mouseButtonExceptions" }
+        Toggle { key: LEVEL, title: "No pointer acceleration for mice" }
         Toggle { key: DRAG, title: "Change Spaces by dragging with a button held", skip: "" }
     ]
 }
@@ -103,6 +104,9 @@ pub const DRAG: str = "mouseSpacesGestureEnabled"
 pub fn buttons() -> core.buttons.Map needs { Store } {
     core.buttons.map(Store.list("mouseButtonShortcuts"), on(BUTTONS), if on(DRAG) { Store.int("mouseSpacesGestureButton") ?? 0 } else { 0 }, on("mouseSpacesGestureFollowsDrag"))
 }
+pub const AUTO_QUIT: str = "autoQuitEnabled"
+pub const ORDER: str = "spacesOrderEnabled"
+pub const LEVEL: str = "mouseAccelerationDisabled"
 pub const GREEN: str = "windowMaximizeEnabled"
 /// Working on files in the Finder.
 pub fn finder_toggles() -> Vec<Toggle> {
@@ -115,10 +119,12 @@ pub fn finder_toggles() -> Vec<Toggle> {
 /// Window buttons and Dock icons.
 pub fn window_toggles() -> Vec<Toggle> {
     [
+        Toggle { key: AUTO_QUIT, title: "Quit an app when its last window closes", skip: "autoQuitExceptions", skip_title: "Keep these apps open" }
         Toggle { key: GREEN, title: "The green button fills the screen", skip: "windowMaximizeExcludedApps" }
         Toggle { key: "dockClickMinimize", title: "Click the front app in the Dock to minimize it" }
         Toggle { key: "dockClickHide", title: "Click the front app in the Dock to hide it" }
         Toggle { key: "dockClickCycleWindows", title: "Click the front app in the Dock to go through its windows" }
+        Toggle { key: ORDER, title: "Keep Spaces in the same order" }
     ]
 }
 pub fn dock() -> core.dock.Prefs needs { Store } { core.dock.Prefs { minimize: on("dockClickMinimize"), hide: on("dockClickHide"), cycle: on("dockClickCycleWindows") } }

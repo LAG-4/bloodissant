@@ -38,12 +38,14 @@ pub struct HandPrefs {
     pub green: bool = false
     /// The Dock's process while clicks on its icons mean more; 0 is off.
     pub dock: i64 = 0
+    /// Watch for clicks on close buttons, which `side:` hears about as `closing`.
+    pub closes: bool = false
     /// Milliseconds the pointer rests before its window gets the focus; 0 is off.
     pub hover_ms: i64 = 0
     pub to: Obj = NIL
 }
 fn HandPrefs.guards(p: HandPrefs) -> bool { p.quit.on || p.close.on }
-fn HandPrefs.clicks(p: HandPrefs) -> bool { p.green || p.dock != 0 }
+fn HandPrefs.clicks(p: HandPrefs) -> bool { p.green || p.dock != 0 || p.closes }
 fn HandPrefs.acts(p: HandPrefs) -> bool { p.middle || p.sides || p.guards() || p.finder != 0 || p.clicks() }
 pub fn HandPrefs.wanted(p: HandPrefs) -> bool { p.acts() || p.hover_ms != 0 }
 
@@ -320,7 +322,11 @@ fn on_press(mut h: Hands, kind: u32, e: Obj, to: i64) -> Option<bool> needs { Rt
             h.press = Press {}
             if Ev.flags(e) & 0x1E0000 != 0 || to <= 0 || to == h.me { return .None }
             let dock = to == h.p.dock
-            if !dock && !(h.p.green && !h.skip.green.has(0, to) && in_corner(Ev.get_i(e, F_UNDER), to, at)) { return .None }
+            if !dock {
+                let (x, y) = if in_window(Ev.get_i(e, F_UNDER), to, at) is .Some(p) { p } else { return .None }
+                if h.p.closes && core.vacant.on_close(x, y) { tell(h, c"side:", "closing|$to") }
+                if !h.p.green || h.skip.green.has(0, to) || x < 40.0 || x > 92.0 || y < 4.0 || y > 44.0 { return .None }
+            }
             h.press = Press { on: true, x: at.x, y: at.y, to, count: Ev.get_i(e, F_CLICKS), dock }
             // The Dock still gets its click, and acts when the button comes up. The look at the app's windows is taken before that.
             if dock { tell(h, c"side:", "dock-down|${at.x}|${at.y}") }
@@ -349,12 +355,12 @@ fn on_press(mut h: Hands, kind: u32, e: Obj, to: i64) -> Option<bool> needs { Rt
         _ => .None
     }
 }
-/// Whether a point is where the green button usually is. The window server answers this one, so no app is waited for.
-fn in_corner(window: i64, pid: i64, at: Point) -> bool needs { Rt, Win, Ev } {
-    if window <= 0 { return false }
+/// How far a point is from its window's top left corner. The window server answers this one, so no app is waited for.
+fn in_window(window: i64, pid: i64, at: Point) -> Option<(f64, f64)> needs { Rt, Win, Ev } {
+    if window <= 0 { return .None }
     let pool = Rt.pool()
     let list = Win.windows(8, window.to_u32())
-    let yes = false
+    let out: Option<(f64, f64)> = .None
     if list.ok() {
         for i in 0..count(list) {
             let w = at_index(list, i)
@@ -362,12 +368,12 @@ fn in_corner(window: i64, pid: i64, at: Point) -> bool needs { Rt, Win, Ev } {
             let b = field(w, "kCGWindowBounds")
             let x = at.x - listed_window(b, "X").to_f64()
             let y = at.y - listed_window(b, "Y").to_f64()
-            yes = x >= 40.0 && x <= 92.0 && y >= 4.0 && y <= 44.0
+            out = .Some((x, y))
         }
         Ev.release(list)
     }
     Rt.drain(pool)
-    yes
+    out
 }
 fn at_index(list: Obj, i: i64) -> Obj needs { Rt } { at(list, i) }
 

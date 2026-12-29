@@ -44,6 +44,17 @@ linear struct App {
     moving: bool = false
     /// The click on the Dock being followed: what it will do, and whether the button is up.
     dock_turn: i64 = 0
+    /// What quits apps without windows, while that is on.
+    watch: mac.Obj = mac.NIL
+    /// Tells of mice coming and going, and the process that puts them back if this one dies.
+    mice: mac.Obj = mac.NIL
+    guard: mac.Obj = mac.NIL
+    /// How often new mice have been seen to since the last one came; they take a moment to settle.
+    mice_tries: u64 = 0
+    asleep: bool = false
+    /// A job on the Spaces order is running, and whether another is due after it.
+    ordering: bool = false
+    order_again: bool = false
     dock_next: str = ""
     dock_up: bool = false
     /// The app whose windows a Dock click minimized.
@@ -70,7 +81,7 @@ fn any_listed() -> bool needs { mac.Mac } {
 }
 
 /// Whether the taps' settings depend on which apps are running.
-fn follows_apps() -> bool needs { mac.Mac } { any_listed() || core.settings.on("mouseNavigationEnabled") }
+fn follows_apps() -> bool needs { mac.Mac } { any_listed() || core.settings.on("mouseNavigationEnabled") || core.settings.dock().on() }
 
 fn hands(target: mac.Obj) -> mac.HandPrefs needs { mac.Mac } {
     let p = mac.HandPrefs { sides: core.settings.on("mouseNavigationEnabled"), quit: core.settings.quit_rule("Quit"), close: core.settings.quit_rule("Close"), hover_ms: core.settings.hover_ms(), to: target }
@@ -96,6 +107,7 @@ fn hands(target: mac.Obj) -> mac.HandPrefs needs { mac.Mac } {
         p.copy_code = mac.key_code(99) ?? 8
         p.paste_code = mac.key_code(118) ?? 9
     }
+    p.closes = core.settings.on(core.settings.AUTO_QUIT)
     p.green = core.settings.on(core.settings.GREEN)
     if core.settings.dock().on() { p.dock = mac.pid_of("com.apple.dock") }
     p
@@ -138,6 +150,13 @@ fn sync_input(mut a: App) needs { mac.Mac } {
     // Waiting for a grant needs a quick look; keeping one needs a rare one, and nothing on needs none.
     let pace = if !wanted || !a.here { 0.0 } else if a.trusted && !broken { 60.0 } else { 2.5 }
     a.poll.set(pace, pace / 5.0, a.target, c"poll:")
+    let watch = core.settings.on(core.settings.AUTO_QUIT) && a.trusted && a.here
+    if watch != a.watch.ok() {
+        if watch { a.watch = mac.watch_start() } else {
+            mac.watch_stop(a.watch)
+            a.watch = mac.NIL
+        }
+    }
 }
 fn stop_input(move w: Option<mac.Input>) needs { mac.Mac } {
     if move w is .Some(i) { mac.input_stop(move i) }
@@ -196,6 +215,8 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
     sync_awake(mut a)
     sync_sound(mut a)
     sync_meter(mut a)
+    sync_mice(mut a)
+    sync_order(mut a, false)
 }
 
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
@@ -244,6 +265,16 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "menuDidClose:" => if a.open == arg {
                 a.open = mac.NIL
                 sync_meter(mut a)
+            }
+            // They come in steps: the device first, the values macOS gives it a little later.
+            "mice:" => {
+                a.mice_tries = 0
+                mac.on_main(this, c"mouse:", mac.NIL)
+            }
+            "mouse:" => if a.mice.ok() {
+                let _ = mac.level_mice(true)
+                if a.mice_tries < 4 { mac.later(this, c"mouse:", [0.25f64, 0.5, 0.75, 1.0][a.mice_tries]) }
+                a.mice_tries += 1
             }
             "poll:" => {
                 let broken = if a.input is .Some(i) { i.broken() } else { true }
@@ -308,8 +339,16 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
     match name {
         "NSWorkspaceSessionDidResignActiveNotification" => { a.here = false }
         "NSWorkspaceSessionDidBecomeActiveNotification" => { a.here = true }
-        "NSWorkspaceWillSleepNotification" => bluetooth_off()
+        "NSWorkspaceActiveSpaceDidChangeNotification" => {
+            sync_order(mut a, true)
+            return
+        }
+        "NSWorkspaceWillSleepNotification" => {
+            a.asleep = true
+            bluetooth_off()
+        }
         "NSWorkspaceDidWakeNotification" => {
+            a.asleep = false
             bluetooth_back()
             look(mut a)
             // The trackpad's reports stop over sleep.
@@ -328,6 +367,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
     }
     // This also ends a glide.
     sync_input(mut a)
+    sync_mice(mut a)
 }
 
 @c_fn("bl_running")
@@ -355,6 +395,11 @@ pub fn hotkey_pressed(_call: mac.Obj, event: mac.Obj, target: u64) -> i32 {
 
 pub fn main() {
     provide { mac.Mac, Hooks } {
+        // The process left behind to put the mice back.
+        if mac.argument(1) == mac.RESTORE {
+            let _ = mac.level_mice(false)
+            return
+        }
         let _ = mac.shared_app()
         let menu = mac.menu("Bloodissant")
         let a = App { menu, item: mac.status_item("drop.fill", "Bloodissant"), target: mac.NIL, input: .None, monitor: mac.monitor() }
@@ -364,10 +409,10 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"choose:", c"work:", c"done:", c"poll:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
-        for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
+        for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake", "ActiveSpaceDidChange"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
         mac.on_app("NSApplicationDidChangeScreenParametersNotification", t, c"event:")
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
         mac.on_system("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged", t, c"event:")

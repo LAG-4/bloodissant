@@ -10,26 +10,29 @@ pub fn real_path(url: Obj) -> str needs { Rt } { text(Rt.o(Rt.o(url, Rt.sel(c"UR
 pub fn running() -> Vec<core.apps.Running> needs { Rt } {
     let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
     let out: Vec<core.apps.Running> = []
-    for i in 0..count(list) {
-        let app = at(list, i)
-        let path = real_path(Rt.o(app, Rt.sel(c"executableURL")))
-        let names: Vec<str> = []
-        let own = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
-        if own != "" { names.push(own) }
-        let from: u64 = 0
-        loop {
-            let hit: Option<u64> = try path[from..path.len()].find(".app/")
-            let n = if hit is .Some(k) { k } else { break }
-            let end = from + n + 4
-            let id = text(Rt.o(Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns(path[0..end])), Rt.sel(c"bundleIdentifier")))
-            if id != "" && !names.contains(id) { names.push(id) }
-            from = end
-            continue
-        }
-        out.push(core.apps.Running { pid: Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64(), names, path })
-    }
+    for i in 0..count(list) { out.push(described(at(list, i))) }
     out
 }
+fn described(app: Obj) -> core.apps.Running needs { Rt } {
+    let path = real_path(Rt.o(app, Rt.sel(c"executableURL")))
+    let names: Vec<str> = []
+    let own = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
+    if own != "" { names.push(own) }
+    let from: u64 = 0
+    loop {
+        let hit: Option<u64> = try path[from..path.len()].find(".app/")
+        let n = if hit is .Some(k) { k } else { break }
+        let end = from + n + 4
+        let id = text(Rt.o(Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns(path[0..end])), Rt.sel(c"bundleIdentifier")))
+        if id != "" && !names.contains(id) { names.push(id) }
+        from = end
+        continue
+    }
+    core.apps.Running { pid: pid_in(app), names, path }
+}
+fn pid_in(app: Obj) -> i64 needs { Rt } { Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64() }
+/// The running app with this process id, or nil.
+fn app_of(pid: i64) -> Obj needs { Rt } { Rt.o_i32(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationWithProcessIdentifier:"), pid.to_i32()) }
 
 /// An app that has windows and a Dock icon, for menus that let the user pick one.
 pub struct App { pub id: str, pub name: str, pub pid: i64 }

@@ -1,0 +1,376 @@
+/// Quits apps whose last window was closed. Apps are asked about their windows on a thread of its own, so one that answers
+/// slowly holds up nothing else.
+namespace mac
+
+pub extern service Watcher {
+    fn make(pid: i32, cb: std.ffi.CFn<fn(Obj, Obj, Obj, u64) -> ()>, mut out: Obj) -> i32 = "AXObserverCreate";
+    fn add(o: Obj, e: Obj, name: Obj, user: u64) -> i32 = "AXObserverAddNotification";
+    fn source(o: Obj) -> Obj = "AXObserverGetRunLoopSource";
+    fn pid(e: Obj, mut pid: i32) -> i32 = "AXUIElementGetPid";
+    fn same(a: Obj, b: Obj) -> bool = "CFEqual";
+    @c_symbol("bl_watch") fn message() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>;
+    @c_symbol("bl_watch_ax") fn told() -> std.ffi.CFn<fn(Obj, Obj, Obj, u64) -> ()>;
+}
+
+/// One app being watched. Every object here is owned.
+struct Held { pid: i64, app: Obj, observer: Obj, had: bool = false, small: Vec<Obj> = [], closed_at: u64 = 0, checked_at: u64 = 0, round: i64 = 0, waiting: bool = false }
+linear struct Watch { this: Obj, me: i64, base: core.stamp.Timebase, apps: Vec<Held> = [], busy: Vec<i64> = [] }
+
+fn Watch.find(w: Watch, pid: i64) -> Option<u64> {
+    for i in 0..w.apps.len() { if w.apps[i].pid == pid { return .Some(i) } }
+    .None
+}
+
+/// Starts watching. Returns what `watch_stop` and `watch_closed` take, or nil.
+pub fn watch_start() -> Obj needs { Rt, Ev, Watcher } {
+    let made: u64 = match std.hot.try_box_new_shared<Watch>(Watch { this: NIL, me: Ev.getpid().to_i64(), base: timebase() }) { .Ok(n) => n, .Err(w) => {
+        let Watch { .. } = move w
+        return NIL
+    } }
+    let c = Rt.cls(c"BLWatch")
+    if !c.ok() {
+        c = Rt.alloc_class(Rt.cls(c"NSObject"), c"BLWatch", 0)
+        for name in [c"loop:", c"workspace:", c"app:", c"gone:", c"look:", c"check:", c"closing:", c"space:", c"stop:"] { let _ = Rt.add_method(c, Rt.sel(name), Watcher.message(), c"v@:@") }
+        Rt.register_class(c)
+    }
+    let t = Rt.o(Rt.o(c, Rt.sel(c"alloc")), Rt.sel(c"init"))
+    let w = std.hot.box_take<Watch>(made)
+    w.this = t
+    std.hot.box_put<Watch>(made, move w)
+    Rt.attach(t, Rt.sel(c"bl_state"), made, 0)
+    let thread = Rt.o_oso(Rt.o(Rt.cls(c"NSThread"), Rt.sel(c"alloc")), Rt.sel(c"initWithTarget:selector:object:"), t, Rt.sel(c"loop:"), NIL)
+    Rt.attach(t, Rt.sel(c"bl_thread"), thread.raw, 0)
+    Rt.v(thread, Rt.sel(c"start"))
+    for n in ["DidLaunchApplication", "DidTerminateApplication", "DidActivateApplication", "ActiveSpaceDidChange"] { on_workspace("NSWorkspace${n}Notification", t, c"workspace:") }
+    t
+}
+fn hand_over(t: Obj, method: std.ffi.CStr, with: str, wait: bool) needs { Rt } { Rt.v_soob(t, Rt.sel(c"performSelector:onThread:withObject:waitUntilDone:"), Rt.sel(method), Obj { raw: Rt.attached(t, Rt.sel(c"bl_thread")) }, ns(with), wait) }
+/// The close button of one of this app's windows was clicked. An app that only hides then may quit too.
+pub fn watch_closed(t: Obj, pid: i64) needs { Rt } { if t.ok() { hand_over(t, c"closing:", "$pid", false) } }
+pub fn watch_stop(t: Obj) needs { Rt } {
+    if !t.ok() { return }
+    Rt.v_o(Rt.o(workspace(), Rt.sel(c"notificationCenter")), Rt.sel(c"removeObserver:"), t)
+    hand_over(t, c"stop:", "", true)
+    Rt.v(Obj { raw: Rt.attached(t, Rt.sel(c"bl_thread")) }, Rt.sel(c"release"))
+    Rt.v(t, Rt.sel(c"release"))
+}
+
+@c_fn("bl_watch")
+pub fn watch_message(this: Obj, cmd: Sel, arg: Obj) {
+    provide { Mac } {
+        let name = selector(cmd)
+        // This one arrives on the main thread, so it leaves the state alone.
+        if name == "workspace:" {
+            let what = notification_name(arg)
+            if what == "NSWorkspaceActiveSpaceDidChangeNotification" {
+                hand_over(this, c"space:", "", false)
+                return
+            }
+            let pid = pid_in(field(Rt.o(arg, Rt.sel(c"userInfo")), "NSWorkspaceApplicationKey"))
+            if pid > 0 { if what == "NSWorkspaceDidTerminateApplicationNotification" { hand_over(this, c"gone:", "$pid", false) } else { hand_over(this, c"app:", "$pid|0", false) } }
+            return
+        }
+        if name == "loop:" {
+            watch_loop(this)
+            return
+        }
+        let id = state_of(this)
+        if id == 0 { return }
+        let pool = Rt.pool()
+        let f = text(arg).split("|")
+        let pid = std.num.parse_i64(f[0]) ?? 0
+        if name == "stop:" {
+            Rt.attach(this, Rt.sel(c"bl_state"), 0, 0)
+            let w = std.hot.box_into_inner<Watch>(id)
+            while !w.apps.is_empty() { forget(mut w, 0) }
+            let Watch { .. } = move w
+            // Delayed checks go with it.
+            Rt.v_o(Rt.cls(c"NSObject"), Rt.sel(c"cancelPreviousPerformRequestsWithTarget:"), this)
+            Ev.loop_stop(Ev.loop_current())
+            Rt.drain(pool)
+            return
+        }
+        let w = std.hot.box_take<Watch>(id)
+        match name {
+            "app:" => take_on(mut w, pid, std.num.parse_i64(f[1]) ?? 0, id)
+            "gone:" => if w.find(pid) is .Some(i) { forget(mut w, i) }
+            "look:" => if w.find(pid) is .Some(i) {
+                w.apps[i].waiting = false
+                refresh(mut w, i, id)
+            }
+            "check:" => check(mut w, pid, f[1] == "1")
+            "closing:" => if w.find(pid) is .Some(i) {
+                refresh(mut w, i, id)
+                w.apps[i].had = true
+                w.apps[i].closed_at = clock(w.base)
+                checks(mut w, i)
+            }
+            // Accessibility can't describe a window on a hidden Space, so apps without a known one get another look.
+            "space:" => for i in 0..w.apps.len() { if w.apps[i].round > 0 {
+                w.apps[i].round = 0
+                refresh(mut w, i, id)
+            } }
+            _ => {}
+        }
+        std.hot.box_put<Watch>(id, move w)
+        Rt.drain(pool)
+    }
+}
+fn watch_loop(this: Obj) needs { Mac } {
+    let pool = Rt.pool()
+    // Without a source the loop would end at once.
+    Rt.v_oo(Rt.o(Rt.cls(c"NSRunLoop"), Rt.sel(c"currentRunLoop")), Rt.sel(c"addPort:forMode:"), Rt.o(Rt.cls(c"NSPort"), Rt.sel(c"port")), ns("kCFRunLoopDefaultMode"))
+    for r in running() { Rt.v_fso(this, Rt.sel(c"performSelector:withObject:afterDelay:"), Rt.sel(c"app:"), ns("${r.pid}|0"), 0.0) }
+    let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
+    // 2 is `CFRunLoopStop`.
+    while Ev.loop_run(mode, 1e9, false) != 2 { continue }
+    Ev.release(mode)
+    Rt.drain(pool)
+}
+
+fn forget(mut w: Watch, i: u64) needs { Ev } {
+    let h: Option<Held> = try w.apps.remove(i)
+    if h is .Some(old) {
+        for s in old.small { Ev.release(s) }
+        // Releasing the observer also takes its source off the loop.
+        Ev.release(old.observer)
+        Ev.release(old.app)
+    }
+}
+const PAUSES: [f64; 6] = [0.15, 0.4, 1.0, 2.5, 5.0, 10.0]
+/// Watches an app from now on. One that is too busy to answer is asked again a few times.
+fn take_on(mut w: Watch, pid: i64, attempt: i64, id: u64) needs { Mac } {
+    let app = app_of(pid)
+    if pid == w.me || !app.ok() || Rt.b(app, Rt.sel(c"isTerminated")) || Rt.i(app, Rt.sel(c"activationPolicy")) != 0 { return }
+    if w.find(pid) is .Some(i) {
+        refresh(mut w, i, id)
+        return
+    }
+    let retry: Option<u64> = .None
+    for i in 0..w.busy.len() { if w.busy[i] == pid { retry = .Some(i) } }
+    if attempt == 0 && retry.is_some() { return }
+    let e = Ax.app(pid.to_i32())
+    let _ = Ax.patience(e, 0.35)
+    // Asked for its windows, not its role: a role makes browsers build their whole accessibility tree for good.
+    let list = NIL
+    let got = Ax.value(e, ns("AXWindows"), mut list)
+    if list.ok() { Ev.release(list) }
+    if got == SILENT {
+        Ev.release(e)
+        if retry.is_none() { w.busy.push(pid) }
+        if attempt < 6 { later_with(w.this, c"app:", ns("$pid|${attempt + 1}"), PAUSES[attempt.to_u64()]) } else { unbusy(mut w, pid) }
+        return
+    }
+    unbusy(mut w, pid)
+    let o = NIL
+    if Watcher.make(pid.to_i32(), Watcher.told(), mut o) != 0 || !o.ok() {
+        Ev.release(e)
+        return
+    }
+    for n in ["AXWindowCreated", "AXMainWindowChanged", "AXFocusedWindowChanged", "AXApplicationHidden", "AXApplicationShown"] { let _ = Watcher.add(o, e, ns(n), id) }
+    let mode = ns("kCFRunLoopDefaultMode")
+    Ev.loop_add(Ev.loop_current(), Watcher.source(o), mode)
+    w.apps.push(Held { pid, app: e, observer: o })
+    refresh(mut w, w.apps.len() - 1, id)
+}
+fn unbusy(mut w: Watch, pid: i64) {
+    let kept: Vec<i64> = []
+    for p in w.busy { if p != pid { kept.push(p) } }
+    w.busy = kept
+}
+const SILENT: i32 = -25204
+
+@c_fn("bl_watch_ax")
+pub fn watch_told(_observer: Obj, e: Obj, note: Obj, id: u64) {
+    provide { Mac } {
+        let pool = Rt.pool()
+        let pid: i32 = 0
+        let _ = Watcher.pid(e, mut pid)
+        let w = std.hot.box_take<Watch>(id)
+        if w.find(pid.to_i64()) is .Some(i) {
+            match text(note) {
+                "AXWindowMiniaturized" => add_small(mut w.apps[i], e)
+                "AXUIElementDestroyed" => {
+                    drop_small(mut w.apps[i], e)
+                    checks(mut w, i)
+                }
+                // Hiding an app is no reason to quit it, unless its close button did it.
+                "AXApplicationHidden" => if recent(w, i) { checks(mut w, i) }
+                what => {
+                    if what == "AXWindowDeminiaturized" { drop_small(mut w.apps[i], e) }
+                    // One look covers a burst of these.
+                    if !w.apps[i].waiting {
+                        w.apps[i].waiting = true
+                        later_with(w.this, c"look:", ns("$pid"), 0.0)
+                    }
+                }
+            }
+        }
+        std.hot.box_put<Watch>(id, move w)
+        Rt.drain(pool)
+    }
+}
+fn has(list: Vec<Obj>, e: Obj) -> bool needs { Watcher } {
+    for o in list { if Watcher.same(o, e) { return true } }
+    false
+}
+fn add_small(mut h: Held, e: Obj) needs { Ev, Watcher } { if !has(h.small, e) { h.small.push(Ev.retain(e)) } }
+fn drop_small(mut h: Held, e: Obj) needs { Ev, Watcher } {
+    let kept: Vec<Obj> = []
+    for o in h.small { if Watcher.same(o, e) { Ev.release(o) } else { kept.push(o) } }
+    h.small = kept
+}
+fn recent(w: Watch, i: u64) -> bool needs { Ev } { w.apps[i].closed_at != 0 && clock(w.base) - w.apps[i].closed_at <= 5000000000 }
+
+/// A closing window fades for a quarter of a second and still counts meanwhile, so one look isn't enough.
+fn checks(mut w: Watch, i: u64) needs { Rt, Ev } {
+    let now = clock(w.base)
+    if w.apps[i].checked_at != 0 && now - w.apps[i].checked_at < 250000000 { return }
+    w.apps[i].checked_at = now
+    for s in [0.35f64, 1.0, 2.2] { later_with(w.this, c"check:", ns("${w.apps[i].pid}|1"), s) }
+}
+
+/// `.None` when the window doesn't say.
+fn ax_maybe(e: Obj, name: str) -> Option<bool> needs { Rt, Ax, Ev } {
+    let v = ax_get(e, name)
+    if !v.ok() { return .None }
+    let n = number(v)
+    Ev.release(v)
+    if n is .Some(k) { .Some(k != 0) } else { .None }
+}
+/// Looks at every window an app admits to. `quitting` stops at the first that matters.
+fn windows_seen(mut h: Held, quitting: bool, id: u64) -> (core.vacant.Seen, i64, i64) needs { Mac } {
+    let list = NIL
+    let got = Ax.value(h.app, ns("AXWindows"), mut list)
+    let seen: core.vacant.Seen = match got { 0 => if is_list(list) { .Empty } else { .Unsure }, -25205 | -25208 | -25212 => .Unlisted, _ => .Unsure }
+    let own: Vec<Obj> = []
+    if is_list(list) { for i in 0..count(list) { own.push(Ev.retain(at(list, i))) } }
+    for n in ["AXMainWindow", "AXFocusedWindow"] {
+        let e = ax_get(h.app, n)
+        if e.ok() { if has(own, e) { Ev.release(e) } else { own.push(e) } }
+    }
+    let found: i64 = 0
+    let watched: i64 = 0
+    for e in own {
+        if quitting && (seen == .Present || seen == .Unsure) { continue }
+        let _ = Ax.patience(e, 0.35)
+        let small = ax_maybe(e, "AXMinimized")
+        let kind: Option<bool> = if small != .Some(true) && ax_flag(e, "AXFullScreen") { .Some(true) } else { core.vacant.standard(small, ax_text(e, "AXRole"), ax_text(e, "AXSubrole")) }
+        if kind is .Some(yes) {
+            if !yes { continue }
+            seen = .Present
+            found += 1
+            if small == .Some(true) { add_small(mut h, e) } else { drop_small(mut h, e) }
+            if quitting { continue }
+            for n in ["AXUIElementDestroyed", "AXWindowMiniaturized", "AXWindowDeminiaturized"] {
+                let r = Watcher.add(h.observer, e, ns(n), id)
+                // -25209 is one that is already watched.
+                if n == "AXUIElementDestroyed" && (r == 0 || r == -25209) { watched += 1 }
+            }
+        } else { seen = .Unsure }
+    }
+    for e in own { Ev.release(e) }
+    if list.ok() { Ev.release(list) }
+    (seen, found, watched)
+}
+fn refresh(mut w: Watch, i: u64, id: u64) needs { Mac } {
+    let (_, found, watched) = windows_seen(mut w.apps[i], false, id)
+    let pid = w.apps[i].pid
+    let any = found > 0 || provide { AskMac } { core.vacant.has_window(window_rows(), pid, false) }
+    let had = w.apps[i].had
+    if any { w.apps[i].had = true }
+    // Some windows can't be watched yet: the app is busy, or they are on another Space.
+    let more = if any { watched < (if found > 1 { found } else { 1 }) } else { !had && watched == 0 }
+    if !more {
+        w.apps[i].round = 0
+        return
+    }
+    if w.apps[i].round < 3 {
+        later_with(w.this, c"look:", ns("$pid"), [0.5f64, 1.0, 2.5][w.apps[i].round.to_u64()])
+        w.apps[i].round += 1
+    }
+}
+
+fn window_rows() -> Vec<core.vacant.Row> needs { Rt, Win, Ev } {
+    let out: Vec<core.vacant.Row> = []
+    // Every window without the desktop, hidden ones too.
+    let list = Win.windows(16, 0)
+    if !list.ok() { return out }
+    for i in 0..count(list) {
+        let w = at(list, i)
+        let b = field(w, "kCGWindowBounds")
+        out.push(core.vacant.Row {
+            pid: listed_window(w, "kCGWindowOwnerPID"), id: listed_window(w, "kCGWindowNumber"), layer: listed_window(w, "kCGWindowLayer")
+            alpha: Rt.f(field(w, "kCGWindowAlpha"), Rt.sel(c"doubleValue")), w: Rt.f(field(b, "Width"), Rt.sel(c"doubleValue")), h: Rt.f(field(b, "Height"), Rt.sel(c"doubleValue"))
+            shown: listed_window(w, "kCGWindowIsOnscreen") != 0
+        })
+    }
+    Ev.release(list)
+    out
+}
+layer AskMac: core.vacant.Ask needs { Rt, Dl, Ev } {
+    /// An app of its own never counts, even one the other started.
+    fn owner_of(pid: i64) -> i64 {
+        let a = app_of(pid)
+        if a.ok() && Rt.i(a, Rt.sel(c"activationPolicy")) == 0 { return 0 }
+        (private_call(c"/usr/lib/libSystem.B.dylib", c"responsibility_get_pid_responsible_for_pid", pid.to_u64(), 0) ?? 0).to_i64() & 0xFFFFFFFF
+    }
+    /// The bit is there from macOS 26. A window the server no longer knows isn't minimized; one it won't discuss might be.
+    fn minimized(id: i64) -> Option<bool> {
+        if macos() < 26 { return .Some(false) }
+        if window_marks(id) is .Some(m) { if m == 0 { .None } else { .Some(m >> 60 & 1 != 0) } } else { .Some(false) }
+    }
+    fn visible() -> Option<Vec<u64>> {
+        let out: Vec<u64> = []
+        for r in space_rows() { if r.now != 0 { out.push(r.now) } }
+        .Some(out)
+    }
+    fn spaces(id: i64) -> Option<Vec<u64>> { spaces_of(id) }
+}
+
+/// Whether the app may quit now, going by its settings, its windows and the apps that need it.
+fn may_quit(mut w: Watch, i: u64) -> bool needs { Mac } {
+    let pid = w.apps[i].pid
+    let app = app_of(pid)
+    if !w.apps[i].had || !app.ok() || Rt.b(app, Rt.sel(c"isTerminated")) { return false }
+    if Rt.b(app, Rt.sel(c"isHidden")) && !recent(w, i) { return false }
+    if core.vacant.excepted(described(app).names, core.settings.Store.list("autoQuitExceptions")) { return false }
+    let id = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
+    let b = Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithURL:"), Rt.o(app, Rt.sel(c"bundleURL")))
+    // Menu bar apps show a Dock icon only while a window is open.
+    if plist_flag(b, "LSBackgroundOnly") || (plist_flag(b, "LSUIElement") && !core.settings.Store.list("autoQuitDockApps").contains(id)) { return false }
+    if !w.apps[i].small.is_empty() { return false }
+    let (seen, _, _) = windows_seen(mut w.apps[i], true, 0)
+    if seen == .Present || seen == .Unsure || (seen == .Unlisted && macos() < 26) { return false }
+    if provide { AskMac } { core.vacant.has_window(window_rows(), pid, true) } { return false }
+    !needed(id, pid)
+}
+fn plist_flag(bundle: Obj, key: str) -> bool needs { Rt } {
+    if !bundle.ok() { return false }
+    let v = Rt.o_o(bundle, Rt.sel(c"objectForInfoDictionaryKey:"), ns(key))
+    v.ok() && Rt.b(v, Rt.sel(c"boolValue"))
+}
+/// Whether another running app was made by this one and closes with it, like a web app of a browser.
+fn needed(id: str, pid: i64) -> bool needs { Rt } {
+    if id == "" { return false }
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    for i in 0..count(list) {
+        let app = at(list, i)
+        if pid_in(app) == pid || Rt.i(app, Rt.sel(c"activationPolicy")) != 0 { continue }
+        let b = Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithURL:"), Rt.o(app, Rt.sel(c"bundleURL")))
+        if b.ok() && text(Rt.o_o(b, Rt.sel(c"objectForInfoDictionaryKey:"), ns("CrBundleIdentifier"))) == id { return true }
+    }
+    false
+}
+/// An app leaving full screen has no window for a moment, so it is looked at twice before it is asked to quit.
+fn check(mut w: Watch, pid: i64, first: bool) needs { Mac } {
+    let i = if w.find(pid) is .Some(k) { k } else { return }
+    if !may_quit(mut w, i) { return }
+    if first {
+        later_with(w.this, c"check:", ns("$pid|0"), 1.2)
+        return
+    }
+    w.apps[i].had = false
+    w.apps[i].closed_at = 0
+    let _ = Rt.b(app_of(pid), Rt.sel(c"terminate"))
+}

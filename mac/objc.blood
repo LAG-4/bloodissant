@@ -75,6 +75,7 @@ pub extern service Rt {
     fn v_fso(r: Obj, s: Sel, a: Sel, b: Obj, c: f64) -> () = "objc_msgSend";
     fn b_open(r: Obj, s: Sel, item: Obj, x: f64, y: f64, view: Obj) -> bool = "objc_msgSend";
     fn cstr(r: Obj, s: Sel) -> std.ffi.CStr = "objc_msgSend";
+    fn v_soob(r: Obj, s: Sel, a: Sel, thread: Obj, with: Obj, wait: bool) -> () = "objc_msgSend";
     fn timer(r: Obj, s: Sel, t: f64, target: Obj, action: Sel, info: Obj, rep: bool) -> Obj = "objc_msgSend";
 }
 
@@ -124,4 +125,4 @@ pub fn boxed(n: i64) -> Obj needs { Rt } { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"
 pub fn unboxed(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"integerValue")) }
 
 /// Everything the app may ask of macOS.
-pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder }
+pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot }

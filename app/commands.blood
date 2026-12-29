@@ -71,7 +71,14 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "quitall" => mac.quit_apps(core.settings.Store.list(KEPT), if f[1] == "others" { mac.front_app() } else { -1 })
         "end" | "finder" | "eject" | "display" => send(a, command)
         // Hand the taps back before the process goes, so no event waits on them.
-        "quit" => stop_input(std.mem.replace(mut a.input, .None))
+        "quit" => {
+            stop_input(std.mem.replace(mut a.input, .None))
+            mac.watch_stop(a.watch)
+            a.watch = mac.NIL
+            let _ = mac.level_mice(false)
+            mac.mice_unguard(a.guard)
+            a.guard = mac.NIL
+        }
         _ => {}
     }
 }

@@ -1,0 +1,199 @@
+/// Turning off pointer acceleration for mice. macOS keeps these values per device, so each one's own value is written down
+/// first and put back when the feature stops, even if the app is killed.
+namespace mac
+
+pub extern service Mice {
+    fn client(alloc: Obj) -> Obj = "IOHIDEventSystemClientCreateSimpleClient";
+    fn devices(client: Obj) -> Obj = "IOHIDEventSystemClientCopyServices";
+    fn id(device: Obj) -> Obj = "IOHIDServiceClientGetRegistryID";
+    fn is(device: Obj, page: u32, usage: u32) -> bool = "IOHIDServiceClientConformsTo";
+    fn get(device: Obj, key: Obj) -> Obj = "IOHIDServiceClientCopyProperty";
+    fn set(device: Obj, key: Obj, value: Obj) -> bool = "IOHIDServiceClientSetProperty";
+    fn type_of(v: Obj) -> u64 = "CFGetTypeID";
+    fn bool_type() -> u64 = "CFBooleanGetTypeID";
+    fn manager(alloc: Obj, options: u32) -> Obj = "IOHIDManagerCreate";
+    fn matching(m: Obj, what: Obj) -> () = "IOHIDManagerSetDeviceMatching";
+    fn on_arrival(m: Obj, cb: std.ffi.CFn<fn(u64, i32, Obj, Obj) -> ()>, user: u64) -> () = "IOHIDManagerRegisterDeviceMatchingCallback";
+    fn on_removal(m: Obj, cb: std.ffi.CFn<fn(u64, i32, Obj, Obj) -> ()>, user: u64) -> () = "IOHIDManagerRegisterDeviceRemovalCallback";
+    fn schedule(m: Obj, l: Obj, mode: Obj) -> () = "IOHIDManagerScheduleWithRunLoop";
+    fn unschedule(m: Obj, l: Obj, mode: Obj) -> () = "IOHIDManagerUnscheduleFromRunLoop";
+    @c_symbol("bl_mice") fn changed() -> std.ffi.CFn<fn(u64, i32, Obj, Obj) -> ()>;
+}
+@c_fn("bl_mice")
+pub fn mice_changed(target: u64, _result: i32, _from: Obj, _device: Obj) { provide { Rt } { on_main(Obj { raw: target }, c"mice:", NIL) } }
+
+/// Tells `target` by `mice:` when a mouse comes or goes. Returns what `mice_unwatch` takes.
+pub fn mice_watch(target: Obj) -> Obj needs { Rt, Mice, Power } {
+    let m = Mice.manager(NIL, 0)
+    if !m.ok() { return NIL }
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), boxed(1), ns("DeviceUsagePage"))
+    Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), boxed(2), ns("DeviceUsage"))
+    Mice.matching(m, d)
+    Mice.on_arrival(m, Mice.changed(), target.raw)
+    Mice.on_removal(m, Mice.changed(), target.raw)
+    Mice.schedule(m, Power.main_loop(), ns("kCFRunLoopDefaultMode"))
+    m
+}
+pub fn mice_unwatch(m: Obj) needs { Rt, Mice, Power, Ev } {
+    if !m.ok() { return }
+    Mice.unschedule(m, Power.main_loop(), ns("kCFRunLoopDefaultMode"))
+    Ev.release(m)
+}
+
+const NOTES: str = "mouseAccelerationRecovery"
+/// A mouse, and how to know it again after it is plugged in anew.
+@derive(Copy)
+struct Mouse { device: Obj, id: u64 }
+/// What a mouse had before: the start-up this belongs to, the mouse, the key, its value and whether that was a yes or no.
+struct Before { boot: u64, id: u64, who: str, key: str, value: i64, flag: bool }
+fn Before.text(b: Before) -> str { "${b.boot}\t${b.id}\t${b.who}\t${b.key}\t${b.value}\t${if b.flag { "1" } else { "0" }}" }
+
+fn mouse_text(d: Obj, key: str) -> str needs { Rt, Mice, Ev } {
+    let v = Mice.get(d, ns(key))
+    if !v.ok() { return "" }
+    let s = if is_text(v) { text(v) } else { "${number(v) ?? 0}" }
+    Ev.release(v)
+    s
+}
+/// The most lasting name a mouse has; "" when it could be mistaken for another.
+fn who(m: Mouse) -> str needs { Rt, Mice, Ev } {
+    for k in ["PhysicalDeviceUniqueID", "SerialNumber"] {
+        let s = mouse_text(m.device, k)
+        if s != "" { return "$k ${s.replace("\t", " ")}" }
+    }
+    let out = ""
+    for k in ["VendorID", "ProductID", "LocationID"] {
+        let s = mouse_text(m.device, k)
+        if s == "" || s == "0" { return "" }
+        out.push("/$s")
+    }
+    out
+}
+/// A number a device keeps, and whether it is a yes or no.
+fn kept(d: Obj, key: str) -> Option<(i64, bool)> needs { Rt, Mice, Ev } {
+    let v = Mice.get(d, ns(key))
+    if !v.ok() { return .None }
+    let flag = Mice.type_of(v) == Mice.bool_type()
+    let n = number(v)
+    Ev.release(v)
+    if n is .Some(k) { .Some((k, flag)) } else { .None }
+}
+fn put_kept(d: Obj, key: str, value: i64, flag: bool) -> bool needs { Rt, Mice, Ev } {
+    if kept(d, key) == .Some((value, flag)) { return true }
+    let v = if flag { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithBool:"), value) } else { boxed(value) }
+    Mice.set(d, ns(key), v) && kept(d, key) == .Some((value, flag))
+}
+
+fn notes(boot: u64) -> Vec<Before> needs { core.settings.Store } {
+    let out: Vec<Before> = []
+    for s in core.settings.Store.list(NOTES) {
+        let f = s.split("\t")
+        if f.len() != 6 { continue }
+        // Device numbers start over when the Mac does.
+        if (std.num.parse_u64(f[0]) ?? 0) != boot { continue }
+        if f[3] != LINEAR && f[3] != "HIDPointerAcceleration" && f[3] != "HIDMouseAcceleration" { continue }
+        out.push(Before { boot, id: std.num.parse_u64(f[1]) ?? 0, who: f[2].clone(), key: f[3].clone(), value: std.num.parse_i64(f[4]) ?? 0, flag: f[5] == "1" })
+    }
+    out
+}
+fn write_notes(all: Vec<Before>) needs { Rt } {
+    let list: Vec<str> = []
+    for b in all { list.push(b.text()) }
+    if list.is_empty() { drop_key(NOTES) } else { save_list(NOTES, list) }
+}
+const LINEAR: str = "HIDUseLinearScalingMouseAcceleration"
+
+/// Every mouse, leaving out trackpads.
+fn mice(client: Obj) -> (Obj, Vec<Mouse>) needs { Rt, Mice, Ev } {
+    let list = Mice.devices(client)
+    let out: Vec<Mouse> = []
+    if is_list(list) {
+        for i in 0..count(list) {
+            let d = at(list, i)
+            let id = number(Mice.id(d)) ?? 0
+            if id != 0 && Mice.is(d, 1, 2) && mouse_text(d, "HIDPointerAccelerationType") != "HIDTrackpadAcceleration" { out.push(Mouse { device: d, id: id.to_u64() }) }
+        }
+    }
+    (list, out)
+}
+pub fn count_mice() -> u64 needs { Rt, Mice, Ev } {
+    let c = Mice.client(NIL)
+    let (list, all) = mice(c)
+    if list.ok() { Ev.release(list) }
+    Ev.release(c)
+    all.len()
+}
+/// Turns acceleration off for every mouse connected, or puts back what each one had. Returns whether something is still to be
+/// put back.
+pub fn level_mice(on: bool) -> bool needs { Rt, Mice, Ev, Boot, core.settings.Store } {
+    let boot = Boot.time()
+    let before = notes(boot)
+    if !on && before.is_empty() { return false }
+    let client = Mice.client(NIL)
+    if !client.ok() { return !before.is_empty() }
+    let (list, all) = mice(client)
+    let left: Vec<Before> = []
+    for b in before {
+        let here: Option<Mouse> = .None
+        let again: Vec<Mouse> = []
+        for m in all { if m.id == b.id { here = .Some(m) } else if b.who != "" && who(m) == b.who { again.push(m) } }
+        if here is .Some(m) {
+            if on || !put_kept(m.device, b.key, b.value, b.flag) { left.push(b.clone()) }
+        // The same mouse under a new number came back with our value, which must not pass for its own.
+        } else if again.len() != 1 || !put_kept(again[0].device, b.key, b.value, b.flag) { left.push(b.clone()) }
+    }
+    write_notes(left)
+    if on {
+        for m in all {
+            let old: Option<Before> = .None
+            for b in left { if b.id == m.id { old = .Some(b.clone()) } }
+            if old.is_none() {
+                let accel = if mouse_text(m.device, "HIDPointerAccelerationType") == "HIDMouseAcceleration" || kept(m.device, "HIDPointerAcceleration").is_none() { "HIDMouseAcceleration" } else { "HIDPointerAcceleration" }
+                for key in [LINEAR, accel] {
+                    if old.is_some() { continue }
+                    if kept(m.device, key) is .Some(v) {
+                        let (value, flag) = v
+                        old = .Some(Before { boot, id: m.id, who: who(m), key: key.clone(), value, flag })
+                    }
+                }
+                if old is .Some(b) {
+                    // Written down before anything changes.
+                    left.push(b.clone())
+                    write_notes(left)
+                }
+            }
+            if old is .Some(b) {
+                let linear = b.key == LINEAR
+                if !put_kept(m.device, b.key, if linear { 1 } else { -1 }, linear && b.flag) { let _ = put_kept(m.device, b.key, b.value, b.flag) }
+            }
+        }
+    }
+    if list.ok() { Ev.release(list) }
+    Ev.release(client)
+    !left.is_empty()
+}
+
+pub extern service Boot { fn time() -> u64 = "bl_boot"; }
+
+pub const RESTORE: str = "--restore-mice"
+/// A process that waits for this one to go, however it goes, and then puts the mice back. Returns the pipe that holds it.
+pub fn mice_guard() -> Obj needs { Rt } {
+    let me = text(Rt.o(Rt.o(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"executableURL")), Rt.sel(c"path")))
+    if me == "" { return NIL }
+    let t = new(c"NSTask")
+    let pipe = Rt.o(Rt.cls(c"NSPipe"), Rt.sel(c"pipe"))
+    Rt.v_o(t, Rt.sel(c"setExecutableURL:"), file_url("/bin/sh"))
+    Rt.v_o(t, Rt.sel(c"setArguments:"), array([ns("-c"), ns("IFS= read -r _; exec \"$$1\" \"$$2\""), ns("sh"), ns(me), ns(RESTORE)]))
+    Rt.v_o(t, Rt.sel(c"setStandardInput:"), pipe)
+    let none = Rt.o(Rt.cls(c"NSFileHandle"), Rt.sel(c"fileHandleWithNullDevice"))
+    Rt.v_o(t, Rt.sel(c"setStandardOutput:"), none)
+    Rt.v_o(t, Rt.sel(c"setStandardError:"), none)
+    if !Rt.b_i(t, Rt.sel(c"launchAndReturnError:"), 0) { return NIL }
+    Rt.o(Rt.o(pipe, Rt.sel(c"fileHandleForWriting")), Rt.sel(c"retain"))
+}
+pub fn mice_unguard(pipe: Obj) needs { Rt } {
+    if !pipe.ok() { return }
+    Rt.v(pipe, Rt.sel(c"closeFile"))
+    Rt.v(pipe, Rt.sel(c"release"))
+}

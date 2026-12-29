@@ -9,6 +9,10 @@ fn aside(mut a: App, job: str) -> bool needs { mac.Mac } {
             uncut(mut a)
             true
         }
+        "closing" => {
+            mac.watch_closed(a.watch, number(f[1]))
+            true
+        }
         "dock-down" => {
             a.dock_turn += 1
             a.dock_next = ""
@@ -84,6 +88,7 @@ fn finder_work(f: Vec<str>) -> Option<str> needs { mac.Mac } {
             mac.press_system(number(f[1]).to_i32())
             .Some("")
         }
+        "order" => .Some("ordered|${mac.keep_order(f[1] == "1", f[2] == "1", mac.DOCK_ID, number(f[3]), { => mac.run("/usr/bin/killall", ["Dock"]) == 0 })}")
         "dock-look" => .Some("dock-saw|${mac.dock_look(real(f[1]), real(f[2]), core.settings.dock(), number(f[3]), number(f[4]))}|${f[5]}")
         "dock" => {
             // Lets the Dock finish with the click first.
@@ -133,6 +138,15 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
             let bad = number(f[2])
             if number(f[1]) + bad > 0 { tell(mut a, if bad == 0 { "${items(number(f[1]))} moved" } else { "${items(number(f[1]))} moved, $bad could not be" }) }
         }
+        "ordered" => {
+            a.ordering = false
+            if f[1] == "bad" { a.note = "The Dock's settings could not be changed" }
+            // Rearranging was turned back on in System Settings, and that choice stands.
+            if f[1] == "let-go" {
+                mac.save_flag(core.settings.ORDER, false)
+                mac.order_forget()
+            } else if a.order_again { sync_order(mut a, false) }
+        }
         "dock-saw" => {
             if number(f[3]) == a.dock_turn && f[2] != "0" {
                 a.dock_next = "${f[1]}|${f[2]}"
@@ -153,3 +167,34 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
 }
 fn number(s: str) -> i64 { std.num.parse_i64(s) ?? 0 }
 fn real(s: str) -> f64 { std.num.parse_f64(s) ?? 0.0 }
+
+/// Brings the Dock's Spaces setting in line. `look` only checks whether the person has changed it back.
+fn sync_order(mut a: App, look: bool) needs { mac.Mac } {
+    let on = core.settings.on(core.settings.ORDER)
+    if !on && !mac.order_owed() { return }
+    if a.ordering {
+        if !look { a.order_again = true }
+        return
+    }
+    a.ordering = true
+    if !look { a.order_again = false }
+    send(a, "order|${if on { "1" } else { "0" }}|${if look { "1" } else { "0" }}|${mac.pid_of(mac.DOCK_ID)}")
+}
+/// Turns pointer acceleration off for mice, or puts it back.
+fn sync_mice(mut a: App) needs { mac.Mac } {
+    let on = core.settings.on(core.settings.LEVEL) && a.here && !a.asleep
+    if on == a.mice.ok() && on { return }
+    if on {
+        a.guard = mac.mice_guard()
+        // Without it a crash would leave the mice changed.
+        if !a.guard.ok() { return }
+        let _ = mac.level_mice(true)
+        a.mice = mac.mice_watch(a.target)
+        return
+    }
+    let _ = mac.level_mice(false)
+    mac.mice_unwatch(a.mice)
+    mac.mice_unguard(a.guard)
+    a.mice = mac.NIL
+    a.guard = mac.NIL
+}

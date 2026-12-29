@@ -1,0 +1,143 @@
+/// Spaces, as the window server and the Dock keep them.
+namespace mac
+
+/// Preferences of another app, past the cache that `CFPreferencesCopyAppValue` reads.
+pub extern service Shared {
+    fn sync(app: Obj, user: Obj, host: Obj) -> bool = "CFPreferencesSynchronize";
+    fn read(key: Obj, app: Obj, user: Obj, host: Obj) -> Obj = "CFPreferencesCopyValue";
+    fn write(key: Obj, value: Obj, app: Obj, user: Obj, host: Obj) -> () = "CFPreferencesSetValue";
+    fn forced(key: Obj, app: Obj) -> bool = "CFPreferencesAppValueIsForced";
+}
+
+fn wire() -> u64 needs { Dl } { (private_call(SKYLIGHT, c"CGSMainConnectionID", 0, 0) ?? 0) & 0xFFFFFFFF }
+/// The Spaces a window is on. Empty for one the app only hid.
+fn spaces_of(id: i64) -> Option<Vec<u64>> needs { Rt, Dl, Ev } {
+    let list = Obj { raw: private_call3(SKYLIGHT, c"CGSCopySpacesForWindows", wire(), 7, array([boxed(id)]).raw) ?? 0 }
+    if !is_list(list) { return .None }
+    let out: Vec<u64> = []
+    for i in 0..count(list) { out.push(unboxed(at(list, i)).to_u64()) }
+    Ev.release(list)
+    .Some(out)
+}
+/// One display's Spaces in order, the one it shows, and those that belong to a full screen window.
+pub struct Row { pub all: Vec<u64> = [], pub now: u64 = 0, pub full: Vec<u64> = [], pub display: str = "" }
+pub fn space_rows() -> Vec<Row> needs { Rt, Dl, Ev } {
+    let out: Vec<Row> = []
+    let list = Obj { raw: private_call(SKYLIGHT, c"CGSCopyManagedDisplaySpaces", wire(), 0) ?? 0 }
+    if !is_list(list) { return out }
+    for i in 0..count(list) {
+        let d = at(list, i)
+        let r = Row { now: (number(field(field(d, "Current Space"), "id64")) ?? 0).to_u64(), display: text(field(d, "Display Identifier")) }
+        let all = field(d, "Spaces")
+        if is_list(all) {
+            for j in 0..count(all) {
+                let id = (number(field(at(all, j), "id64")) ?? 0).to_u64()
+                if id == 0 { continue }
+                r.all.push(id)
+                if number(field(at(all, j), "type")) == .Some(4) { r.full.push(id) }
+            }
+        }
+        if !r.all.is_empty() { out.push(r) }
+    }
+    Ev.release(list)
+    out
+}
+/// The window server's marks on a window; 0 when it doesn't say, and `.None` when there is no such window.
+fn window_marks(id: i64) -> Option<u64> needs { Rt, Dl, Ev } {
+    let q = private_call3(SKYLIGHT, c"SLSWindowQueryWindows", wire(), array([boxed(id)]).raw, 0) ?? 0
+    if q == 0 { return .Some(0) }
+    let it = private_call(SKYLIGHT, c"SLSWindowQueryResultCopyWindows", q, 0) ?? 0
+    Ev.release(Obj { raw: q })
+    if it == 0 { return .Some(0) }
+    let out: Option<u64> = .None
+    while (private_call(SKYLIGHT, c"SLSWindowIteratorAdvance", it, 0) ?? 0) & 255 != 0 {
+        if (private_call(SKYLIGHT, c"SLSWindowIteratorGetWindowID", it, 0) ?? 0) & 0xFFFFFFFF == id.to_u64() { out = private_call(SKYLIGHT, c"SLSWindowIteratorGetTags", it, 0) }
+    }
+    Ev.release(Obj { raw: it })
+    out
+}
+/// The first number of the macOS version.
+pub fn macos() -> i64 needs { Rt } {
+    let v: Option<i64> = try std.num.parse_i64(text(Rt.o(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"operatingSystemVersionString"))).split(" ")[1].split(".")[0])
+    v ?? 0
+}
+
+pub const DOCK_ID: str = "com.apple.dock"
+fn user() -> Obj needs { Rt } { ns("kCFPreferencesCurrentUser") }
+fn any_host() -> Obj needs { Rt } { ns("kCFPreferencesAnyHost") }
+/// How the Dock's preference reads. `domain` is another one in tests.
+pub fn read_order(domain: str) -> core.order.Reads needs { Rt, Shared, Ev } {
+    let d = ns(domain)
+    let key = ns("mru-spaces")
+    if !Shared.sync(d, user(), any_host()) { return .Unread }
+    if Shared.forced(key, d) { return .Foreign }
+    let v = Shared.read(key, d, user(), any_host())
+    if !v.ok() { return .Absent }
+    let n = number(v)
+    Ev.release(v)
+    if n is .Some(on) { if on != 0 { .On } else { .Off } } else { .Foreign }
+}
+fn write_order(domain: str, r: core.order.Reads) -> bool needs { Rt, Shared } {
+    Shared.write(ns("mru-spaces"), if r == .Absent { NIL } else { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithBool:"), if r == .On { 1 } else { 0 }) }, ns(domain), user(), any_host())
+    Shared.sync(ns(domain), user(), any_host())
+}
+const MARK: str = "spacesOrderRestore"
+const OWED: str = "spacesOrderRestartPending"
+/// Whether something still has to be put back or restarted.
+pub fn order_owed() -> bool needs { core.settings.Store } { core.settings.Store.text(MARK).is_some() || core.settings.Store.text(OWED).is_some() }
+/// Forgets what was held, once the person has taken the setting back.
+pub fn order_forget() needs { Rt } { drop_key(MARK) }
+
+/// Takes the steps toward a fixed order, or away from it. What to put back is saved before anything changes. `only_look`
+/// changes nothing. Returns "let-go" when the person turned rearranging back on, "bad" when macOS refused, or "".
+pub fn keep_order(wanted: bool, only_look: bool, domain: str, dock: i64, restart: () -> bool from { restart }) -> str needs { Rt, Shared, Ev, core.settings.Store } {
+    for _ in 0..3 {
+        let now = read_order(domain)
+        if now == .Unread { return "bad" }
+        let mark = core.settings.Store.text(MARK) ?? ""
+        let held: Option<core.order.Owed> = if core.settings.Store.text(OWED) is .Some(s) { core.order.owed(s) } else { .None }
+        if held is .Some(o) { if !o.holds(dock, now) { held = .None } }
+        let step = core.order.step(wanted, now, mark, if held is .Some(o) { .Some(o.fixed) } else { .None })
+        if only_look { return if step is .LetGo { "let-go" } else { "" } }
+        if held.is_none() { drop_key(OWED) }
+        let to: core.order.Reads = match step {
+            .Restart => {
+                if !restart() { return "bad" }
+                drop_key(OWED)
+                continue
+            }
+            .LetGo => { return "let-go" }
+            .Nothing => {
+                drop_key(OWED)
+                return ""
+            }
+            .Remember => {
+                save_text(MARK, "off")
+                drop_key(OWED)
+                return ""
+            }
+            .Forget => {
+                drop_key(MARK)
+                drop_key(OWED)
+                return ""
+            }
+            .Hold { mark: m } => {
+                save_text(MARK, m)
+                .Off
+            }
+            .Release { remove } => if remove { .Absent } else { .On }
+        }
+        let o = if held is .Some(h) { h.clone() } else { core.order.Owed { dock, fixed: core.order.fixed(now) ?? false } }
+        o.wrote.push(to)
+        save_text(OWED, o.text())
+        if !write_order(domain, to) {
+            if mark == "" && read_order(domain) == now { drop_key(MARK) }
+            return "bad"
+        }
+        if step is .Release { .. } { drop_key(MARK) }
+        if !restart() { return "bad" }
+        drop_key(OWED)
+        return ""
+    }
+    ""
+}
