@@ -43,7 +43,7 @@ pub struct Rules { pub added: Vec<Rule> = [], pub off: Vec<Rule> = [] }
 /// A comma or line separated list without its blanks.
 fn items(s: str) -> Vec<str> {
     let out: Vec<str> = []
-    for line in s.split(",") { for part in line.split("\n") { for p in part.split("\r") { if p.trim() != "" { out.push(p.trim()) } } } }
+    for line in s.split(",") { for part in line.split("\n") { for p in part.split("\r") { if core.scan.bare(p) != "" { out.push(core.scan.bare(p)) } } } }
     out
 }
 fn tokens(s: str) -> Vec<Rule> {
@@ -91,7 +91,7 @@ fn name_of(pair: str) -> str {
 
 /// Whether text could be a link at all, before anything heavier parses it.
 pub fn maybe(text: str) -> bool {
-    let t = text.trim_view()
+    let t = core.scan.bare(text)
     if t.len() < 5 { return false }
     let s = std.text.lower(t[0..5])
     if s != "http:" && s != "https" { return false }

@@ -1,0 +1,79 @@
+/// Putting recognised lines of text in reading order.
+namespace core.scan
+
+/// `x` and `y` run from 0 to 1, with y growing upwards.
+pub struct Line { pub text: str, pub x: f64, pub y: f64 }
+
+/// Scripts written without spaces between words.
+fn tight(n: u32) -> bool {
+    (n >= 0x3000 && n <= 0x312F) || (n >= 0x3190 && n <= 0x9FFF) || (n >= 0xF900 && n <= 0xFAFF) || (n >= 0xFF01 && n <= 0xFF9F) || (n >= 0x20000 && n <= 0x2FA1F)
+}
+
+/// Top to bottom, then left to right. Pieces within a hundredth of the height are one row.
+pub fn join(lines: Vec<Line>, one_line: bool) -> str {
+    let order: Vec<u64> = []
+    for i in 0..lines.len() { if !blank(lines[i].text) { order.push(i) } }
+    order.sort_by({ a, b => by(lines[b].y, lines[a].y) })
+    let above = 0.0
+    let start: u64 = 0
+    for i in 0..order.len() {
+        let l = order[i]
+        if i == 0 || above - lines[l].y >= 0.01 { start = i }
+        above = lines[l].y
+        // Within a row, a piece moves left past those that start after it.
+        let at = i
+        while at > start && lines[order[at - 1]].x > lines[l].x {
+            order[at] = order[at - 1]
+            at -= 1
+        }
+        order[at] = l
+    }
+    let out = ""
+    let closed = false
+    for i in order {
+        if !one_line {
+            if out != "" { out.push("\n") }
+            out.push(lines[i].text)
+            continue
+        }
+        let s = bare(lines[i].text)
+        if out != "" && !(closed && tight(first(s))) { out.push(" ") }
+        out.push(s)
+        closed = tight(last(s))
+    }
+    out
+}
+fn first(s: str) -> u32 {
+    for c in s.chars() { return c }
+    0
+}
+fn last(s: str) -> u32 {
+    let i = s.len()
+    while i > 0 {
+        i -= 1
+        if std.text.is_char_boundary(s, i) { return first(s[i..s.len()]) }
+    }
+    0
+}
+fn blank(s: str) -> bool {
+    for c in s.chars() { if !std.text.is_whitespace(c) { return false } }
+    true
+}
+/// Without the space around it, counting every kind: `trim` leaves non-breaking and wide spaces.
+pub fn bare(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    for (i, c) in s.char_indices() {
+        from = i
+        if !std.text.is_whitespace(c) { break }
+        from = to
+    }
+    while to > from {
+        let i = to - 1
+        while !std.text.is_char_boundary(s, i) { i -= 1 }
+        for c in s[i..to].chars() { if !std.text.is_whitespace(c) { return s[from..to].clone() } }
+        to = i
+    }
+    ""
+}
+fn by(a: f64, b: f64) -> std.Ordering { if a < b { .Less } else if a > b { .Greater } else { .Equal } }

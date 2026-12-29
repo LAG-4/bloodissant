@@ -22,7 +22,7 @@ pub fn links(text: str) -> u64 needs { std.sys.Stdio } {
         let link = unhex(f[0])
         let want = unhex(f[5])
         if want == "-" { continue }
-        let got = core.links.clean(link.trim(), unhex(f[4]), core.links.rules(unhex(f[1]), unhex(f[2]), unhex(f[3])))
+        let got = core.links.clean(core.scan.bare(link), unhex(f[4]), core.links.rules(unhex(f[1]), unhex(f[2]), unhex(f[3])))
         let removed = ""
         for r in got.removed {
             if removed != "" { removed.push(",") }
