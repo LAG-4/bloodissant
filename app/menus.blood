@@ -50,6 +50,10 @@ const AWAKE: str = "Keep awake"
 const SYSTEM: str = "System"
 const DEVICES: str = "USB devices"
 const CLIPBOARD: str = "Clipboard"
+const HISTORY: str = "Clipboard history"
+/// The same list, opened at the pointer by its shortcut. Choosing pastes.
+const PASTE: str = "Paste from history"
+const SCREEN: str = "Screen"
 const SOUND: str = "Sound"
 const TOGGLES: str = "Quick toggles"
 const PORTS: str = "Listening ports"
@@ -85,7 +89,7 @@ fn fill_menu(a: App) needs { mac.Mac } {
     for t in [AWAKE, SYSTEM, DEVICES] { add_sub(m, t, a.target) }
     mac.menu_line(m)
     for g in core.settings.groups() { add_sub(m, g.title, a.target) }
-    for t in [LAYOUTS, CLIPBOARD, SOUND, TOGGLES] { add_sub(m, t, a.target) }
+    for t in [LAYOUTS, CLIPBOARD, SCREEN, SOUND, TOGGLES] { add_sub(m, t, a.target) }
     mac.menu_line(m)
     let _ = mac.menu_item(m, "Pick a color", a.target, "color", false)
     for t in [APPS, PROCESSES, PORTS, SHORTCUTS] { add_sub(m, t, a.target) }
@@ -119,7 +123,22 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
         x if x == CLIPBOARD => {
             let _ = mac.menu_item(m, "Remove trackers from copied links", t, "toggle|urlCleanerEnabled", core.settings.on("urlCleanerEnabled"))
             let _ = mac.menu_item(m, "Paste without formatting", t, "paste", false)
+            mac.menu_line(m)
+            let _ = mac.menu_item(m, "Remember copied text", t, "toggle|$HISTORY_ON", core.settings.on(HISTORY_ON))
+            if core.settings.on(HISTORY_ON) {
+                let _ = mac.menu_item(m, "    Except what looks like a password", t, "toggle|clipboardHistoryFilterSensitiveText", core.settings.on("clipboardHistoryFilterSensitiveText"))
+                add_sub(m, HISTORY, t)
+            }
         }
+        x if x == HISTORY || x == PASTE => {
+            if a.history.is_empty() { mac.menu_note(m, "Nothing copied yet") }
+            for i in 0..std.num.min(a.history.len(), 30) { let _ = mac.menu_item(m, core.history.brief(a.history[i]), t, "clip|$i|${if x == PASTE { "paste" } else { "copy" }}", false) }
+            if !a.history.is_empty() && x == HISTORY {
+                mac.menu_line(m)
+                let _ = mac.menu_item(m, "Forget all of it", t, "forget", false)
+            }
+        }
+        x if x == SCREEN => fill_screen(m, t)
         x if x == LAYOUTS => fill_layouts(m, t)
         x if x == SOUND => fill_sound(a, m)
         x if x == TOGGLES => fill_toggles(m, t)
@@ -159,6 +178,24 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
     }
 }
 const KEPT: str = "quitAppsKeptApps"
+
+fn fill_screen(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
+    for d in mac.lit_displays() {
+        let sub = mac.menu(d.name)
+        // Highest first, like a slider.
+        let now = std.f64.round(d.level * 10.0).to_u64()
+        for i in 0..11 { let _ = mac.menu_item(sub, "${(10 - i) * 10}%", t, "light|${d.id}|${(10 - i) * 10}", 10 - i == now) }
+        mac.menu_sub(mac.menu_item(m, "Brightness of ${d.name}", mac.NIL, "", false), sub)
+    }
+    mac.menu_line(m)
+    let _ = mac.menu_item(m, "Copy text from the screen", t, "scan", false)
+    let _ = mac.menu_item(m, "    On one line", t, "toggle|screenOCRRemoveLineBreaks", core.settings.on("screenOCRRemoveLineBreaks"))
+    mac.menu_line(m)
+    for (title, how) in [("an area", "-i"), ("a window", "-iW"), ("everything", "")] {
+        let _ = mac.menu_item(m, "Picture of $title, to the desktop", t, "shot|$how|file", false)
+        let _ = mac.menu_item(m, "Picture of $title, to the clipboard", t, "shot|$how|copy", false)
+    }
+}
 
 fn add_end(m: mac.Obj, target: mac.Obj, pid: i32, started: u64, name: str) needs { mac.Mac } {
     if started == 0 || core.ports.protected(pid, 0, name) { return }

@@ -38,6 +38,8 @@ linear struct App {
     /// Counts notices, so an old timer doesn't hide a newer one.
     notices: i64 = 0
     placed: Vec<Placed> = []
+    /// Copied text, newest first.
+    history: Vec<str> = []
     /// Processes that focus-under-the-pointer leaves alone.
     hover_skip: Vec<i64> = []
 }
@@ -123,7 +125,8 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
     a.keys = []
     let id: u32 = 0
     for h in core.shortcut.hotkeys() {
-        if core.settings.on(h.on) {
+        // The history's shortcut starts on, but means nothing while the history is off.
+        if core.settings.on(h.on) && (h.command != "history" || core.settings.on(HISTORY_ON)) {
             let s = core.settings.hotkey(h)
             let k = mac.hotkey(s, id)
             if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
@@ -144,6 +147,8 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
 /// The first shortcut number that stands for a window layout.
 const LAYOUT_KEYS: u32 = 1000
 
+const HISTORY_ON: str = "clipboardHistoryEnabled"
+
 /// Shows a few words on screen for a moment.
 fn say(mut a: App, words: str) needs { mac.Mac } {
     a.notice.show(words)
@@ -151,9 +156,10 @@ fn say(mut a: App, words: str) needs { mac.Mac } {
     mac.later_with(a.target, c"hush:", mac.boxed(a.notices), 1.4)
 }
 
-/// Watches the clipboard only while links are to be cleaned.
+/// Watches the clipboard only while links are to be cleaned or copies kept.
 fn sync_clip(mut a: App) needs { mac.Mac } {
-    let on = core.settings.on("urlCleanerEnabled")
+    let on = core.settings.on("urlCleanerEnabled") || core.settings.on(HISTORY_ON)
+    if !core.settings.on(HISTORY_ON) { a.history = [] }
     // What was copied before the feature was turned on stays as it is.
     if on && a.clip.seconds == 0.0 { a.copies = mac.copies(mac.clipboard()) }
     a.clip.set(if on { 0.8 } else { 0.0 }, 0.25, a.target, c"clip:")
@@ -190,7 +196,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         }
         // An open menu runs the event loop, which needs the state.
         if name == "show:" {
-            mac.menu_open(arg)
+            mac.menu_open(arg, mac.argument(1) != "--show")
             return
         }
         let command = if name == "choose:" { mac.command_of(arg) } else { "" }
@@ -230,7 +236,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "meter:" => measure(mut a)
             "clip:" => if !a.cleaning && mac.copies(mac.clipboard()) != a.copies {
                 a.cleaning = true
-                mac.in_background(this, c"work:", mac.ns("links|${a.copies}"))
+                mac.in_background(this, c"work:", mac.ns("copied|${a.copies}"))
             }
             "devices:" => mac.later(this, c"settle:", 0.25)
             "settle:" => settle(mut a, false)

@@ -41,6 +41,21 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             // Looked up here, as macOS only tells the main thread.
             send(a, "paste|${mac.key_code(118) ?? 9}")
         }
+        "history" => {
+            let m = mac.menu(PASTE)
+            mac.menu_delegate(m, a.target)
+            mac.menu_note(m, "…")
+            mac.on_main(a.target, c"show:", m)
+        }
+        "clip" => {
+            let i = std.num.parse_u64(f[1]) ?? 0
+            if i >= a.history.len() { return }
+            mac.copy_text(a.history[i])
+            if f[2] == "paste" { send(a, "put|${mac.key_code(118) ?? 9}") }
+        }
+        "forget" => { a.history = [] }
+        "light" => { let _ = mac.light((std.num.parse_i64(f[1]) ?? 0).to_u32(), (std.num.parse_i64(f[2]) ?? 100).to_f64() / 100.0) }
+        "scan" | "shot" => send(a, command)
         "layout" => arrange(mut a, f[1])
         "color" => mac.pick_color(a.target, c"color:")
         "open" => mac.open_url(f[1])
@@ -60,7 +75,13 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
     match f[0] {
-        "links" => "links|${mac.clean_clipboard(mac.clipboard(), std.num.parse_i64(f[1]) ?? 0, core.settings.link_rules())}"
+        // A new copy: clean its link, then hand back what to remember.
+        "copied" => {
+            let b = mac.clipboard()
+            let n = if core.settings.on("urlCleanerEnabled") { mac.clean_clipboard(b, std.num.parse_i64(f[1]) ?? 0, core.settings.link_rules()) } else { mac.copies(b) }
+            let kept = if core.settings.on(HISTORY_ON) { mac.copied(b, core.settings.Store.list("clipboardHistoryIgnoredApps"), core.settings.on("clipboardHistoryFilterSensitiveText")) ?? "" } else { "" }
+            "copied|$n|$kept"
+        }
         "side" => {
             mac.go_side(f[1], (std.num.parse_i64(f[2]) ?? 0).to_i32(), std.num.parse_i64(f[3]) ?? 3)
             job.clone()
@@ -69,6 +90,21 @@ fn work(job: str) -> str needs { mac.Mac } {
             let skip = core.apps.Pids {}
             for i in 4..f.len() { skip.ids.push(std.num.parse_i64(f[i]) ?? 0) }
             mac.focus_under(std.num.parse_i64(f[1]) ?? 0, std.num.parse_f64(f[2]) ?? 0.0, std.num.parse_f64(f[3]) ?? 0.0, skip)
+            job.clone()
+        }
+        "put" => {
+            mac.paste_now(std.num.parse_i64(f[1]) ?? 9)
+            job.clone()
+        }
+        "scan" => {
+            let got = mac.read_screen(core.settings.on("screenOCRRemoveLineBreaks"))
+            if got is .Some(s) { if s == "" { "say|No text found" } else {
+                mac.copy_text(s)
+                if core.settings.on("screenOCRShowCopyConfirmation") { "say|Copied: ${core.history.brief(s)}" } else { "scan" }
+            } } else { "scan" }
+        }
+        "shot" => {
+            let _ = mac.take_picture(f[1], f[2] == "copy")
             job.clone()
         }
         "jiggle" => {
@@ -96,8 +132,11 @@ fn work(job: str) -> str needs { mac.Mac } {
 fn done(mut a: App, result: str) needs { mac.Mac } {
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
-    if result.starts_with("links|") {
-        a.copies = std.num.parse_i64(result[6..result.len()]) ?? a.copies
+    if result.starts_with("say|") { say(mut a, result[4..result.len()].clone()) }
+    if result.starts_with("copied|") {
+        let n = result.split("|")[1].clone()
+        a.copies = std.num.parse_i64(n) ?? a.copies
         a.cleaning = false
+        if core.settings.on(HISTORY_ON) { core.history.add(mut a.history, result[8 + n.len()..result.len()].clone(), core.settings.history_limit()) }
     }
 }
