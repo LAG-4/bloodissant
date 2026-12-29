@@ -1,0 +1,267 @@
+/// Where each window layout puts a window. Coordinates are AppKit's: y grows upwards.
+namespace core.layout
+
+@derive(Copy, Eq) @repr(C)
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+fn Rect.right(r: Rect) -> f64 { r.x + r.w }
+fn Rect.top(r: Rect) -> f64 { r.y + r.h }
+fn Rect.mid_x(r: Rect) -> f64 { r.x + r.w / 2.0 }
+fn Rect.mid_y(r: Rect) -> f64 { r.y + r.h / 2.0 }
+/// The smallest whole-number rectangle around this one.
+fn Rect.whole(r: Rect) -> Rect {
+    let x = std.f64.floor(r.x)
+    let y = std.f64.floor(r.y)
+    Rect { x, y, w: std.f64.ceil(r.right()) - x, h: std.f64.ceil(r.top()) - y }
+}
+fn Rect.inset(r: Rect, dx: f64, dy: f64) -> Rect { Rect { x: r.x + dx, y: r.y + dy, w: r.w - dx * 2.0, h: r.h - dy * 2.0 } }
+pub fn Rect.near(a: Rect, b: Rect, by: f64) -> bool {
+    std.f64.abs(a.x - b.x) <= by && std.f64.abs(a.y - b.y) <= by && std.f64.abs(a.w - b.w) <= by && std.f64.abs(a.h - b.h) <= by
+}
+
+@derive(Copy, Eq)
+enum From { Low, Middle, High, Around }
+/// A stretch of one side: `size` of `parts` equal parts, `skip` parts in from the low end.
+@derive(Copy)
+struct Span { from: From, size: f64 = 1.0, parts: f64 = 1.0, skip: f64 = 0.0 }
+fn Span.place(s: Span, at: f64, long: f64) -> (f64, f64) {
+    let part = long / s.parts
+    let size = part * s.size
+    (match s.from { .Low => at + part * s.skip, .Middle => at + long / 2.0, .High => at + long - size, .Around => at + long / 2.0 - size / 2.0 }, size)
+}
+/// Where the stretch sits when a window turns out larger or smaller: -1 low, 0 centred, 1 high.
+fn Span.leans(s: Span) -> i64 {
+    match s.from {
+        .Around => 0
+        .Middle | .High => 1
+        .Low => {
+            let mid = s.skip + s.size / 2.0
+            if s.size == s.parts || mid < s.parts / 2.0 { -1 } else if mid == s.parts / 2.0 { 0 } else { 1 }
+        }
+    }
+}
+
+enum Kind { Tile { h: Span, v: Span }, Fill, Margin, Center, Move, Restore, FullScreen }
+/// `id` is the name Vorssaint stores; `code` is the key it starts with, 0 for none.
+pub struct Action { pub id: str, pub title: str, kind: Kind, code: u32 = 0, command: bool = false }
+
+fn low(size: f64, parts: f64, skip: f64) -> Span { Span { from: .Low, size, parts, skip } }
+fn high(size: f64, parts: f64) -> Span { Span { from: .High, size, parts } }
+fn around(size: f64, parts: f64) -> Span { Span { from: .Around, size, parts } }
+fn tile(id: str, title: str, h: Span, v: Span, code: u32) -> Action { Action { id: id.clone(), title: title.clone(), kind: .Tile { h, v }, code } }
+
+pub fn actions() -> Vec<Action> {
+    let all = low(1.0, 1.0, 0.0)
+    let half = Span { from: .Middle, size: 1.0, parts: 2.0 }
+    let first = low(1.0, 2.0, 0.0)
+    [
+        tile("leftHalf", "Left half", first, all, 123)
+        tile("rightHalf", "Right half", half, all, 124)
+        tile("topHalf", "Top half", all, half, 126)
+        tile("bottomHalf", "Bottom half", all, first, 125)
+        tile("centerHalf", "Center half", around(1.0, 2.0), all, 0)
+        tile("topLeft", "Top left", first, half, 32)
+        tile("topRight", "Top right", half, half, 34)
+        tile("bottomLeft", "Bottom left", first, first, 38)
+        tile("bottomRight", "Bottom right", half, first, 40)
+        tile("leftThird", "Left third", low(1.0, 3.0, 0.0), all, 2)
+        tile("centerThird", "Center third", low(1.0, 3.0, 1.0), all, 3)
+        tile("rightThird", "Right third", high(1.0, 3.0), all, 5)
+        tile("leftTwoThirds", "Left two thirds", low(2.0, 3.0, 0.0), all, 14)
+        tile("rightTwoThirds", "Right two thirds", high(2.0, 3.0), all, 17)
+        tile("centerTwoThirds", "Center two thirds", around(2.0, 3.0), all, 0)
+        tile("topThird", "Top third", all, high(1.0, 3.0), 0)
+        tile("middleThird", "Middle third", all, low(1.0, 3.0, 1.0), 0)
+        tile("bottomThird", "Bottom third", all, low(1.0, 3.0, 0.0), 0)
+        tile("topTwoThirds", "Top two thirds", all, high(2.0, 3.0), 0)
+        tile("bottomTwoThirds", "Bottom two thirds", all, low(2.0, 3.0, 0.0), 0)
+        tile("leftQuarter", "Left quarter", low(1.0, 4.0, 0.0), all, 0)
+        tile("leftMiddleQuarter", "Left middle quarter", low(1.0, 4.0, 1.0), all, 0)
+        tile("rightMiddleQuarter", "Right middle quarter", low(1.0, 4.0, 2.0), all, 0)
+        tile("rightQuarter", "Right quarter", high(1.0, 4.0), all, 0)
+        tile("topQuarter", "Top quarter", all, high(1.0, 4.0), 0)
+        tile("upperMiddleQuarter", "Upper middle quarter", all, low(1.0, 4.0, 2.0), 0)
+        tile("lowerMiddleQuarter", "Lower middle quarter", all, low(1.0, 4.0, 1.0), 0)
+        tile("bottomQuarter", "Bottom quarter", all, low(1.0, 4.0, 0.0), 0)
+        tile("topLeftSixth", "Top left sixth", low(1.0, 3.0, 0.0), half, 0)
+        tile("topCenterSixth", "Top center sixth", low(1.0, 3.0, 1.0), half, 0)
+        tile("topRightSixth", "Top right sixth", high(1.0, 3.0), half, 0)
+        tile("bottomLeftSixth", "Bottom left sixth", low(1.0, 3.0, 0.0), first, 0)
+        tile("bottomCenterSixth", "Bottom center sixth", low(1.0, 3.0, 1.0), first, 0)
+        tile("bottomRightSixth", "Bottom right sixth", high(1.0, 3.0), first, 0)
+        Action { id: "maximize", title: "Fill the screen", kind: .Fill, code: 36 }
+        Action { id: "marginMaximize", title: "Fill with a margin", kind: .Margin }
+        Action { id: "center", title: "Center", kind: .Center, code: 8 }
+        Action { id: "fullScreen", title: "Full screen", kind: .FullScreen }
+        Action { id: "previousDisplay", title: "Previous display", kind: .Move }
+        Action { id: "nextDisplay", title: "Next display", kind: .Move, code: 124, command: true }
+        Action { id: "restore", title: "Put back", kind: .Restore, code: 15 }
+    ]
+}
+pub fn find(id: str) -> Option<Action> {
+    for a in actions() { if a.id == id { return .Some(a.clone()) } }
+    .None
+}
+/// The name a shortcut is stored under, such as `windowLayoutShortcutLeft` or `windowLayoutShortcutTopLeftSixth`.
+pub fn Action.key(a: Action) -> str {
+    let short = match a.id { "leftHalf" => "left", "rightHalf" => "right", "topHalf" => "top", "bottomHalf" => "bottom", _ => a.id.clone() }
+    "windowLayoutShortcut${std.text.upper(short[0..1])}${short[1..short.len()]}"
+}
+pub fn Action.starts_with(a: Action) -> Option<core.shortcut.Shortcut> {
+    if a.code == 0 { .None } else { .Some(core.shortcut.Shortcut { code: a.code, control: true, option: true, command: a.command }) }
+}
+
+@derive(Copy)
+pub struct Room { pub between: f64 = 0.0, pub edge: f64 = 0.0, pub margin: f64 = 5.0 }
+
+/// The frame an action asks for in `screen`, the part of the display free of the menu bar and the Dock.
+pub fn Action.frame(a: Action, now: Rect, screen: Rect, room: Room) -> Rect {
+    let area = screen
+    let framed = match a.kind { .Tile { .. } | .Fill => true, _ => false }
+    if framed && room.edge > 0.0 {
+        area = screen.inset(std.f64.min(room.edge, std.f64.max(0.0, (screen.w - 80.0) / 2.0)), std.f64.min(room.edge, std.f64.max(0.0, (screen.h - 80.0) / 2.0)))
+    }
+    match a.kind {
+        .Tile { h, v } => {
+            let (x, w) = h.place(area.x, area.w)
+            let (y, t) = v.place(area.y, area.h)
+            split(Rect { x, y, w, h: t }.whole(), area, room.between)
+        }
+        .Fill => area.whole()
+        .Margin => {
+            let m = room.margin / 100.0
+            area.inset(area.w * m, area.h * m).whole()
+        }
+        .Center => {
+            let w = std.f64.min(now.w, area.w)
+            let h = std.f64.min(now.h, area.h)
+            Rect { x: area.mid_x() - w / 2.0, y: area.mid_y() - h / 2.0, w, h }.whole()
+        }
+        .Move | .Restore | .FullScreen => now.whole()
+    }
+}
+/// Takes half the gap off every edge that faces another tile.
+fn split(r: Rect, area: Rect, gap: f64) -> Rect {
+    if gap <= 0.0 { return r }
+    let half = gap / 2.0
+    let o = r
+    if o.x - area.x > 1.0 {
+        o.x += half
+        o.w -= half
+    }
+    if area.right() - o.right() > 1.0 { o.w -= half }
+    if o.y - area.y > 1.0 {
+        o.y += half
+        o.h -= half
+    }
+    if area.top() - o.top() > 1.0 { o.h -= half }
+    o.w = std.f64.max(1.0, o.w)
+    o.h = std.f64.max(1.0, o.h)
+    o.whole()
+}
+
+fn lean(by: i64, at: f64, long: f64, size: f64) -> f64 { if by < 0 { at } else if by > 0 { at + long - size } else { at + long / 2.0 - size / 2.0 } }
+/// Keeps a stretch of `size` inside another, or against its low end when it doesn't fit.
+fn held(x: f64, size: f64, at: f64, long: f64) -> f64 { if size <= long { std.f64.min(std.f64.max(x, at), at + long - size) } else { at } }
+/// Where to put a window that only accepted `w` by `h`, so it stays against the edges its tile touches.
+pub fn Action.settle(a: Action, want: Rect, wide: f64, tall: f64, screen: Rect) -> Rect {
+    let w = std.f64.max(1.0, wide)
+    let h = std.f64.max(1.0, tall)
+    let (x, y) = match a.kind {
+        .Tile { h: across, v: up } => (lean(across.leans(), want.x, want.w, w), lean(up.leans(), want.y, want.h, h))
+        .Margin | .Center => (want.mid_x() - w / 2.0, want.mid_y() - h / 2.0)
+        _ => { return want.whole() }
+    }
+    Rect { x: held(x, w, screen.x, screen.w), y: held(y, h, screen.y, screen.h), w, h }.whole()
+}
+
+const CLOSE: f64 = 8.0
+/// One side of `carry`: keeps the distance to the nearer edge, counting from the high end when `high` and in doubt.
+fn slide(at: f64, long: f64, from: f64, room: f64, to: f64, space: f64, size: f64, high: bool) -> f64 {
+    let before = at - from
+    let after = from + room - (at + long)
+    let low = to + before
+    let top = to + space - after - size
+    if room - long <= CLOSE { return if high { top } else { low } }
+    if high { if before <= CLOSE && before < after { low } else { top } } else if after <= CLOSE && after < before { top } else { low }
+}
+/// The same place on another display. The size stays unless it doesn't fit, and a window that filled one fills the other.
+pub fn carry(now: Rect, from: Rect, to: Rect) -> Rect {
+    if from.w <= 0.0 || from.h <= 0.0 || to.w <= 0.0 || to.h <= 0.0 { return now.whole() }
+    if now.w >= from.w - CLOSE && now.h >= from.h - CLOSE { return to.whole() }
+    let w = std.f64.min(to.w, std.f64.max(1.0, now.w))
+    let h = std.f64.min(to.h, std.f64.max(1.0, now.h))
+    let x = slide(now.x, now.w, from.x, from.w, to.x, to.w, w, false)
+    let y = slide(now.y, now.h, from.y, from.h, to.y, to.h, h, true)
+    Rect { x: held(x, w, to.x, to.w), y: held(y, h, to.y, to.h), w, h }.whole()
+}
+
+/// The display a window is mostly on.
+pub fn display_of(r: Rect, displays: Vec<Rect>) -> u64 {
+    let best: u64 = 0
+    let most = -1.0
+    for i in 0..displays.len() {
+        let d = displays[i]
+        let w = std.f64.min(r.right(), d.right()) - std.f64.max(r.x, d.x)
+        let h = std.f64.min(r.top(), d.top()) - std.f64.max(r.y, d.y)
+        let area = if w > 0.0 && h > 0.0 { w * h } else { 0.0 }
+        if area > most {
+            most = area
+            best = i
+        }
+    }
+    best
+}
+fn before(a: Rect, b: Rect) -> bool {
+    if a.x != b.x { a.x < b.x } else if a.y != b.y { a.y < b.y } else if a.w != b.w { a.w < b.w } else { a.h < b.h }
+}
+/// The next or previous display, left to right and round again.
+pub fn beside(now: u64, displays: Vec<Rect>, forward: bool) -> Option<u64> {
+    let n = displays.len()
+    if n < 2 || now >= n { return .None }
+    let place: u64 = 0
+    for i in 0..n { if before(displays[i], displays[now]) || (displays[i] == displays[now] && i < now) { place += 1 } }
+    let want = (place + (if forward { 1 } else { n - 1 })) % n
+    for k in 0..n {
+        let at: u64 = 0
+        for i in 0..n { if before(displays[i], displays[k]) || (displays[i] == displays[k] && i < k) { at += 1 } }
+        if at == want { return .Some(k) }
+    }
+    .None
+}
+
+/// Pressing a half again while the window is already there pushes it onto the next display in that direction. Returns
+/// the display and the half to take there.
+pub fn cross(id: str, now: u64, displays: Vec<Rect>) -> Option<(u64, str)> {
+    if now >= displays.len() { return .None }
+    let c = displays[now]
+    let best: Option<u64> = .None
+    let (other, sideways, up) = match id { "leftHalf" => ("rightHalf", true, false), "rightHalf" => ("leftHalf", true, true), "topHalf" => ("bottomHalf", false, true), "bottomHalf" => ("topHalf", false, false), _ => { return .None } }
+    for i in 0..displays.len() {
+        let d = displays[i]
+        let there = if sideways { if up { d.x > c.x } else { d.x < c.x } } else if up { d.y >= c.top() } else { d.top() <= c.y }
+        if !there { continue }
+        if best is .Some(b) {
+            let o = displays[b]
+            let far = if sideways { d.x } else if up { d.y } else { d.top() }
+            let held = if sideways { o.x } else if up { o.y } else { o.top() }
+            let off = if sideways { std.f64.abs(d.mid_y() - c.mid_y()) } else { std.f64.abs(d.mid_x() - c.mid_x()) }
+            let was = if sideways { std.f64.abs(o.mid_y() - c.mid_y()) } else { std.f64.abs(o.mid_x() - c.mid_x()) }
+            let nearer = if far != held { if up { far < held } else { far > held } } else { off < was }
+            if !nearer { continue }
+        }
+        best = .Some(i)
+    }
+    if best is .Some(b) { .Some((b, other)) } else { .None }
+}
+
+/// What pressing the same layout again does: the top half fills the screen, and with `cycles` a side goes on to two
+/// thirds and one third.
+pub fn again(id: str, last: str, cycles: bool) -> str {
+    if id == "topHalf" && last == "topHalf" { return "maximize" }
+    if !cycles { return id.clone() }
+    match id {
+        "leftHalf" => match last { "leftHalf" => "leftTwoThirds", "leftTwoThirds" => "leftThird", _ => "leftHalf" }
+        "rightHalf" => match last { "rightHalf" => "rightTwoThirds", "rightTwoThirds" => "rightThird", _ => "rightHalf" }
+        _ => id.clone()
+    }
+}

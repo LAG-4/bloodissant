@@ -1,0 +1,18 @@
+/// Focus follows the pointer once it has rested on a window for a moment.
+namespace core.hover
+
+@derive(Copy)
+pub struct Hover { at: u64 = 0, pub window: i64 = 0, pub pid: i64 = 0, pub x: f64 = 0.0, pub y: f64 = 0.0 }
+pub fn delay(ms: i64) -> i64 { std.num.clamp(ms, 100, 3000) }
+pub fn Hover.move_to(mut h: Hover, now: u64, window: i64, pid: i64, x: f64, y: f64) { h = Hover { at: now, window, pid, x, y } }
+pub fn Hover.due(h: Hover, ms: i64) -> u64 { if h.at == 0 { 0 } else { h.at + delay(ms).to_u64() * 1000000 } }
+/// Looks again a little later, for example because a button is held.
+pub fn Hover.wait(mut h: Hover, ms: i64) { h.at += ms.to_u64() * 1000000 }
+pub fn Hover.stop(mut h: Hover) { h.at = 0 }
+
+/// Whether to give the window under the pointer the focus. `other` says the focused window is a sheet, a dialog or a
+/// popover, which would hand the focus straight back or close.
+pub fn wanted(target: i64, focused: Option<i64>, front: bool, other: bool) -> bool {
+    if !front { return true }
+    if focused is .Some(f) { f != target && !other } else { false }
+}

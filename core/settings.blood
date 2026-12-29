@@ -12,16 +12,17 @@ pub service Store {
 pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? starts_on(key) }
 
 /// The few switches that start on.
-fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" => true, _ => false } }
+fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" => true, _ => false } }
 
 /// A switch. `skip` names its list of apps to leave alone, when it has one.
-pub struct Toggle { pub key: str, pub title: str, pub skip: str = "" }
+pub struct Toggle { pub key: str, pub title: str, pub skip: str = "", pub skip_title: str = "Leave these apps alone" }
 pub struct Group { pub title: str, pub toggles: Vec<Toggle> }
-pub enum Values { Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, Range { lo: i64, hi: i64, by: i64, default: i64 } }
+/// `Names` are pairs of what is stored and what is shown.
+pub enum Values { Names { names: Vec<(str, str)>, default: str }, Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, Range { lo: i64, hi: i64, by: i64, default: i64 } }
 /// A setting with a value, shown as a submenu under the toggle it belongs to.
 pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
 
-pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }] }
+pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }, Group { title: "Buttons and pointer", toggles: hand_toggles() }, Group { title: "Quit protection", toggles: quit_toggles() }] }
 
 /// How a keep-awake session behaves.
 pub fn awake_toggles() -> Vec<Toggle> {
@@ -88,6 +89,54 @@ pub fn hotkey(h: core.shortcut.Hotkey) -> core.shortcut.Shortcut needs { Store }
     s ?? h.default
 }
 
+fn hand_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "middleClickEnabled", title: "Middle click by pressing with three fingers", skip: "middleClickExceptions" }
+        Toggle { key: "mouseNavigationEnabled", title: "Go back and forward with the side buttons", skip: "mouseNavigationExceptions" }
+        Toggle { key: "focusFollowsMouseEnabled", title: "Focus the window under the pointer", skip: "focusFollowsMouseExceptions" }
+    ]
+}
+fn quit_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "quitProtectionQuitEnabled", title: "Ask again before ⌘Q", skip: "quitProtectionQuitExceptions", skip_title: "Listed apps" }
+        Toggle { key: "quitProtectionCloseEnabled", title: "Ask again before ⌘W", skip: "quitProtectionCloseExceptions", skip_title: "Listed apps" }
+    ]
+}
+/// The choices of one protected shortcut; `side` is Quit or Close.
+fn quit_choices(side: str) -> Vec<Choice> {
+    let owner = "quitProtection${side}Enabled"
+    [
+        Choice { key: "quitProtection${side}Mode", title: "How", owner: owner.clone(), values: .Names { names: [("hold", "Hold it"), ("doublePress", "Press it twice"), ("extraModifier", "Add another key")], default: "hold" } }
+        Choice { key: "quitProtection${side}HoldDurationMs", title: "Hold for milliseconds", owner: owner.clone(), values: .Range { lo: 400, hi: 2000, by: 200, default: 800 } }
+        Choice { key: "quitProtection${side}DoubleIntervalMs", title: "Twice within milliseconds", owner: owner.clone(), values: .Range { lo: 200, hi: 1400, by: 200, default: 600 } }
+        Choice { key: "quitProtection${side}ExtraModifier", title: "Extra key", owner: owner.clone(), values: .Names { names: [("shift", "Shift"), ("option", "Option"), ("control", "Control")], default: "shift" } }
+        Choice { key: "quitProtection${side}Scope", title: "Where", owner, values: .Names { names: [("all", "In every app"), ("selectedOnly", "Only in listed apps"), ("allExceptSelected", "Except in listed apps")], default: "all" } }
+    ]
+}
+/// How ⌘Q (`Quit`) or ⌘W (`Close`) is protected.
+pub fn quit_rule(side: str) -> core.guard.Rule needs { Store } {
+    core.guard.Rule {
+        on: on("quitProtection${side}Enabled"), mode: core.guard.mode(Store.text("quitProtection${side}Mode") ?? "")
+        hold_ms: Store.int("quitProtection${side}HoldDurationMs") ?? 800, gap_ms: Store.int("quitProtection${side}DoubleIntervalMs") ?? 600
+        extra: core.guard.extra(Store.text("quitProtection${side}ExtraModifier") ?? ""), scope: core.guard.scope(Store.text("quitProtection${side}Scope") ?? "")
+        show: on("quitProtection${side}ShowFeedback")
+    }
+}
+pub fn tap_fingers() -> i64 needs { Store } { one_of("middleClickTapFingers", [0, 3, 4], 0) }
+pub fn hover_ms() -> i64 needs { Store } { if on("focusFollowsMouseEnabled") { core.hover.delay(Store.int("focusFollowsMouseDelayMilliseconds") ?? 250) } else { 0 } }
+pub fn layout_room() -> core.layout.Room needs { Store } {
+    core.layout.Room { between: std.num.max(Store.int("windowLayoutWindowGap") ?? 0, 0).to_f64(), edge: std.num.max(Store.int("windowLayoutScreenGap") ?? 0, 0).to_f64(), margin: std.num.clamp(Store.int("windowLayoutMarginPercent") ?? 5, 0, 25).to_f64() }
+}
+/// `none` was stored when the shortcut was removed.
+pub fn layout_key(a: core.layout.Action) -> Option<core.shortcut.Shortcut> needs { Store } {
+    if Store.text(a.key()) is .Some(t) {
+        if t == "none" { return .None }
+        let s = core.shortcut.parse(t)
+        if s.is_some() { return s }
+    }
+    a.starts_with()
+}
+
 fn worn_toggles() -> Vec<Toggle> {
     [
         Toggle { key: "mouseClickDebounceEnabled", title: "Ignore accidental double clicks" }
@@ -108,7 +157,7 @@ fn wheel_toggles() -> Vec<Toggle> {
 }
 
 pub fn choices() -> Vec<Choice> {
-    [
+    let all: Vec<Choice> = [
         Choice { key: "smoothScrollStep", title: "Distance", owner: "smoothScrollEnabled", values: .Range { lo: 20, hi: 100, by: 10, default: 40 } }
         Choice { key: "smoothScrollResponse", title: "Response", owner: "smoothScrollEnabled", values: .Range { lo: 0, hi: 100, by: 5, default: 65 } }
         Choice { key: "smoothScrollCoast", title: "Coast", owner: "smoothScrollEnabled", values: .Range { lo: 0, hi: 100, by: 10, default: 0 } }
@@ -119,8 +168,17 @@ pub fn choices() -> Vec<Choice> {
         Choice { key: "scrollSpeedModifier", title: "Faster key", owner: "scrollSpeedEnabled", values: .Keys { keys: [.Shift, .Option, .Control, .Command], default: .Option } }
         Choice { key: "scrollSpeedMultiplier", title: "Speed", owner: "scrollSpeedEnabled", values: .Range { lo: 2, hi: 15, by: 1, default: 3 } }
         Choice { key: "pinchZoomModifier", title: "Zoom key", owner: "pinchZoomEnabled", values: .Keys { keys: [.Option, .Control, .Command], default: .Control } }
+        Choice { key: "middleClickTapFingers", title: "Light tap too", owner: "middleClickEnabled", values: .Names { names: [("0", "Off"), ("3", "With 3 fingers"), ("4", "With 4 fingers")], default: "0" } }
+        Choice { key: "focusFollowsMouseDelayMilliseconds", title: "After milliseconds", owner: "focusFollowsMouseEnabled", values: .Range { lo: 100, hi: 1000, by: 50, default: 250 } }
+        Choice { key: "windowLayoutWindowGap", title: "Gap between windows", owner: LAYOUT, values: .Names { names: gaps(), default: "0" } }
+        Choice { key: "windowLayoutScreenGap", title: "Gap at the screen edge", owner: LAYOUT, values: .Names { names: gaps(), default: "0" } }
+        Choice { key: "windowLayoutMarginPercent", title: "Margin in percent", owner: LAYOUT, values: .Range { lo: 0, hi: 25, by: 5, default: 5 } }
     ]
+    for side in ["Quit", "Close"] { for c in quit_choices(side) { all.push(c.clone()) } }
+    all
 }
+pub const LAYOUT: str = "windowLayoutShortcutsEnabled"
+fn gaps() -> Vec<(str, str)> { [("0", "None"), ("8", "8"), ("16", "16"), ("32", "32"), ("64", "64"), ("128", "128")] }
 
 /// A stored key name, or `missing` when nothing was ever stored. Unreadable text falls back to `bad`.
 fn key_of(name: str, missing: core.wheel.Key, bad: Option<core.wheel.Key>) -> Option<core.wheel.Key> needs { Store } {
@@ -174,6 +232,11 @@ pub fn skips(running: Vec<core.apps.Running>) -> core.apps.Skips needs { Store }
         linear: listed("linearScrollExceptions", on("linearScrollEnabled"), running)
         speed: listed("scrollSpeedExceptions", on("scrollSpeedEnabled"), running)
         direction: listed("scrollInverterExceptions", wheel().directs(), running)
+        middle: listed("middleClickExceptions", on("middleClickEnabled"), running)
+        sides: listed("mouseNavigationExceptions", on("mouseNavigationEnabled"), running)
+        quit: listed("quitProtectionQuitExceptions", on("quitProtectionQuitEnabled"), running)
+        close: listed("quitProtectionCloseExceptions", on("quitProtectionCloseEnabled"), running)
+        hover: listed("focusFollowsMouseExceptions", on("focusFollowsMouseEnabled"), running)
     }
 }
 
@@ -183,6 +246,11 @@ pub fn key_title(k: core.wheel.Key) -> str { match k { .Shift => "Shift", .Optio
 /// Index of the option in use.
 pub fn chosen(c: Choice) -> Option<u64> needs { Store } {
     match c.values {
+        .Names { names, default } => {
+            let now = Store.text(c.key) ?? default.clone()
+            for i in 0..names.len() { if names[i].0 == now { return .Some(i) } }
+            .None
+        }
         .Range { lo, hi, by, default } => {
             // Where 0 isn't on the scale it means "never set".
             let n = Store.int(c.key) ?? default

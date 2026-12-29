@@ -1,0 +1,27 @@
+/// Back and Forward from a mouse's side buttons, by pressing the app's own menu item.
+namespace core.sides
+
+/// The menu key for a button, or `.None` when it isn't a side button.
+pub fn key(button: i64) -> Option<str> { match button { 3 => .Some("["), 4 => .Some("]"), _ => .None } }
+
+/// Apps that use the buttons themselves, or pass them on to another computer.
+pub fn native(id: str, browsers: Vec<str>) -> bool {
+    match id {
+        "com.parallels.desktop.console" | "com.vmware.fusion" | "com.utmapp.UTM" | "org.virtualbox.app.VirtualBoxVM" | "com.apple.ScreenSharing" | "com.microsoft.rdc.macos" | "com.codeweavers.CrossOver" | "com.isaacmarovitz.Whisky" | "com.moonlight-stream.Moonlight" => true
+        "" => false
+        _ => id.starts_with("org.mozilla.") || (!id.starts_with("com.apple.") && browsers.contains(id))
+    }
+}
+
+/// How a search of an app's menus went.
+@derive(Copy, Eq)
+pub enum Found { Pressed, Refused, Off, Absent, Silent }
+/// Only an app that answered in full and has no such command gets its click back, since it may use the button itself.
+pub fn Found.returns(f: Found) -> bool { f == .Absent }
+
+/// Which match to press. Menus can report an item as off for a second after it came on, so a lone one is pressed anyway;
+/// macOS ignores the press if it really is off.
+pub fn pick(on: Option<u64>, off: Vec<u64>, complete: bool) -> Option<u64> {
+    if on.is_some() { return on }
+    if complete && off.len() == 1 { .Some(off[0]) } else { .None }
+}

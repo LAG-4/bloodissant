@@ -1,0 +1,121 @@
+/// Middle click with three fingers on a trackpad: by pressing, or with a light tap when that is turned on.
+namespace core.touch
+
+@derive(Copy, Eq)
+pub enum Press { Middle, Pass, Drop }
+
+const FRESH_NS: u64 = 250000000
+const SETTLE_NS: u64 = 40000000
+const BOUNCE_NS: u64 = 300000000
+
+/// What a physical press becomes. `age` is the time since the trackpad last reported, `settled` how long this many
+/// fingers have rested, and `since` the time since the last middle click. With macOS's three-finger drag on, three
+/// fingers belong to it and the press takes four.
+pub fn press(fingers: i64, age: u64, settled: u64, since: Option<u64>, dragging: bool) -> Press {
+    if fingers != (if dragging { 4 } else { 3 }) || age > FRESH_NS { return .Pass }
+    if since is .Some(s) { if s < BOUNCE_NS { return .Drop } }
+    if settled < SETTLE_NS { .Pass } else { .Middle }
+}
+
+/// Where the fingers are on average, and how far from there. 0 to 1 across the pad.
+@derive(Copy)
+pub struct Hand { pub x: f64, pub y: f64, pub spread: f64 }
+/// `.None` when a position makes no sense, which means this macOS lays the data out differently.
+pub fn hand(points: Vec<(f64, f64)>) -> Option<Hand> {
+    let n = points.len().to_f64()
+    if points.is_empty() { return .None }
+    let x = 0.0
+    let y = 0.0
+    for (a, b) in points {
+        if !(a >= -0.2 && a <= 1.2 && b >= -0.2 && b <= 1.2) { return .None }
+        x += a
+        y += b
+    }
+    x = x / n
+    y = y / n
+    let spread = 0.0
+    for (a, b) in points { spread += std.f64.sqrt((a - x) * (a - x) + (b - y) * (b - y)) }
+    .Some(Hand { x, y, spread: spread / n })
+}
+
+/// A touch that may turn out to be a tap.
+@derive(Copy)
+pub struct Tap { began: u64 = 0, from: Hand = Hand { x: 0.0, y: 0.0, spread: 0.0 }, moved: f64 = 0.0, pinched: f64 = 0.0, spoiled: bool = false }
+const TAP_NS: u64 = 350000000
+/// Follows one frame. Returns true when the fingers have just lifted from a clean tap of `wanted` fingers.
+pub fn Tap.follow(mut t: Tap, fingers: i64, at: Option<Hand>, now: u64, wanted: i64, dragging: bool) -> bool {
+    if fingers == 0 {
+        let was = t
+        t = Tap {}
+        return was.began != 0 && !was.spoiled && !(wanted == 3 && dragging) && now > was.began && now - was.began <= TAP_NS && was.moved <= 0.03 && was.pinched <= 0.04
+    }
+    if fingers > wanted { t.spoiled = true }
+    // Fingers lift one at a time, so fewer than wanted changes nothing.
+    if fingers != wanted { return false }
+    if at is .Some(h) {
+        if t.began == 0 {
+            t.began = now
+            t.from = h
+        } else {
+            t.moved = std.f64.max(t.moved, std.f64.max(std.f64.abs(h.x - t.from.x), std.f64.abs(h.y - t.from.y)))
+            t.pinched = std.f64.max(t.pinched, std.f64.abs(h.spread - t.from.spread))
+        }
+    } else { t.spoiled = true }
+    false
+}
+/// A button went down during the touch, so it was a press.
+pub fn Tap.spoil(mut t: Tap) { if t.began != 0 { t.spoiled = true } }
+
+/// Follows the buttons, so a press that became a middle click ends as one.
+@derive(Copy)
+pub struct Buttons { held: u64 = 0, hiding: bool = false, last: u64 = 0 }
+pub enum Turn { Pass, Drop, Middle }
+const LOST_NS: u64 = 10000000000
+/// Before anything else about a press. `.Some` settles it.
+pub fn Buttons.busy(mut b: Buttons, now: u64) -> Option<Turn> {
+    if b.hiding { return .Some(Turn.Drop) }
+    if b.held != 0 {
+        if now - b.held > LOST_NS {
+            // The release never came. The caller sends one.
+            return .None
+        }
+        b.hiding = true
+        return .Some(Turn.Drop)
+    }
+    .None
+}
+pub fn Buttons.lost(b: Buttons, now: u64) -> bool { b.held != 0 && now - b.held > LOST_NS }
+pub fn Buttons.down(mut b: Buttons, p: Press, now: u64) -> Turn {
+    match p {
+        .Pass => .Pass
+        .Drop => {
+            b.hiding = true
+            .Drop
+        }
+        .Middle => {
+            b.held = now
+            .Middle
+        }
+    }
+}
+pub fn Buttons.drag(b: Buttons) -> Turn { if b.held != 0 { .Middle } else if b.hiding { .Drop } else { .Pass } }
+pub fn Buttons.up(mut b: Buttons, now: u64) -> Turn {
+    if b.hiding {
+        b.hiding = false
+        return .Drop
+    }
+    if b.held == 0 { return .Pass }
+    b.held = 0
+    b.last = now
+    .Middle
+}
+/// Forgets a press whose release will not come. True when a middle button is still down somewhere.
+pub fn Buttons.reset(mut b: Buttons, now: u64) -> bool {
+    let was = b.held != 0
+    b.held = 0
+    b.hiding = false
+    if was { b.last = now }
+    was
+}
+pub fn Buttons.tapped(mut b: Buttons, now: u64) { b.last = now }
+pub fn Buttons.since(b: Buttons, now: u64) -> Option<u64> { if b.last == 0 || now < b.last { .None } else { .Some(now - b.last) } }

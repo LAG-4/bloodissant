@@ -1,0 +1,134 @@
+/// Asks for a second thought before ⌘Q or ⌘W: hold it, press it twice, or add another key.
+namespace core.guard
+
+@derive(Copy, Eq)
+pub enum Which { Quit, Close }
+@derive(Copy, Eq)
+pub enum Mode { Hold, Twice, Extra }
+@derive(Copy, Eq)
+pub enum Scope { All, Only, Except }
+@derive(Copy)
+pub struct Rule { pub on: bool = false, pub mode: Mode = .Hold, pub hold_ms: i64 = 800, pub gap_ms: i64 = 600, pub extra: core.wheel.Key = .Shift, pub scope: Scope = .All, pub show: bool = true }
+
+pub fn mode(s: str) -> Mode { match s { "doublePress" => .Twice, "extraModifier" => .Extra, _ => .Hold } }
+pub fn scope(s: str) -> Scope { match s { "selectedOnly" => .Only, "allExceptSelected" => .Except, _ => .All } }
+pub fn extra(s: str) -> core.wheel.Key { match s { "option" => .Option, "control" => .Control, _ => .Shift } }
+
+/// A key event. `listed` says whether the app it is going to is in the shortcut's list.
+@derive(Copy)
+pub struct Key { pub which: Option<Which> = .None, pub code: i64 = 0, pub down: bool = true, pub again: bool = false, pub flags: u64 = 0, pub listed: bool = false, pub pid: i64 = 0, pub at: u64 = 0 }
+
+@derive(Copy)
+struct Wait { which: Which, mode: Mode, pid: i64, at: u64, until: u64 }
+@derive(Copy)
+pub struct Guard { wait: Option<Wait> = .None, hide: Option<Which> = .None, switching: bool = false }
+
+/// `Ask` hides the key and shows how to confirm. `Go` hides it and does what it was for in that process.
+@derive(Copy, Eq)
+pub enum Act { Pass, Hide, Ask { which: Which }, Go { which: Which, pid: i64, extra: bool } }
+
+const SHIFT: u64 = 0x20000
+const CONTROL: u64 = 0x40000
+const OPTION: u64 = 0x80000
+const COMMAND: u64 = 0x100000
+const ALL: u64 = 0x1E0000
+
+pub fn waiting(g: Guard) -> bool { g.wait.is_some() }
+fn busy(g: Guard) -> bool { g.wait.is_some() || g.hide.is_some() }
+fn bit(k: core.wheel.Key) -> u64 { match k { .Shift => SHIFT, .Option => OPTION, .Control => CONTROL, .Command => COMMAND } }
+pub fn plain(flags: u64) -> bool { flags & ALL == COMMAND }
+pub fn with_extra(flags: u64, k: core.wheel.Key) -> bool { flags & ALL == COMMAND | bit(k) }
+pub fn allows(s: Scope, listed: bool) -> bool { match s { .All => true, .Only => listed, .Except => !listed } }
+pub fn within(first: u64, second: u64, ms: i64) -> bool { second >= first && second - first <= clamp_gap(ms).to_u64() * 1000000 }
+pub fn clamp_hold(ms: i64) -> i64 { std.num.clamp(ms, 250, 2000) }
+pub fn clamp_gap(ms: i64) -> i64 { std.num.clamp(ms, 200, 1500) }
+
+pub fn Guard.key(mut g: Guard, k: Key, quit: Rule, close: Rule) -> Act {
+    let command = k.flags & COMMAND != 0
+    if !command { g.switching = false } else if k.down {
+        // ⌘Tab is open: Q and W there belong to it.
+        if k.code == 48 && k.flags & (CONTROL | OPTION) == 0 { g.switching = true } else if k.code == 53 { g.switching = false }
+    }
+    if g.switching && (command || busy(g)) {
+        g.wait = .None
+        g.hide = .None
+        return .Pass
+    }
+    if !k.down { return g.up(k) }
+    if k.code == 53 && waiting(g) {
+        g.wait = .None
+        return .Hide
+    }
+    if !command && !busy(g) { return .Pass }
+    if g.hide.is_some() && (k.which == g.hide || k.again) { return .Hide }
+    let old = g.wait
+    if old is .Some(w) { if k.which != .Some(w.which) || k.pid != w.pid { g.wait = .None } }
+    let which = if k.which is .Some(w) { w } else { return .Pass }
+    let r = if which == .Quit { quit } else { close }
+    if !r.on || !allows(r.scope, k.listed) { return .Pass }
+    if k.again && command { return .Hide }
+    if r.mode == .Extra && with_extra(k.flags, r.extra) {
+        g.wait = .None
+        g.hide = .Some(which)
+        return .Go { which, pid: k.pid, extra: true }
+    }
+    if !plain(k.flags) { return .Pass }
+    if g.wait is .Some(w) {
+        if r.mode == .Twice && w.mode == .Twice && within(w.at, k.at, r.gap_ms) {
+            g.wait = .None
+            g.hide = .Some(which)
+            return .Go { which, pid: w.pid, extra: false }
+        }
+    }
+    let ms = match r.mode { .Hold => clamp_hold(r.hold_ms), .Twice => clamp_gap(r.gap_ms) + 100, .Extra => 1500 }
+    g.wait = .Some(Wait { which, mode: r.mode, pid: k.pid, at: k.at, until: k.at + ms.to_u64() * 1000000 })
+    .Ask { which }
+}
+fn Guard.up(mut g: Guard, k: Key) -> Act {
+    if g.hide.is_some() && k.which == g.hide {
+        g.hide = .None
+        return .Hide
+    }
+    if g.wait is .Some(w) {
+        if k.which != .Some(w.which) { return .Pass }
+        if w.mode != .Twice { g.wait = .None }
+        return .Hide
+    }
+    .Pass
+}
+/// Letting go of Command calls it off.
+pub fn Guard.flags(mut g: Guard, flags: u64) { if flags & COMMAND == 0 { g.wait = .None } }
+/// When `tick` has something to do; 0 for never.
+pub fn Guard.due(g: Guard) -> u64 { if g.wait is .Some(w) { w.until } else { 0 } }
+/// The time is up: a hold has been held, anything else has run out.
+pub fn Guard.tick(mut g: Guard, now: u64) -> Act {
+    if g.wait is .Some(w) {
+        if now < w.until { return .Pass }
+        g.wait = .None
+        if w.mode == .Hold {
+            g.hide = .Some(w.which)
+            return .Go { which: w.which, pid: w.pid, extra: false }
+        }
+    }
+    .Pass
+}
+
+/// Whether ⌘Q can be replaced by asking the app to quit. Steam ignores that, and an app showing another computer would
+/// close itself instead of the app over there.
+pub fn asks(id: str, extra: bool) -> bool {
+    match id {
+        "com.valvesoftware.steam" => false
+        "com.apple.ScreenSharing" | "com.apple.RemoteDesktop" | "com.microsoft.rdc.macos" | "com.p5sys.jump.mac.viewer" | "com.p5sys.jump.mac.viewer.web" | "com.edovia.screens.5" | "com.realvnc.rvncconnect" | "com.realvnc.vncviewer" | "com.teamviewer.TeamViewer" | "com.philandro.anydesk" | "com.carriez.rustdesk" | "com.splashtop.stb.macosx" | "com.splashtop.stp.macosx" | "com.2X.Client.Mac" | "com.lemonmojo.RoyalTSX.App" | "com.devolutions.remotedesktopmanager" | "com.citrix.receiver.icaviewer.mac" | "com.omnissa.horizon.client.mac" | "com.vmware.horizon" | "tv.parsec.www" | "com.moonlight-stream.Moonlight" | "com.parallels.desktop.console" | "com.parallels.desktop.appstore" | "com.vmware.fusion" | "com.utmapp.UTM" | "org.virtualbox.app.VirtualBoxVM" | "codes.rambo.VirtualBuddy" => extra
+        _ => true
+    }
+}
+/// What to say while waiting.
+pub fn ask(which: Which, r: Rule) -> str {
+    let s = if which == .Quit { "⌘Q" } else { "⌘W" }
+    let verb = if which == .Quit { "quit" } else { "close" }
+    match r.mode {
+        .Hold => "Keep holding $s to $verb"
+        .Twice => "Press $s again to $verb"
+        .Extra => "Press ${match r.extra { .Option => "⌥", .Control => "⌃", _ => "⇧" }}$s to $verb"
+    }
+}

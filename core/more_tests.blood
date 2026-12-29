@@ -48,3 +48,54 @@ test "colors print in every format" {
     assert core.color.format(1.0, 0.5, 0.0, "hsl", false) == "hsl(30, 100%, 50%)"
     assert core.color.format(0.0, 0.0, 1.2, "swiftui", false) == "Color(red: 0.000, green: 0.000, blue: 1.000)"
 }
+
+fn q(down: bool, flags: u64, ms: u64) -> core.guard.Key { core.guard.Key { which: .Some(.Quit), code: 12, down, flags, pid: 7, at: ms * 1000000 } }
+const CMD: u64 = 0x100000
+
+test "holding quits once and letting go early doesn't" {
+    let r = core.guard.Rule { on: true }
+    let g = core.guard.Guard {}
+    assert g.key(q(true, CMD, 1000), r, r) == .Ask { which: .Quit }
+    assert g.tick(1700000000) == .Pass
+    assert g.key(q(false, CMD, 1700), r, r) == .Hide && g.due() == 0
+    assert g.key(q(true, CMD, 2000), r, r) == .Ask { which: .Quit }
+    assert g.tick(2800000000) == .Go { which: .Quit, pid: 7, extra: false }
+    assert g.key(core.guard.Key { again: true, ..q(true, CMD, 2850) }, r, r) == .Hide && g.key(q(false, CMD, 2900), r, r) == .Hide
+    assert g.key(q(true, 0, 3000), r, r) == .Pass
+}
+
+test "twice needs both presses in time and in the same app" {
+    let r = core.guard.Rule { on: true, mode: .Twice }
+    let g = core.guard.Guard {}
+    let _ = g.key(q(true, CMD, 0), r, r)
+    let _ = g.key(q(false, CMD, 50), r, r)
+    assert g.key(q(true, CMD, 500), r, r) == .Go { which: .Quit, pid: 7, extra: false }
+    let _ = g.key(q(false, CMD, 550), r, r)
+    let _ = g.key(q(true, CMD, 1000), r, r)
+    assert g.key(core.guard.Key { pid: 8, ..q(true, CMD, 1100) }, r, r) == .Ask { which: .Quit }
+    g.flags(0)
+    assert g.due() == 0
+}
+
+test "the app switcher keeps its own keys" {
+    let r = core.guard.Rule { on: true }
+    let g = core.guard.Guard {}
+    assert g.key(core.guard.Key { code: 48, flags: CMD }, r, r) == .Pass && g.key(q(true, CMD, 10), r, r) == .Pass
+    let _ = g.key(core.guard.Key { code: 0, flags: 0 }, r, r)
+    assert g.key(q(true, CMD, 20), r, r) == .Ask { which: .Quit }
+}
+
+test "a middle press ends as one, and its echo is dropped" {
+    let b = core.touch.Buttons {}
+    assert b.down(core.touch.press(3, 0, 50000000, b.since(1), false), 5) is .Middle && b.drag() is .Middle && b.up(9) is .Middle
+    assert core.touch.press(3, 0, 50000000, b.since(100), false) == .Drop
+    assert core.touch.press(3, 0, 50000000, b.since(400000000), true) == .Pass
+    assert b.up(10) is .Pass
+}
+
+test "every layout has its own name and shortcut" {
+    let all = core.layout.actions()
+    assert all.len() == 41
+    for i in 0..all.len() { for j in 0..i { assert all[i].key() != all[j].key() && (all[i].starts_with().is_none() || all[i].starts_with() != all[j].starts_with()) } }
+    assert all[0].key() == "windowLayoutShortcutLeft" && all[28].key() == "windowLayoutShortcutTopLeftSixth"
+}
