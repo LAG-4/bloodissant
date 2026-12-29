@@ -50,6 +50,8 @@ releases=$!
 { print "import AppKit\nenum Cut {"; for f in imageDrawRect watermarkOrigin avconvertPreset; do sed -n "/    private func $f(/,/^    }/p" "$src"/Media/MediaService.swift | sed 's/private func/static func/'; done; print "}"; } > build/oracle/media.swift
 swiftc -O oracle/media/main.swift build/oracle/media.swift "$src"/Media/MediaSupport.swift -o build/oracle/media &
 media=$!
+swiftc -O oracle/notes/main.swift "$src"/QuickTools/ScratchpadSupport.swift "$src"/../UI/PlainTextLineMover.swift -o build/oracle/notes &
+notes=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -70,9 +72,10 @@ wait $trace
 wait $brew
 wait $releases
 wait $media
+wait $notes
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes; do
     # The update rules are worked out for a home folder called /Users/x.
     CFFIXED_USER_HOME=/Users/x build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1

@@ -1,0 +1,84 @@
+namespace parity
+
+fn told_doc(d: Option<core.notes.Notes>) -> str {
+    if d is .Some(n) {
+        let out = "${n.selected}"
+        for p in n.pads { out.push("/${p.id},${hex_of(p.name)},${hex_of(p.text)},${if p.modified_at is .Some(t) { "$t" } else { "-" }}") }
+        out
+    } else { "-" }
+}
+fn told_edit(e: core.notes.Edit) -> str { "${e.at},${e.len} ${hex_of(e.with)} ${e.sel_at},${e.sel_len}" }
+fn place(s: str) -> (u64, u64) {
+    let f = s.split(",")
+    (number(f[0]).to_u64(), number(f[1]).to_u64())
+}
+fn notes_case(f: Vec<str>) -> str {
+    match f[0] {
+        "mark" => {
+            let (at, len) = place(f[3])
+            "mark ${f[1]} ${f[2]} ${f[3]} ${told_edit(core.notes.mark(f[1], plain_of(f[2]), at, len))}"
+        }
+        "break" => {
+            let (at, len) = place(f[2])
+            let e = core.notes.line_break(plain_of(f[1]), at, len)
+            "break ${f[1]} ${f[2]} ${e.at},${e.len} ${hex_of(e.with)} ${e.sel_at}"
+        }
+        "move" => {
+            let (at, len) = place(f[3])
+            let s = plain_of(f[1])
+            let end = if core.notes.move_lines(s, f[2] == "true", at, len) is .Some(e) {
+                let t = core.notes.units(s)
+                "${hex_of("${std.utf16.utf16_to_utf8_lossy(t[0..e.at])}${e.with}${std.utf16.utf16_to_utf8_lossy(t[e.at + e.len..t.len()])}")} ${e.sel_at},${e.sel_len}"
+            } else { "- -" }
+            "move ${f[1]} ${f[2]} ${f[3]} $end"
+        }
+        "tick" => {
+            let e = if core.notes.tick(plain_of(f[1]), number(f[2]).to_u64()) is .Some(e) { "${e.at},${e.len} ${hex_of(e.with)}" } else { "- -" }
+            let before = plain_of(f[5])
+            let now = core.notes.closes_box(before, core.notes.units(before).len())
+            // Vorssaint also adds the space to a bracket later in an item that already has its box.
+            if !now && f[6] == "true" && before.ends_with("[") && before.split("[").len() > 2 { now = true }
+            "tick ${f[1]} ${f[2]} $e ${f[5]} $now"
+        }
+        "key" => {
+            let k = match core.notes.key(plain_of(f[1]), f[2] == "true", number(f[3]).to_u64()) { "add" => "createPad", "close" => "closeSelectedPad", "hide" => "hidePad", "find" => "find", "after" => "findNext", "before" => "findPrevious", _ => "none" }
+            let v = if f[5] == "nan" { 0.0 / 0.0 } else if f[5] == "inf" { 1.0 / 0.0 } else { dec(f[5]) }
+            "key ${f[1]} ${f[2]} ${f[3]} $k ${f[5]} ${core.notes.text_size(v)} ${core.notes.solid(v / 20.0)}"
+        }
+        _ => {
+            let d = core.notes.read(plain_of(f[1]), { => "00000000-0000-4000-8000-000000000099" })
+            let start = told_doc(d)
+            if d is .Some(was) {
+                let n = was.clone()
+                let ok = match f[3] {
+                    "add" => n.add("00000000-0000-4000-8000-000000000050"), "pick" => n.pick(f[4]), "rename" => n.rename(f[4], plain_of(f[5])), "remove" => n.remove(f[4])
+                    "put" => {
+                        n.put(plain_of(f[5]), dec(f[7]))
+                        true
+                    }
+                    _ => {
+                        n.expire(f[6], dec(f[7]))
+                        true
+                    }
+                }
+                let end = if ok { told_doc(.Some(n.clone())) } else { "-" }
+                return "tabs ${f[1]} $start ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${f[7]} $end ${hex_of(core.notes.file_name(plain_of(f[5]), "2027-01-15"))}"
+            }
+            "tabs ${f[1]} $start ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${f[7]} - ${hex_of(core.notes.file_name(plain_of(f[5]), "2027-01-15"))}"
+        }
+    }
+}
+pub fn notes(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    for line in all.lines() {
+        n += 1
+        let now = notes_case(line.split(" "))
+        if now != line {
+            bad += 1
+            if bad <= 16 { std.sys.Stdio.eprintln("was ${readable(line.split(" "))}\nnow ${readable(now.split(" "))}") }
+        }
+    }
+    std.sys.Stdio.eprintln("notes: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

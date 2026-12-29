@@ -54,7 +54,7 @@ fn color(name: str) -> Obj needs { Rt } {
         "white" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"whiteColor")), "accent" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"controlAccentColor"))
         "dim" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"secondaryLabelColor")), "clear" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"clearColor"))
         "black" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"blackColor")), "card" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"quaternarySystemFillColor"))
-        "line" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"separatorColor")), _ => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"labelColor"))
+        "line" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"separatorColor")), "faint" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"tertiaryLabelColor")), _ => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"labelColor"))
     }
 }
 fn font(size: f64, bold: bool) -> Obj needs { Rt } { Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"systemFontOfSize:weight:"), size, if bold { 0.3 } else { 0.0 }) }

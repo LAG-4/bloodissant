@@ -103,6 +103,7 @@ fn tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
         mac.Offer { title: "Picture of an area", symbol: "camera.viewfinder", tint: "teal", command: "shot|-i|file" }
         mac.Offer { title: "Clipboard history", symbol: "doc.on.clipboard.fill", tint: "green", command: "history" }
         mac.Offer { title: "Text snippets", symbol: "text.badge.plus", tint: "orange", command: "snippets" }
+        mac.Offer { title: "Scratchpad", symbol: "note.text", tint: "yellow", command: "pad" }
         mac.Offer { title: "Next sound output", symbol: "speaker.wave.2.fill", tint: "pink", command: "sound|next" }
         mac.Offer { title: "Dark mode", symbol: "circle.lefthalf.filled", tint: "gray", command: "dark" }
         mac.Offer { title: "Lock the screen", symbol: "lock.fill", tint: "gray", command: "lock" }

@@ -18,6 +18,7 @@ fn tabs() -> Vec<Tab> {
         Tab { title: SEARCH, symbol: "magnifyingglass", tint: "blue" }
         Tab { title: SCREEN, symbol: "sun.max.fill", tint: "orange" }
         Tab { title: SNIPPETS, symbol: "text.badge.plus", tint: "orange" }
+        Tab { title: NOTES, symbol: "note.text", tint: "yellow" }
         Tab { title: SOUND, symbol: "speaker.wave.2.fill", tint: "pink" }
         Tab { title: MENU_BAR, symbol: "menubar.rectangle", tint: "gray" }
         Tab { title: SHORTCUTS, symbol: "command", tint: "indigo" }
@@ -73,6 +74,7 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
         x if x == SEARCH => fill_search(mut p, a)
         x if x == SCREEN => fill_display(mut p, a)
         x if x == SNIPPETS => fill_snippets(mut p, a)
+        x if x == NOTES => fill_notes(mut p, a)
         x if x == SOUND => {
             for t in core.settings.sound_toggles() { add_row(mut p, a, t) }
             let chosen = core.settings.Store.list(OUTPUTS)

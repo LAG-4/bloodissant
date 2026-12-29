@@ -1,0 +1,477 @@
+/// The scratchpad's window: tabs beside the close button, the note, and a few buttons under it.
+namespace mac
+
+pub extern service Ink {
+    fn typed() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()> = "bl_note_key_address";
+    fn put_in() -> std.ffi.CFn<fn(Obj, Sel, Obj, u64, u64) -> ()> = "bl_note_put_address";
+    fn followed() -> std.ffi.CFn<fn(Obj, Sel, Obj, u64) -> ()> = "bl_note_link_address";
+    fn window_key() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> bool> = "bl_note_window_key_address";
+    fn add_put(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, u64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn add_follow(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    /// What the class above does, for the parts of a method that aren't ours.
+    fn method(c: Obj, s: Sel) -> u64 = "class_getMethodImplementation";
+    fn may(r: Obj, s: Sel, at: u64, len: u64, with: Obj) -> bool = "objc_msgSend";
+    fn swap(r: Obj, s: Sel, at: u64, len: u64, with: Obj) -> () = "objc_msgSend";
+    fn traits(r: Obj, s: Sel, at: u64, mut found: Range, from: u64, len: u64) -> Obj = "objc_msgSend";
+    fn paint(r: Obj, s: Sel, name: Obj, value: Obj, at: u64, len: u64) -> () = "objc_msgSend";
+    fn trait_at(r: Obj, s: Sel, name: Obj, at: u64, mut found: Range, from: u64, len: u64) -> Obj = "objc_msgSend";
+    fn stop(r: Obj, s: Sel, side: i64, at: f64, options: Obj) -> Obj = "objc_msgSend";
+    fn strip(r: Obj, s: Sel, name: Obj, at: u64, len: u64) -> () = "objc_msgSend";
+    fn chosen(r: Obj, s: Sel) -> Range = "objc_msgSend";
+    fn near(r: Obj, s: Sel, x: f64, y: f64, below: i64) -> i64 = "objc_msgSend";
+    fn read(r: Obj, s: Sel, words: Obj, options: Obj, base: Obj, err: u64) -> Obj = "objc_msgSend";
+}
+
+/// What the window's buttons show.
+pub struct Look { pub tabs: Vec<(str, str)>, pub open: str, pub naming: bool, pub kept: bool, pub reading: bool, pub marks: bool, pub empty: bool, pub bad: bool, pub copied: bool }
+@derive(Copy)
+pub struct Scratch { window: Obj = NIL, back: Obj = NIL, top: Obj = NIL, foot: Obj = NIL, marks: Obj = NIL, warn: Obj = NIL, edit: Obj = NIL, words: Obj = NIL, read: Obj = NIL, view: Obj = NIL, hint: Obj = NIL, watch: Obj = NIL }
+const NOTE_W: f64 = 380.0
+const NOTE_H: f64 = 300.0
+const TOP: f64 = 30.0
+const FOOT_H: f64 = 34.0
+const MARKS_H: f64 = 30.0
+const WARN_H: f64 = 34.0
+const TASK: str = "bloodissant-task"
+
+fn above(this: Obj, class: std.ffi.CStr, cmd: Sel, a: u64, b: u64, c: u64) -> u64 needs { Rt, Dl, Ink } { Dl.call(Ink.method(Rt.cls(class), cmd), this.raw, cmd.raw, a, b, c, 0) }
+fn flags_of(event: Obj) -> u64 needs { Rt } { Rt.i(event, Rt.sel(c"modifierFlags")).to_u64() & 0x1E0000 }
+fn ask_app(v: Obj, command: str) needs { Rt } { on_main(Obj { raw: Rt.attached(v, Rt.sel(c"bl_target")) }, c"command:", ns(command)) }
+
+/// Swaps text as if it was typed, so that undo knows it.
+fn swap_in(t: Obj, e: core.notes.Edit, select: bool) -> bool needs { Rt, Ink } {
+    if Rt.b(t, Rt.sel(c"hasMarkedText")) { Rt.v(t, Rt.sel(c"unmarkText")) }
+    let with = ns(e.with)
+    if text(Rt.part(Rt.o(t, Rt.sel(c"string")), Rt.sel(c"substringWithRange:"), e.at, e.len)) == e.with { return false }
+    Rt.v(t, Rt.sel(c"breakUndoCoalescing"))
+    if !Ink.may(t, Rt.sel(c"shouldChangeTextInRange:replacementString:"), e.at, e.len, with) { return false }
+    Ink.swap(t, Rt.sel(c"replaceCharactersInRange:withString:"), e.at, e.len, with)
+    Rt.v(t, Rt.sel(c"didChangeText"))
+    if select {
+        Rt.v_uu(t, Rt.sel(c"setSelectedRange:"), e.sel_at, e.sel_len)
+        Rt.v_uu(t, Rt.sel(c"scrollRangeToVisible:"), e.sel_at, e.sel_len)
+    }
+    true
+}
+fn picked_text(t: Obj) -> (str, Range) needs { Rt, Ink } { (whole(Rt.o(t, Rt.sel(c"string")), "\u{1}"), Ink.chosen(t, Rt.sel(c"selectedRange"))) }
+/// All of a text. A NUL inside, which would end it early, is swapped for `nul`.
+fn whole(o: Obj, nul: str) -> str needs { Rt } {
+    let s = text(o)
+    if core.notes.units(s).len().to_i64() >= Rt.i(o, Rt.sel(c"length")) { return s }
+    let set = Rt.part(Rt.cls(c"NSCharacterSet"), Rt.sel(c"characterSetWithRange:"), 0, 1)
+    text(Rt.o_o(Rt.o_o(o, Rt.sel(c"componentsSeparatedByCharactersInSet:"), set), Rt.sel(c"componentsJoinedByString:"), ns(nul)))
+}
+
+/// Keys that mean something else in a note: ⇧Return goes on with a list, ⌥ and an arrow move lines, Escape closes the pad.
+@c_fn("bl_note_key")
+pub fn note_key(this: Obj, cmd: Sel, event: Obj) {
+    provide { Rt, Dl, Ink } {
+        let code = Rt.i(event, Rt.sel(c"keyCode")) & 0xFFFF
+        let held = flags_of(event)
+        if !Rt.b(this, Rt.sel(c"hasMarkedText")) {
+            if code == 53 && held == 0 {
+                ask_app(this, "pad|hide")
+                return
+            }
+            if Rt.b(this, Rt.sel(c"isEditable")) {
+                if (code == 36 || code == 76) && held == 0x20000 {
+                    let (s, r) = picked_text(this)
+                    let _ = swap_in(this, core.notes.line_break(s, r.at, r.len), true)
+                    return
+                }
+                if (code == 125 || code == 126) && held == 0x80000 {
+                    let (s, r) = picked_text(this)
+                    if core.notes.move_lines(s, code == 126, r.at, r.len) is .Some(e) {
+                        if !swap_in(this, e, true) { Rt.v_uu(this, Rt.sel(c"setSelectedRange:"), e.sel_at, e.sel_len) }
+                        return
+                    }
+                }
+            }
+        }
+        let _ = above(this, c"NSTextView", cmd, event.raw, 0, 0)
+    }
+}
+/// A `]` that closes the empty box of a list item gets the space between.
+@c_fn("bl_note_put")
+pub fn note_put(this: Obj, cmd: Sel, what: Obj, at: u64, len: u64) {
+    provide { Rt, Dl, Ink } {
+        if Rt.b_o(what, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) && text(what) == "]" && !Rt.b(this, Rt.sel(c"hasMarkedText")) {
+            let (s, r) = picked_text(this)
+            if r.len == 0 && core.notes.closes_box(s, r.at) {
+                let _ = above(this, c"NSTextView", cmd, ns(" ]").raw, at, len)
+                return
+            }
+        }
+        let _ = above(this, c"NSTextView", cmd, what.raw, at, len)
+    }
+}
+@c_fn("bl_note_link")
+pub fn note_link(this: Obj, cmd: Sel, link: Obj, at: u64) {
+    provide { Rt, Dl, Ink } {
+        if Rt.b_o(link, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSURL")) && text(Rt.o(link, Rt.sel(c"scheme"))) == TASK {
+            ask_app(this, "pad|tick|${text(Rt.o(this, Rt.sel(c"identifier")))}|${text(Rt.o(link, Rt.sel(c"host")))}")
+            return
+        }
+        let _ = above(this, c"NSTextView", cmd, link.raw, at, 0)
+    }
+}
+@c_fn("bl_note_window_key")
+pub fn note_window_key(this: Obj, cmd: Sel, event: Obj) -> bool {
+    provide { Rt, Dl, Ink } {
+        let held = flags_of(event) & ~0x20000u64
+        let letter = std.text.lower(text(Rt.o(event, Rt.sel(c"charactersIgnoringModifiers"))))
+        if held == 0x100000 {
+            let shift = flags_of(event) & 0x20000 != 0
+            if match letter { "t" | "w" | "f" | "\r" => !shift, "g" => true, _ => false } {
+                ask_app(this, "pad|key|${if letter == "\r" { "return" } else { letter }}|$shift")
+                return true
+            }
+        }
+        above(this, c"NSPanel", cmd, event.raw, 0, 0) & 0xFF != 0
+    }
+}
+fn note_class(name: std.ffi.CStr) -> Obj needs { Rt, Draw, Ink } {
+    let c = Rt.cls(name)
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSTextView"), name, 0)
+    let _ = Rt.add_method(c, Rt.sel(c"keyDown:"), Ink.typed(), c"v@:@")
+    let _ = Ink.add_put(c, Rt.sel(c"insertText:replacementRange:"), Ink.put_in(), c"v@:@{_NSRange=QQ}")
+    let _ = Ink.add_follow(c, Rt.sel(c"clickedOnLink:atIndex:"), Ink.followed(), c"v@:@Q")
+    Rt.register_class(c)
+    c
+}
+fn note_window() -> Obj needs { Rt, Draw, Ink } {
+    let c = Rt.cls(c"BLNotes")
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSPanel"), c"BLNotes", 0)
+    let _ = Draw.add_key(c, Rt.sel(c"performKeyEquivalent:"), Ink.window_key(), c"c@:@")
+    let _ = Draw.add_yes(c, Rt.sel(c"canBecomeKeyWindow"), Draw.flipped(), c"c@:")
+    Rt.register_class(c)
+    c
+}
+
+/// A place to read or write in, with nothing drawn behind it.
+fn note_text(class: std.ffi.CStr, target: Obj, h: f64) -> (Obj, Obj) needs { Rt, Win, Draw, Ink } {
+    let s = scroller(0.0, NOTE_W, h, 2 | 16)
+    let t = Rt.o(Win.framed(alloc(note_class(class)), Rt.sel(c"initWithFrame:"), 0.0, 0.0, NOTE_W, h), Rt.sel(c"autorelease"))
+    Draw.size(t, Rt.sel(c"setMinSize:"), 0.0, h)
+    Draw.size(t, Rt.sel(c"setMaxSize:"), 1.0e7, 1.0e7)
+    Rt.v_b(t, Rt.sel(c"setVerticallyResizable:"), true)
+    Rt.v_i(t, Rt.sel(c"setAutoresizingMask:"), 2)
+    Rt.v_b(t, Rt.sel(c"setDrawsBackground:"), false)
+    Draw.size(t, Rt.sel(c"setTextContainerInset:"), 9.0, 4.0)
+    Rt.attach(t, Rt.sel(c"bl_target"), target.raw, 0)
+    Rt.v_o(s, Rt.sel(c"setDocumentView:"), t)
+    (s, t)
+}
+fn bare(sizing: i64) -> Obj needs { Rt, Draw } {
+    let v = Rt.o(alloc(flipped_class()), Rt.sel(c"init"))
+    Rt.v_i(v, Rt.sel(c"setAutoresizingMask:"), sizing)
+    v
+}
+
+pub fn Scratch.make(mut s: Scratch, target: Obj) needs { Rt, Win, Draw, Ink, Tool } {
+    if s.window.ok() { return }
+    // Titled, closable and resizable, content under the title, and the app in front stays there.
+    let w = Win.panel(alloc(note_window()), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, NOTE_W, NOTE_H, 1 | 2 | 8 | 128 | 1 << 15, 2, false)
+    Rt.v_b(w, Rt.sel(c"setReleasedWhenClosed:"), false)
+    Rt.v_b(w, Rt.sel(c"setHidesOnDeactivate:"), false)
+    Rt.v_b(w, Rt.sel(c"setTitlebarAppearsTransparent:"), true)
+    Rt.v_i(w, Rt.sel(c"setTitleVisibility:"), 1)
+    Rt.v_o(w, Rt.sel(c"setTitle:"), ns("Scratchpad"))
+    Rt.v_i(w, Rt.sel(c"setLevel:"), 3)
+    Rt.v_b(w, Rt.sel(c"setOpaque:"), false)
+    Rt.v_o(w, Rt.sel(c"setBackgroundColor:"), color("clear"))
+    // On every space, over full screen apps, and left out of ⌘`.
+    Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 256 | 64)
+    Draw.size(w, Rt.sel(c"setContentMinSize:"), 280.0, 220.0)
+    for i in [1i64, 2] { Rt.v_b(Rt.o_i(w, Rt.sel(c"standardWindowButton:"), i), Rt.sel(c"setHidden:"), true) }
+    let close = Rt.o_i(w, Rt.sel(c"standardWindowButton:"), 0)
+    send_to(close, target, "pad|hide")
+    Rt.attach(w, Rt.sel(c"bl_target"), target.raw, 0)
+    let glass = Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, NOTE_W, NOTE_H)
+    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 6)
+    Rt.v_i(glass, Rt.sel(c"setState:"), 1)
+    Rt.v_o(w, Rt.sel(c"setContentView:"), glass)
+    s.back = marker("clear")
+    Rt.v_f(s.back, Rt.sel(c"setCornerRadius:"), 0.0)
+    Rt.v_i(s.back, Rt.sel(c"setAutoresizingMask:"), 2 | 16)
+    Draw.frame(s.back, Rt.sel(c"setFrame:"), 0.0, 0.0, NOTE_W, NOTE_H)
+    let (edit, words) = note_text(c"BLNote", target, 100.0)
+    Rt.v_b(words, Rt.sel(c"setRichText:"), false)
+    Rt.v_b(words, Rt.sel(c"setAllowsUndo:"), true)
+    Rt.v_b(words, Rt.sel(c"setUsesFontPanel:"), false)
+    Rt.v_b(words, Rt.sel(c"setUsesFindBar:"), true)
+    Rt.v_b(words, Rt.sel(c"setIncrementalSearchingEnabled:"), true)
+    for off in [c"setAutomaticQuoteSubstitutionEnabled:", c"setAutomaticDashSubstitutionEnabled:", c"setAutomaticTextReplacementEnabled:", c"setAutomaticSpellingCorrectionEnabled:", c"setAutomaticLinkDetectionEnabled:", c"setAutomaticDataDetectionEnabled:", c"setSmartInsertDeleteEnabled:"] { Rt.v_b(words, Rt.sel(off), false) }
+    Rt.v_o(words, Rt.sel(c"setTextColor:"), color(""))
+    Rt.v_o(words, Rt.sel(c"setIdentifier:"), ns("pad|typed"))
+    Rt.v_o(words, Rt.sel(c"setDelegate:"), target)
+    Rt.v_o(words, Rt.sel(c"setAccessibilityLabel:"), ns("Note"))
+    let (read, view) = note_text(c"BLNoteRead", target, 100.0)
+    Rt.v_b(view, Rt.sel(c"setEditable:"), false)
+    let links = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    Rt.v_oo(links, Rt.sel(c"setObject:forKey:"), color("accent"), ns("NSColor"))
+    Rt.v_oo(links, Rt.sel(c"setObject:forKey:"), Rt.o(Rt.cls(c"NSCursor"), Rt.sel(c"pointingHandCursor")), ns("NSCursor"))
+    Rt.v_o(view, Rt.sel(c"setLinkTextAttributes:"), links)
+    s.edit = edit
+    s.words = words
+    s.read = read
+    s.view = view
+    s.top = bare(2 | 8)
+    s.foot = bare(2 | 32)
+    s.marks = bare(2 | 32)
+    s.warn = bare(2 | 8)
+    s.hint = Rt.o(label("Type anything. It saves by itself.", 13.0, false, "faint"), Rt.sel(c"retain"))
+    for v in [s.back, s.edit, s.read, s.top, s.foot, s.marks, s.warn] { Rt.v_o(glass, Rt.sel(c"addSubview:"), v) }
+    Rt.v_o(words, Rt.sel(c"addSubview:"), s.hint)
+    // Edits from the buttons are made without the app's state, as each one tells the app about itself.
+    Rt.attach(target, Rt.sel(c"bl_note"), words.raw, 0)
+    s.window = w
+    on_app("NSWindowDidResignKeyNotification", target, c"pick-away:")
+    let area = pointer_screen()
+    let x = area.x + (area.w - NOTE_W) / 2.0
+    let y = area.y + (area.h - NOTE_H) * 0.58
+    Win.v_rect(w, Rt.sel(c"setFrame:display:"), x, y, NOTE_W, NOTE_H, false)
+}
+pub fn Scratch.shown(s: Scratch) -> bool needs { Rt } { s.window.ok() && Rt.b(s.window, Rt.sel(c"isVisible")) }
+pub fn Scratch.has_keys(s: Scratch) -> bool needs { Rt } { s.shown() && Rt.b(s.window, Rt.sel(c"isKeyWindow")) }
+pub fn Scratch.is_(s: Scratch, w: Obj) -> bool { s.window == w && w.ok() }
+/// Shows the pad, back on a screen when the one it was on is gone. While it is up, `outside:` hears clicks in other apps.
+pub fn Scratch.front(mut s: Scratch, target: Obj) needs { Rt, Win, Tool } {
+    let f = Win.rect(s.window, Rt.sel(c"frame"))
+    let seen = false
+    let all = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    for i in 0..count(all) {
+        let v = Win.rect(at(all, i), Rt.sel(c"visibleFrame"))
+        if f.x < v.x + v.w && f.x + f.w > v.x && f.y < v.y + v.h && f.y + f.h > v.y { seen = true }
+    }
+    if !seen {
+        let area = pointer_screen()
+        Win.v_rect(s.window, Rt.sel(c"setFrame:display:"), area.x + (area.w - f.w) / 2.0, area.y + (area.h - f.h) * 0.58, f.w, f.h, true)
+    }
+    // Any mouse button going down.
+    if !s.watch.ok() { s.watch = Rt.o(Rt.o_io(Rt.cls(c"NSEvent"), Rt.sel(c"addGlobalMonitorForEventsMatchingMask:handler:"), 2 | 8 | 1 << 25, Tool.block(target, Rt.sel(c"outside:"))), Rt.sel(c"retain")) }
+    Rt.v(s.window, Rt.sel(c"orderFrontRegardless"))
+    Rt.v(s.window, Rt.sel(c"makeKeyWindow"))
+}
+pub fn Scratch.hide(mut s: Scratch) needs { Rt } {
+    if s.watch.ok() {
+        Rt.v_o(Rt.cls(c"NSEvent"), Rt.sel(c"removeMonitor:"), s.watch)
+        Rt.v(s.watch, Rt.sel(c"release"))
+        s.watch = NIL
+    }
+    if s.window.ok() { Rt.v_o(s.window, Rt.sel(c"orderOut:"), NIL) }
+}
+/// Whether the pointer is off the pad and off the on-screen keyboard.
+pub fn Scratch.clicked_away(s: Scratch) -> bool needs { Rt, Win, Ev, Ink } {
+    let p = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    let f = Win.rect(s.window, Rt.sel(c"frame"))
+    if p.x >= f.x - 2.0 && p.x <= f.x + f.w + 2.0 && p.y >= f.y - 2.0 && p.y <= f.y + f.h + 2.0 { return false }
+    let keyboard = pid_of("com.apple.AssistiveControl")
+    keyboard <= 0 || window_owner(under_pointer(p)) != keyboard
+}
+fn under_pointer(p: Point) -> i64 needs { Rt, Ink } { Ink.near(Rt.cls(c"NSWindow"), Rt.sel(c"windowNumberAtPoint:belowWindowWithWindowNumber:"), p.x, p.y, 0) }
+
+pub fn Scratch.text(s: Scratch) -> str needs { Rt } { whole(Rt.o(s.words, Rt.sel(c"string")), "") }
+pub fn Scratch.is_empty(s: Scratch) -> bool needs { Rt } { Rt.i(Rt.o(s.words, Rt.sel(c"string")), Rt.sel(c"length")) == 0 }
+/// Another note: nothing from the one before can be undone in it.
+pub fn Scratch.put(s: Scratch, words: str) needs { Rt } {
+    if Rt.b(s.words, Rt.sel(c"hasMarkedText")) { Rt.v(s.words, Rt.sel(c"unmarkText")) }
+    Rt.v(s.words, Rt.sel(c"breakUndoCoalescing"))
+    Rt.v_o(s.words, Rt.sel(c"setString:"), ns(words))
+    let undo = Rt.o(s.words, Rt.sel(c"undoManager"))
+    if undo.ok() { Rt.v(undo, Rt.sel(c"removeAllActions")) }
+}
+/// Puts the cursor at the end of the note.
+pub fn Scratch.focus(s: Scratch, end: bool) needs { Rt } {
+    let _ = Rt.b_o(s.window, Rt.sel(c"makeFirstResponder:"), s.words)
+    if !end { return }
+    let n = Rt.i(Rt.o(s.words, Rt.sel(c"string")), Rt.sel(c"length")).to_u64()
+    Rt.v_uu(s.words, Rt.sel(c"setSelectedRange:"), n, 0)
+    Rt.v_uu(s.words, Rt.sel(c"scrollRangeToVisible:"), n, 0)
+}
+/// 1 opens the search bar, 2 and 3 step through what it found, 11 closes it.
+pub fn Scratch.find(s: Scratch, what: i64) needs { Rt } {
+    if what == 1 { let _ = Rt.b_o(s.window, Rt.sel(c"makeFirstResponder:"), s.words) }
+    if what == 11 && !Rt.b(s.edit, Rt.sel(c"isFindBarVisible")) { return }
+    let i = new(c"NSMenuItem")
+    Rt.v_i(i, Rt.sel(c"setTag:"), what)
+    Rt.v_o(s.words, Rt.sel(c"performTextFinderAction:"), i)
+}
+pub fn Scratch.wear(s: Scratch, size: f64, solid: f64) needs { Rt, Draw } {
+    Rt.v_o(s.words, Rt.sel(c"setFont:"), font(size, false))
+    Rt.v_o(s.hint, Rt.sel(c"setFont:"), font(size, false))
+    Draw.frame(s.hint, Rt.sel(c"setFrame:"), 12.0, 3.0, 320.0, size + 8.0)
+    Rt.v_o(s.back, Rt.sel(c"setFillColor:"), Rt.o_f(Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"windowBackgroundColor")), Rt.sel(c"colorWithAlphaComponent:"), solid))
+}
+
+/// Whether the click being dealt with is the second of two.
+pub fn twice() -> bool needs { Rt } {
+    let e = Rt.o(shared_app(), Rt.sel(c"currentEvent"))
+    if !e.ok() { return false }
+    let kind = Rt.i(e, Rt.sel(c"type"))
+    (kind == 1 || kind == 2) && Rt.i(e, Rt.sel(c"clickCount")) == 2
+}
+/// Makes a change that a button asks for. The text view then tells the app that its text changed.
+pub fn change_note(target: Obj, f: Vec<str>) needs { Rt, Ink } {
+    let t = Obj { raw: Rt.attached(target, Rt.sel(c"bl_note")) }
+    if !t.ok() { return }
+    let (s, r) = picked_text(t)
+    match f[1] {
+        "mark" => {
+            let _ = Rt.b_o(Rt.o(t, Rt.sel(c"window")), Rt.sel(c"makeFirstResponder:"), t)
+            let _ = swap_in(t, core.notes.mark(f[2], s, r.at, r.len), true)
+        }
+        "tick" => if core.notes.tick(s, std.num.parse_u64(f[3]) ?? 0) is .Some(e) { let _ = swap_in(t, e, false) }
+        _ => { let _ = swap_in(t, core.notes.Edit { at: 0, len: core.notes.units(s).len(), with: "", sel_at: 0, sel_len: 0 }, true) }
+    }
+}
+
+fn clear_view(v: Obj) needs { Rt } {
+    let old = Rt.o(Rt.o(v, Rt.sel(c"subviews")), Rt.sel(c"copy"))
+    for i in 0..count(old) { Rt.v(at(old, i), Rt.sel(c"removeFromSuperview")) }
+    Rt.v(old, Rt.sel(c"release"))
+}
+/// Draws the tabs and buttons, and gives each part its room.
+pub fn Scratch.dress(s: Scratch, target: Obj, l: Look) needs { Rt, Win, Draw, Ink } {
+    let all = Win.rect(Rt.o(s.window, Rt.sel(c"contentView")), Rt.sel(c"bounds"))
+    let marks = if l.marks && !l.reading { MARKS_H } else { 0.0 }
+    let warn = if l.bad { WARN_H } else { 0.0 }
+    Draw.frame(s.top, Rt.sel(c"setFrame:"), 0.0, all.h - TOP, all.w, TOP)
+    Draw.frame(s.warn, Rt.sel(c"setFrame:"), 0.0, all.h - TOP - warn, all.w, warn)
+    Draw.frame(s.marks, Rt.sel(c"setFrame:"), 0.0, FOOT_H, all.w, marks)
+    Draw.frame(s.foot, Rt.sel(c"setFrame:"), 0.0, 0.0, all.w, FOOT_H)
+    for (v, on) in [(s.edit, !l.reading), (s.read, l.reading)] {
+        Draw.frame(v, Rt.sel(c"setFrame:"), 0.0, FOOT_H + marks, all.w, all.h - TOP - warn - FOOT_H - marks)
+        Rt.v_b(v, Rt.sel(c"setHidden:"), !on)
+    }
+    Rt.v_b(s.hint, Rt.sel(c"setHidden:"), !l.empty)
+    for v in [s.top, s.foot, s.marks, s.warn] { clear_view(v) }
+
+    let bar = Page { view: s.top, w: all.w, target }
+    let (keep, _, _) = sign(target, "pad|keep", if l.kept { "pin.fill" } else { "pin" }, if l.kept { "Close when I click outside" } else { "Keep open" })
+    if l.kept { Rt.v_o(keep, Rt.sel(c"setContentTintColor:"), color("accent")) }
+    place(bar, keep, all.w - 32.0, 4.0, 22.0, 22.0)
+    let (more, _, _) = sign(target, "pad|add", "plus", if l.tabs.len() < core.notes.MOST { "New tab" } else { "You can keep up to ${core.notes.MOST} tabs" })
+    Rt.v_b(more, Rt.sel(c"setEnabled:"), l.tabs.len() < core.notes.MOST)
+    place(bar, more, all.w - 58.0, 4.0, 22.0, 22.0)
+    for v in [keep, more] { Rt.v_i(v, Rt.sel(c"setAutoresizingMask:"), 1) }
+
+    let room = all.w - 30.0 - 62.0
+    let strip = scroller(30.0, room, TOP, 2)
+    Rt.v_b(strip, Rt.sel(c"setHasVerticalScroller:"), false)
+    // It lies under the title bar, which would push its content away.
+    Rt.v_b(strip, Rt.sel(c"setAutomaticallyAdjustsContentInsets:"), false)
+    Draw.frame(strip, Rt.sel(c"setFrame:"), 30.0, 0.0, room, TOP)
+    Rt.v_o(s.top, Rt.sel(c"addSubview:"), strip)
+    let row = page(room, target)
+    let x: f64 = 0.0
+    let mine: (f64, f64) = (0.0, 0.0)
+    let field = NIL
+    for (id, name) in l.tabs {
+        let on = id == l.open
+        let words = label(name, 12.0, on, if on { "" } else { "dim" })
+        let shut = on && l.tabs.len() > 1
+        let wide = std.f64.max(46.0, std.f64.min(140.0, Win.size(words, Rt.sel(c"intrinsicContentSize")).x + 24.0 + if shut { 14.0 } else { 0.0 }))
+        if on && l.naming {
+            wide = 140.0
+            let (f, _, _) = entry(target, "pad|name|$id", name, "Name", wide)
+            Rt.v_o(f, Rt.sel(c"setFont:"), font(12.0, false))
+            place(row, f, x, 4.0, wide, 22.0)
+            field = f
+        } else {
+            if on {
+                let b = marker("card")
+                Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 6.0)
+                place(row, b, x, 3.0, wide, 24.0)
+            }
+            place(row, words, x + 9.0, 7.0, wide - 18.0 - if shut { 14.0 } else { 0.0 }, 16.0)
+            let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+            Rt.v_b(v, Rt.sel(c"setTransparent:"), true)
+            Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(name))
+            Rt.v_o(v, Rt.sel(c"setToolTip:"), ns(if on { "Click twice to rename" } else { name }))
+            send_to(v, target, "pad|pick|$id")
+            let m = menu("")
+            let _ = menu_item(m, "Rename", target, "pad|rename|$id", false)
+            if l.tabs.len() > 1 { let _ = menu_item(m, "Close tab", target, "pad|close|$id", false) }
+            Rt.v_o(v, Rt.sel(c"setMenu:"), m)
+            place(row, v, x, 3.0, wide, 24.0)
+            if shut {
+                let (c, _, _) = sign(target, "pad|close|$id", "xmark", "Close tab")
+                Rt.v_o(c, Rt.sel(c"setImage:"), small_symbol("xmark", 9.0))
+                place(row, c, x + wide - 21.0, 6.0, 18.0, 18.0)
+            }
+        }
+        if on { mine = (x, wide) }
+        x += wide + 2.0
+    }
+    Draw.frame(row.view, Rt.sel(c"setFrame:"), 0.0, 0.0, std.f64.max(x, room), TOP)
+    Rt.v_o(strip, Rt.sel(c"setDocumentView:"), row.view)
+    let _ = Draw.reveal(row.view, Rt.sel(c"scrollRectToVisible:"), mine.0, 0.0, mine.1, TOP)
+    // This also selects the name. Selecting it again would count as having finished.
+    if field.ok() { let _ = Rt.b_o(s.window, Rt.sel(c"makeFirstResponder:"), field) }
+
+    if l.bad {
+        let p = Page { view: s.warn, w: all.w, target }
+        let m = Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"wrappingLabelWithString:"), ns("Your notes could not be saved. Copy them elsewhere before quitting."))
+        Rt.v_o(m, Rt.sel(c"setFont:"), font(11.0, false))
+        Rt.v_o(m, Rt.sel(c"setTextColor:"), color("orange"))
+        Rt.v_i(m, Rt.sel(c"setAutoresizingMask:"), 2)
+        place(p, m, 12.0, 2.0, all.w - 24.0, 30.0)
+    }
+    if marks > 0.0 {
+        let p = Page { view: s.marks, w: all.w, target }
+        let at: f64 = 9.0
+        for (what, symbol, says) in [("bold", "bold", "Bold"), ("italic", "italic", "Italic"), ("strikethrough", "strikethrough", "Strikethrough"), ("heading", "", "Heading"), ("bullet", "list.bullet", "Bulleted list"), ("numbered", "list.number", "Numbered list"), ("quote", "text.quote", "Quote"), ("code", "chevron.left.slash.chevron.right", "Code"), ("link", "link", "Link")] {
+            let (v, _, _) = sign(target, "pad|mark|$what", if symbol == "" { "bold" } else { symbol }, says)
+            if symbol == "" {
+                Rt.v_o(v, Rt.sel(c"setImage:"), NIL)
+                Rt.v_o(v, Rt.sel(c"setTitle:"), ns("H"))
+                Rt.v_o(v, Rt.sel(c"setFont:"), font(14.0, true))
+            }
+            place(p, v, at, 2.0, 26.0, 26.0)
+            at += 29.0
+        }
+    }
+    let foot = Page { view: s.foot, w: all.w, target }
+    let at: f64 = 9.0
+    for (command, symbol, says, lit, on) in [
+        ("pad|marks", "textformat", "Formatting", l.marks && !l.reading, !l.reading)
+        ("pad|read", if l.reading { "pencil" } else { "eye" }, if l.reading { "Edit text" } else { "Show formatting" }, l.reading, !l.empty)
+        ("pad|copy", if l.copied { "checkmark" } else { "doc.on.doc" }, if l.copied { "Copied" } else { "Copy all" }, l.copied, !l.empty)
+        ("pad|file", "square.and.arrow.down", "Save as file", false, !l.empty)
+        ("pad|clear", "trash", "Clear", false, !l.empty)
+    ] {
+        let (v, _, _) = sign(target, command, symbol, says)
+        if lit { Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("accent")) }
+        Rt.v_b(v, Rt.sel(c"setEnabled:"), on)
+        let last = command == "pad|clear"
+        if last { Rt.v_i(v, Rt.sel(c"setAutoresizingMask:"), 1) }
+        place(foot, v, if last { all.w - 35.0 } else { at }, 4.0, 26.0, 26.0)
+        at += 31.0
+    }
+}
+fn small_symbol(name: str, size: f64) -> Obj needs { Rt, Draw } {
+    let i = Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(name), NIL)
+    Rt.o_o(i, Rt.sel(c"imageWithSymbolConfiguration:"), Draw.font(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPointSize:weight:scale:"), size, 0.3, 2))
+}
+
+fn notes_file() -> str needs { Rt } { "${home()}/Library/Application Support/Bloodissant/Scratchpad.json" }
+/// The kept notes; nothing when there are none yet. A file that can't be read gives words that aren't notes.
+pub fn kept_notes() -> Option<str> needs { Rt } {
+    if !is_file(notes_file()) { return .None }
+    let d = Rt.o_o(Rt.cls(c"NSData"), Rt.sel(c"dataWithContentsOfFile:"), ns(notes_file()))
+    if !d.ok() { return .Some("") }
+    .Some(text(Rt.o(Rt.o_oi(Rt.o(Rt.cls(c"NSString"), Rt.sel(c"alloc")), Rt.sel(c"initWithData:encoding:"), d, 4), Rt.sel(c"autorelease"))))
+}
+/// Swaps the file for a new one that only this person can read.
+pub fn keep_notes(s: str) -> bool needs { Rt } {
+    let folder = "${home()}/Library/Application Support/Bloodissant"
+    let _ = Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(folder), true, 0, 0)
+    if !write_words(s, notes_file()) { return false }
+    let only_mine = Rt.o_oo(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithObject:forKey:"), boxed(0o600), ns("NSFilePosixPermissions"))
+    let _ = Rt.b_ooe(files(), Rt.sel(c"setAttributes:ofItemAtPath:error:"), only_mine, ns(notes_file()), 0)
+    true
+}
+pub fn write_words(s: str, to: str) -> bool needs { Rt } { Rt.b_oie(Rt.o_i(ns(s), Rt.sel(c"dataUsingEncoding:"), 4), Rt.sel(c"writeToFile:options:error:"), ns(to), 1, 0) }

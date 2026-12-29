@@ -1,0 +1,86 @@
+/// How a formatted note reads. macOS parses the Markdown; this decides what each piece of it is, and where its tick boxes are.
+namespace core.notes
+
+/// One step out of a piece's place: what it is, its number, and its list number or heading size.
+@derive(Copy)
+pub struct Step { pub kind: i64, pub id: i64, pub n: i64 }
+/// `words`, `heading`, `item`, `number`, `quote`, `code` or `line`. `n` is a heading's size or an item's number, and `row` is the table row a cell is in.
+@derive(Eq)
+pub struct Piece { pub kind: str, pub n: i64 = 0, pub deep: u64 = 0, pub quotes: u64 = 0, pub row: i64 = -1, pub bold: bool = false }
+
+/// `steps` go from the inside out.
+pub fn piece(steps: [Step]) -> Piece {
+    let lists: u64 = 0
+    let kind = ""
+    let n: i64 = 1
+    let quotes: u64 = 0
+    let around: u64 = 0
+    let row: i64 = -1
+    let head = false
+    for s in steps {
+        match s.kind {
+            1 => { return Piece { kind: "heading", n: s.n } }
+            5 => { return Piece { kind: "code" } }
+            7 => { return Piece { kind: "line" } }
+            4 => if lists == 0 { n = s.n }
+            2 | 3 => {
+                lists += 1
+                if kind == "" { kind = if s.kind == 2 { "number" } else { "item" } }
+            }
+            6 => {
+                quotes += 1
+                if lists > 0 { around += 1 }
+            }
+            9 | 10 => {
+                row = s.id
+                head = s.kind == 9
+            }
+            _ => {}
+        }
+    }
+    if kind != "" { return Piece { n: if kind == "number" { n } else { 0 }, kind, deep: lists, quotes: around } }
+    if quotes > 0 { Piece { kind: "quote", deep: quotes } } else { Piece { kind: "words", row, bold: head } }
+}
+
+/// Where each line starts, in bytes and in UTF-16 units.
+pub fn starts(s: str) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = [(0, 0)]
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < s.len() {
+        let c = s.byte(i)
+        i += 1
+        // Four bytes make two units, and the bytes after the first add none.
+        if c < 0x80 || c >= 0xC0 { n += if c >= 0xF0 { 2 } else { 1 } }
+        if c == '\n' || c == '\r' && !(i < s.len() && s.byte(i) == '\n') { out.push((i, n)) }
+    }
+    out
+}
+pub struct Task { pub done: bool, pub at: u64, pub drop: u64 }
+/// The tick box a list item opens with. The parser says where the item's first words, `run`, are; the box must really be there.
+pub fn task(s: str, starts: Vec<(u64, u64)>, line: i64, column: i64, run: str, words: str) -> Option<Task> {
+    if line < 1 || line.to_u64() > starts.len() || column < 1 { return .None }
+    let (row, units_before) = starts[line.to_u64() - 1]
+    let from = row + column.to_u64() - 1
+    if from >= s.len() || s.byte(from) != '[' { return .None }
+    let long = box_in(words, 0)
+    if long == 0 { return .None }
+    if long < words.len() && words.byte(long) != ' ' && words.byte(long) != '\t' { return .None }
+    if box_in(s, from) != long || long == 3 && s.byte(from + 1) == ' ' != (words.byte(1) == ' ') { return .None }
+    for i in 0..run.len() {
+        if from + i >= s.len() { break }
+        let c = s.byte(from + i)
+        if c == '\\' || c == '&' || c == 0 { break }
+        if c != run.byte(i) { return .None }
+    }
+    .Some(Task { done: long == 3 && words.byte(1) != ' ', at: units_before + units(s[row..from]).len(), drop: if long < words.len() { long + 1 } else { long } })
+}
+fn box_in(s: str, i: u64) -> u64 {
+    if i + 1 >= s.len() || s.byte(i) != '[' { return 0 }
+    let c = s.byte(i + 1)
+    if c == ']' { return 2 }
+    if (c == ' ' || c == 'x' || c == 'X') && i + 2 < s.len() && s.byte(i + 2) == ']' { 3 } else { 0 }
+}
+/// Whether two pieces next to each other belong together, as the items of a list do.
+pub fn together(a: Piece, b: Piece) -> bool { a.listed() && b.listed() || a.kind == "quote" && b.kind == "quote" }
+fn Piece.listed(p: Piece) -> bool { p.kind == "item" || p.kind == "number" }

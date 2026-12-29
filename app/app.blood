@@ -46,6 +46,7 @@ linear struct App {
     brew: Brews = Brews {}
     reel: Reels = Reels {}
     walls: Walls = Walls {}
+    pad: Pads = Pads {}
     /// The settings page on show.
     tab: u64 = 0
     /// The snippet whose fields are open there.
@@ -340,6 +341,31 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         if command == "sweep|take|empty" && !mac.confirm("Empty the Trash too?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { return }
         if command.starts_with("brew|do|uninstall|") && !mac.confirm("Remove ${command.split("|")[4]}?", "Homebrew will uninstall it. Its settings stay.", "Remove") { return }
         if command.starts_with("newfile|delete") && !mac.confirm("Delete this kind of file?", "Files you already made stay.", "Delete") { return }
+        // Edits tell the app about themselves, and a name field that goes away does so in the middle of its work.
+        if command.starts_with("pad|mark|") || command.starts_with("pad|tick|") || command == "pad|clear" {
+            mac.change_note(this, command.split("|"))
+            return
+        }
+        if name == "control:" && command.starts_with("pad|name|") {
+            mac.on_main(this, c"command:", mac.ns(command))
+            return
+        }
+        if command.starts_with("pad|ask|") {
+            let f = command.split("|")
+            if !mac.confirm("Close this tab?", "This deletes “${command[9 + f[2].len()..command.len()]}” and everything in it.", "Close") {
+                mac.on_main(this, c"command:", mac.ns("pad|asked"))
+                return
+            }
+            command = "pad|shut|${f[2]}"
+        }
+        if command.starts_with("pad|where|") {
+            let path = mac.choose_save("${mac.home()}/Documents/${command[10..command.len()]}")
+            if path == "" {
+                mac.on_main(this, c"command:", mac.ns("pad|asked"))
+                return
+            }
+            command = "pad|out|$path"
+        }
         if command == "news|leave" {
             let path = mac.choose_app("Leave out")
             if path == "" { return }
@@ -373,7 +399,11 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         if command.starts_with("quick|delete") && !mac.confirm("Delete this link?", "You can't undo this.", "Delete") { return }
         if command.starts_with("snip|delete") && !mac.confirm("Delete this snippet?", "You can't undo this.", "Delete") { return }
         let id = mac.state_of(this)
-        let a = std.hot.box_take<App>(id)
+        // Closing a window or ending an edit makes AppKit call back in the middle of a message. What it says then waits its turn.
+        let a = match move std.hot.try_box_take<App>(id) { .Some(x) => x, .None => {
+            mac.wait_turn(this, cmd, arg)
+            return
+        } }
         match name {
             "choose:" | "control:" | "command:" => {
                 act(mut a, command)
@@ -383,7 +413,9 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             }
             "textDidChange:" => {
                 let t = mac.notification_object(arg)
-                act(mut a, "${mac.control_command(t)}|${mac.editor_text(t)}")
+                let what = mac.control_command(t)
+                // A note can be long, so it is only read when it is saved.
+                act(mut a, if what == "pad|typed" { what } else { "$what|${mac.editor_text(t)}" })
             }
             "controlTextDidChange:" => {
                 let v = mac.notification_object(arg)
@@ -396,8 +428,10 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 let w = mac.notification_object(arg)
                 if w == a.picker.window { a.picker.close() }
                 // macOS's own question takes the keyboard too.
+                if a.pad.w.is_(w) { notes_outside(mut a) }
                 if w == a.mirror.window && !a.mirror.waiting() { a.mirror.close() }
             }
+            "outside:" => notes_outside(mut a)
             "camera:" => camera_answer(mut a)
             "glow:" => a.glow.tick(glow_level(), false)
             "launched:" => {
@@ -508,6 +542,11 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
             if a.wiping { wipe(mut a) }
         }
         "NSWorkspaceSessionDidBecomeActiveNotification" => { a.here = true }
+        // At log out too, when nobody chose Quit.
+        "NSApplicationWillTerminateNotification" => {
+            save_notes(mut a)
+            return
+        }
         "NSApplicationDidBecomeActiveNotification" => {
             // Back from an app that was updating itself.
             if a.news.sent { look_for_news(mut a, false) }
@@ -599,12 +638,12 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
         for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake", "ActiveSpaceDidChange"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
-        for n in ["NSApplicationDidChangeScreenParametersNotification", "NSApplicationDidBecomeActiveNotification"] { mac.on_app(n, t, c"event:") }
+        for n in ["NSApplicationDidChangeScreenParametersNotification", "NSApplicationDidBecomeActiveNotification", "NSApplicationWillTerminateNotification"] { mac.on_app(n, t, c"event:") }
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
         mac.on_system("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged", t, c"event:")
         for n in ["WillLaunch", "DidLaunch"] { mac.on_workspace("NSWorkspace${n}ApplicationNotification", t, c"launched:") }
@@ -630,6 +669,8 @@ pub fn main() {
         } else if mac.argument(1) == "--show" && mac.argument(2) == "Cleaning" {
             // The card alone, without locking anything.
             mac.on_main(t, c"command:", mac.ns("wipe-look"))
+        } else if mac.argument(1) == "--show" && mac.argument(2) == NOTES {
+            mac.on_main(t, c"command:", mac.ns("pad"))
         } else if mac.argument(1) == "--settings" {
             mac.on_main(t, c"command:", mac.ns("settings|${mac.argument(2)}"))
         } else if mac.argument(1) == "--tools" {

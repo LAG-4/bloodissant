@@ -1,0 +1,332 @@
+/// Edits to a note: its formatting buttons, tick boxes, lists that go on, and lines that move.
+namespace core.notes
+
+/// Swap `len` units at `at` for `with`, then select what `sel_at` and `sel_len` say.
+@derive(Eq)
+pub struct Edit { pub at: u64, pub len: u64, pub with: str, pub sel_at: u64, pub sel_len: u64 }
+
+pub fn units(s: str) -> Vec<u16> { std.utf16.utf8_to_utf16(s) }
+fn part(t: Vec<u16>, from: u64, to: u64) -> str { std.utf16.utf16_to_utf8_lossy(t[from..to]) }
+fn unit(t: Vec<u16>, i: u64) -> u32 { if i < t.len() { t[i].to_u32() } else { 0 } }
+fn has(t: Vec<u16>, at: u64, w: Vec<u16>) -> bool {
+    if at + w.len() > t.len() { return false }
+    for i in 0..w.len() { if t[at + i] != w[i] { return false } }
+    true
+}
+fn gap(c: u32) -> bool { c == 32 || c == 9 }
+
+/// How long the line ending at `i` is; 0 when there is none.
+fn ending(t: Vec<u16>, i: u64) -> u64 {
+    match unit(t, i) { 13 => if unit(t, i + 1) == 10 { 2 } else { 1 }, 10 | 0x85 | 0x2028 | 0x2029 => 1, _ => 0 }
+}
+fn line_from(t: Vec<u16>, at: u64) -> u64 {
+    let i = at
+    // Between the two halves of a Windows line ending is still the line before.
+    if i > 0 && unit(t, i) == 10 && unit(t, i - 1) == 13 { i -= 1 }
+    while i > 0 && ending(t, i - 1) == 0 { i -= 1 }
+    i
+}
+/// Where the words of the line end, and where its ending does.
+fn line_to(t: Vec<u16>, at: u64) -> (u64, u64) {
+    let i = at
+    if i > 0 && unit(t, i) == 10 && unit(t, i - 1) == 13 { i -= 1 }
+    while i < t.len() && ending(t, i) == 0 { i += 1 }
+    (i, i + ending(t, i))
+}
+/// The whole lines a selection touches: their start, the end of their words, and their end.
+fn lines(t: Vec<u16>, at: u64, len: u64) -> (u64, u64, u64) {
+    let (words, end) = line_to(t, if len > 0 { at + len - 1 } else { at })
+    (line_from(t, at), words, end)
+}
+
+/// `bold`, `italic`, `strikethrough`, `heading`, `bullet`, `numbered`, `quote`, `code` or `link`. Each takes itself off again.
+pub fn mark(what: str, s: str, sel_at: u64, sel_len: u64) -> Edit {
+    let t = units(s)
+    let at = std.num.min(sel_at, t.len())
+    let len = std.num.min(sel_len, t.len() - at)
+    let wrap = match what { "bold" => "**", "italic" => "*", "strikethrough" => "~~", "code" => "`", _ => "" }
+    if what == "link" { return link(t, at, len) }
+    if wrap == "" { return lead(what, t, at, len) }
+    // A mark never closes against a space, so the spaces a drag picked up stay outside.
+    let a = at
+    let b = at + len
+    while a < b && core.media.blank(unit(t, a)) { a += 1 }
+    while b > a && core.media.blank(unit(t, b - 1)) { b -= 1 }
+    if a == b {
+        a = at
+        b = at + len
+    }
+    if what == "italic" { italic(t, a, b) } else { inline(units(wrap), t, a, b) }
+}
+fn stays(t: Vec<u16>, a: u64, b: u64, sel_at: u64, sel_len: u64) -> Edit { Edit { at: a, len: b - a, with: part(t, a, b), sel_at, sel_len } }
+
+fn inline(w: Vec<u16>, t: Vec<u16>, a: u64, b: u64) -> Edit {
+    let n = w.len()
+    if b - a >= n * 2 && has(t, a, w) && has(t, b - n, w) { return unwrap_(w, t, a + n, b - n, a, b - a) }
+    // Or the marks are just outside, where the first press leaves them.
+    if a >= n && has(t, a - n, w) && has(t, b, w) { return unwrap_(w, t, a, b, a, b - a) }
+    let sign = part(w, 0, n)
+    Edit { at: a, len: b - a, with: "$sign${part(t, a, b)}$sign", sel_at: a + n, sel_len: b - a }
+}
+/// Takes the marks around `a..b` off. Several marked words with others between them come under one mark first, and anything
+/// that would come out broken stays as it is.
+fn unwrap_(w: Vec<u16>, t: Vec<u16>, a: u64, b: u64, sel_at: u64, sel_len: u64) -> Edit {
+    let n = w.len()
+    let found: u64 = 0
+    let escaped = false
+    let joined: Vec<u16> = []
+    let i = a
+    while i < b {
+        if i + n <= b && has(t, i, w) {
+            found += 1
+            if i > a && unit(t, i - 1) == 92 { escaped = true }
+            i += n
+        } else {
+            joined.push(t[i])
+            i += 1
+        }
+    }
+    if found == 0 { return Edit { at: a - n, len: b - a + n * 2, with: part(t, a, b), sel_at: a - n, sel_len: b - a } }
+    let other = false
+    if unit(w, 0) == 96 { other = b > a && (unit(t, a) == 96 || unit(t, b - 1) == 96) } else {
+        for k in a..b { if unit(t, k) == 96 || k + 1 < b && unit(t, k) == 93 && unit(t, k + 1) == 40 { other = true } }
+    }
+    if found % 2 != 0 || escaped || other { return stays(t, a - n, b + n, sel_at, sel_len) }
+    let sign = part(w, 0, n)
+    Edit { at: a - n, len: b - a + n * 2, with: "$sign${part(joined, 0, joined.len())}$sign", sel_at: a, sel_len: joined.len() }
+}
+fn stars_before(t: Vec<u16>, at: u64, stop: u64) -> u64 {
+    let i = at
+    while i > stop && unit(t, i - 1) == 42 { i -= 1 }
+    at - i
+}
+fn stars_after(t: Vec<u16>, at: u64, stop: u64) -> u64 {
+    let i = at
+    while i < stop && unit(t, i) == 42 { i += 1 }
+    i - at
+}
+fn holds(t: Vec<u16>, a: u64, b: u64, n: u64) -> bool {
+    let run: u64 = 0
+    for i in a..b {
+        if unit(t, i) == 42 { run += 1 } else { run = 0 }
+        if run >= n { return true }
+    }
+    false
+}
+/// One star is half of bold's two, so what counts is whether the stars in a row are odd.
+fn italic(t: Vec<u16>, a: u64, b: u64) -> Edit {
+    let one = units("*")
+    let lead = stars_after(t, a, b)
+    let tail = stars_before(t, b, a)
+    if lead % 2 == 1 && tail % 2 == 1 && b - a > lead + tail - 1 {
+        if lead == 1 && tail == 1 && holds(t, a + 1, b - 1, 1) && !holds(t, a + 1, b - 1, 2) { return unwrap_(one, t, a + 1, b - 1, a, b - a) }
+        if holds(t, a + 1, b - 1, 3) { return stays(t, a, b, a, b - a) }
+        return Edit { at: a, len: b - a, with: part(t, a + 1, b - 1), sel_at: a, sel_len: b - a - 2 }
+    }
+    let left = stars_before(t, a, 0)
+    let right = stars_after(t, b, t.len())
+    if left % 2 == 1 && right % 2 == 1 {
+        if left == 1 && right == 1 && holds(t, a, b, 1) && !holds(t, a, b, 2) { return unwrap_(one, t, a, b, a, b - a) }
+        if holds(t, a, b, 3) { return stays(t, a - 1, b + 1, a, b - a) }
+        return Edit { at: a - 1, len: b - a + 2, with: part(t, a, b), sel_at: a - 1, sel_len: b - a }
+    }
+    Edit { at: a, len: b - a, with: "*${part(t, a, b)}*", sel_at: a + 1, sel_len: b - a }
+}
+
+fn escaped(t: Vec<u16>, at: u64) -> bool {
+    let i = at
+    while i > 0 && unit(t, i - 1) == 92 { i -= 1 }
+    (at - i) % 2 == 1
+}
+/// Past the bracket that closes the one before `from`, or 0.
+fn closing(t: Vec<u16>, from: u64, open: u32, close: u32) -> u64 {
+    let i = from
+    let deep: u64 = 1
+    while i < t.len() && deep > 0 {
+        let c = unit(t, i)
+        if (c == open || c == close) && !escaped(t, i) { if c == open { deep += 1 } else { deep -= 1 } }
+        i += 1
+    }
+    if deep == 0 { i } else { 0 }
+}
+fn link(t: Vec<u16>, at: u64, len: u64) -> Edit {
+    let last = at + len
+    for from in 0..t.len() {
+        // A caret has to be inside the link, a selection within it.
+        if if len == 0 { from >= at } else { from > at } { break }
+        if unit(t, from) != 91 || escaped(t, from) { continue }
+        let label = closing(t, from + 1, 91, 93)
+        if label == 0 || unit(t, label) != 40 { continue }
+        let end = closing(t, label + 1, 40, 41)
+        if end == 0 || (if len == 0 { at >= end } else { last > end }) { continue }
+        // A picture isn't ours to take apart.
+        if from > 0 && unit(t, from - 1) == 33 && !escaped(t, from - 1) { return stays(t, at, last, at, len) }
+        return Edit { at: from, len: end - from, with: part(t, from + 1, label - 1), sel_at: from, sel_len: label - from - 2 }
+    }
+    // The address arrives selected, ready to be typed over.
+    Edit { at, len, with: "[${part(t, at, last)}](url)", sel_at: at + len + 3, sel_len: 3 }
+}
+
+/// How long the mark that makes this line a heading, an item or a quote is; it starts at `a`.
+fn line_mark(t: Vec<u16>, a: u64, b: u64) -> u64 {
+    let i = a
+    while i < b && unit(t, i) == 35 { i += 1 }
+    if i > a && i - a <= 6 && i < b && unit(t, i) == 32 { return i - a + 1 }
+    let c = unit(t, a)
+    if (c == 45 || c == 42 || c == 43 || c == 62) && a + 1 < b && unit(t, a + 1) == 32 { return 2 }
+    number_mark(t, a, b)
+}
+fn number_mark(t: Vec<u16>, a: u64, b: u64) -> u64 {
+    let i = a
+    while i < b && unit(t, i) >= 48 && unit(t, i) <= 57 { i += 1 }
+    if i > a && i + 1 < b && unit(t, i) == 46 && unit(t, i + 1) == 32 { i - a + 2 } else { 0 }
+}
+/// Puts a mark at the start of every line the selection touches. A heading goes down through three sizes and then off.
+fn lead(what: str, t: Vec<u16>, at: u64, len: u64) -> Edit {
+    let steps: Vec<str> = match what { "heading" => ["# ", "## ", "### "], "bullet" => ["- "], "numbered" => ["1. "], "quote" => ["> "], _ => [] }
+    if steps.is_empty() { return stays(t, at, at + len, at, len) }
+    let (from, _, end) = lines(t, at, len)
+    let stop = if end > from && unit(t, end - 1) == 10 && !(end - from > 1 && unit(t, end - 2) == 13) { end - 1 } else { end }
+    // Each line's start, where its indent ends, and its end.
+    let rows: Vec<(u64, u64, u64)> = []
+    let i = from
+    loop {
+        let e = i
+        while e < stop && unit(t, e) != 10 { e += 1 }
+        let words = i
+        while words < e && gap(unit(t, words)) { words += 1 }
+        rows.push((i, words, e))
+        if e >= stop { break }
+        i = e + 1
+    }
+    let next = steps[0].clone()
+    for k in 0..steps.len() {
+        let w = units(steps[k])
+        let any = false
+        let all = true
+        for (_, a, e) in rows { if a < e {
+            any = true
+            if !(if what == "numbered" { number_mark(t, a, e) > 0 } else { a + w.len() <= e && has(t, a, w) }) { all = false }
+        } }
+        if any && all {
+            next = if k + 1 < steps.len() { steps[k + 1].clone() } else { "" }
+            break
+        }
+    }
+    let out = ""
+    let n: u64 = 0
+    let first_change: i64 = 0
+    for k in 0..rows.len() {
+        let (a, words, e) = rows[k]
+        if k > 0 { out.push("\n") }
+        let was = out.len()
+        out.push(part(t, a, words))
+        if words == e && rows.len() > 1 { continue }
+        let body = words + line_mark(t, words, e)
+        n += 1
+        let sign = if next == "" { "" } else if what == "numbered" { "$n. " } else { next.clone() }
+        out.push(sign)
+        out.push(part(t, body, e))
+        if k == 0 { first_change = units(out[was..out.len()]).len().to_i64() - (e - a).to_i64() }
+    }
+    if stop < end { out.push("\n") }
+    let change = units(out).len().to_i64() - (end - from).to_i64()
+    let sel = std.num.max(from.to_i64(), at.to_i64() + first_change)
+    let last = std.num.max(sel, (at + len).to_i64() + change)
+    Edit { at: from, len: end - from, with: out, sel_at: sel.to_u64(), sel_len: (last - sel).to_u64() }
+}
+
+/// The tick box at `at`: whether it is ticked, and how long it is.
+pub fn box_at(t: Vec<u16>, at: u64) -> Option<(bool, u64)> {
+    if unit(t, at) != 91 { return .None }
+    let c = unit(t, at + 1)
+    if c == 93 { return .Some((false, 2)) }
+    if (c == 32 || c == 120 || c == 88) && unit(t, at + 2) == 93 { .Some((c != 32, 3)) } else { .None }
+}
+pub fn tick(s: str, at: u64) -> Option<Edit> {
+    let t = units(s)
+    if box_at(t, at) is .Some(b) { .Some(Edit { at: at + 1, len: b.1 - 2, with: if b.0 { " " } else { "x" }, sel_at: 0, sel_len: 0 }) } else { .None }
+}
+/// A list item's parts: where its quotes and indent end, its marker, the space after that, and its tick box.
+struct Item { quotes: u64, marker: u64, space: u64, end: u64, boxed: bool }
+fn item(t: Vec<u16>, from: u64, to: u64) -> Option<Item> {
+    let i = from
+    while i < to && gap(unit(t, i)) { i += 1 }
+    while i < to && unit(t, i) == 62 {
+        i += 1
+        while i < to && gap(unit(t, i)) { i += 1 }
+    }
+    let quotes = i
+    let c = unit(t, i)
+    if i < to && (c == 45 || c == 42 || c == 43) { i += 1 } else {
+        while i < to && unit(t, i) >= 48 && unit(t, i) <= 57 { i += 1 }
+        if i == quotes || i >= to || unit(t, i) != 46 && unit(t, i) != 41 { return .None }
+        i += 1
+    }
+    let marker = i
+    while i < to && gap(unit(t, i)) { i += 1 }
+    if i == marker { return .None }
+    let space = i
+    let boxed = false
+    if box_at(t, i) is .Some(b) { if i + b.1 <= to {
+        let e = i + b.1
+        while e < to && gap(unit(t, e)) { e += 1 }
+        if e > i + b.1 || e == to {
+            boxed = true
+            i = e
+        }
+    } }
+    .Some(Item { quotes, marker, space, end: i, boxed })
+}
+/// Shift-Return: the next item of a list with the same marker, the end of the list on an empty one, or just a new line.
+pub fn line_break(s: str, at: u64, len: u64) -> Edit {
+    let t = units(s)
+    let plain = Edit { at, len, with: "\n", sel_at: at + 1, sel_len: 0 }
+    if len > 0 || at > t.len() { return plain }
+    let (from, words, _) = lines(t, at, 0)
+    let it = if item(t, from, words) is .Some(i) { i } else { return plain }
+    if at < it.end { return plain }
+    if at == words {
+        let empty = true
+        for i in it.end..words { if !core.media.blank(unit(t, i)) { empty = false } }
+        if empty { return Edit { at: from, len: words - from, with: "", sel_at: from, sel_len: 0 } }
+    }
+    let marker = part(t, it.quotes, it.marker)
+    let n: Option<i64> = try std.num.parse_i64(marker[0..marker.len() - 1])
+    if n is .Some(v) { if v < 9223372036854775807 { marker = "${v + 1}${marker[marker.len() - 1..marker.len()]}" } }
+    let with = "\n${part(t, from, it.quotes)}$marker${part(t, it.marker, it.space)}${if it.boxed { "[ ] " } else { "" }}"
+    let after = at + units(with).len()
+    Edit { at, len: 0, with, sel_at: after, sel_len: 0 }
+}
+/// Whether a `]` typed at `at` closes the empty tick box of a list item, which then gets its space.
+pub fn closes_box(s: str, at: u64) -> bool {
+    let t = units(s)
+    if at == 0 || unit(t, at - 1) != 91 { return false }
+    let i = line_from(t, at)
+    while i < at && (core.media.blank(unit(t, i)) || unit(t, i) == 62) { i += 1 }
+    let c = unit(t, i)
+    if c != 45 && c != 42 && c != 43 { return false }
+    i += 1
+    let gaps = i
+    while i < at && gap(unit(t, i)) { i += 1 }
+    i > gaps && i == at - 1
+}
+/// Moves the lines of the selection over the one above or below them.
+pub fn move_lines(s: str, up: bool, at: u64, len: u64) -> Option<Edit> {
+    let t = units(s)
+    if at + len > t.len() { return .None }
+    let (from, words, end) = lines(t, at, len)
+    let a = std.num.min(at - from, words - from)
+    let b = std.num.min(at + len - from, words - from)
+    let over = at + len > words
+    if up {
+        if from == 0 { return .None }
+        let (pf, pw, _) = lines(t, from - 1, 0)
+        let with = "${part(t, from, words)}${part(t, pw, from)}${part(t, pf, pw)}${part(t, words, end)}"
+        return .Some(Edit { at: pf, len: end - pf, with, sel_at: pf + a, sel_len: b - a + if over { from - pw } else { 0 } })
+    }
+    if end >= t.len() { return .None }
+    let (_, nw, ne) = lines(t, end, 0)
+    let with = "${part(t, end, nw)}${part(t, words, end)}${part(t, from, words)}${part(t, nw, ne)}"
+    .Some(Edit { at: from, len: ne - from, with, sel_at: from + (nw - end) + (end - words) + a, sel_len: b - a + if over { ne - nw } else { 0 } })
+}

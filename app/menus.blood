@@ -42,6 +42,7 @@ fn fill_menu(a: App) needs { mac.Mac } {
         let _ = mac.menu_item(m, "Allow Accessibility to use these features…", a.target, "trust", false)
         mac.menu_line(m)
     }
+    let _ = mac.menu_item(m, NOTES, a.target, "pad", false)
     for t in [AWAKE, SYSTEM, DEVICES] { add_sub(m, t, a.target) }
     mac.menu_line(m)
     for t in [LAYOUTS, CLIPBOARD, SCREEN, SOUND, TOGGLES, MAKE] { add_sub(m, t, a.target) }

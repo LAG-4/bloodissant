@@ -232,7 +232,7 @@ pub fn next_gif(width: i64, fps: f64, made: i64, target: i64) -> Option<(i64, f6
     if wide < w || to < f { .Some((wide, to)) } else { .None }
 }
 
-fn blank(c: u32) -> bool { c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c <= 0x200B || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+pub fn blank(c: u32) -> bool { c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c <= 0x200B || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
 fn stripped(s: str, drop: fn(u32) -> bool) -> str {
     let out = ""
     let held = ""

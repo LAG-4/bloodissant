@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **58 of 81 work.**
+**Working** means you can use it, with the gaps listed. **59 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -89,7 +89,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `screenshot` | Basic. Takes an area, a window or everything with the macOS tool. No editor, scrolling capture, pins or upload. Untried |
 | `cameraPreview` | Working. A small mirror with a choice of camera. Untried |
 | `radialMenu` | Not started |
-| `scratchpad` | Not started |
+| `scratchpad` | Working. Tabs, saving by itself, formatting, tick boxes, find, a formatted reading with real tables, renaming, saving as a file. Untried: closing by a click in another app |
 | `commandBar` | Working. Sums, units, colors, dates, files, emoji, links, menus of the front app, settings pages and processes. No windows or pinned rows yet |
 | `screenRecorder` | Not started |
 | `wallpaper` | Working. Apple's pictures and your own, folders, filters, every display and Space, iCloud pictures, and an undo the original lacks. The changed list compared on copies. Untried: putting a picture up for real, undo, fetching from iCloud |

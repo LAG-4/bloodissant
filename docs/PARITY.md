@@ -28,6 +28,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Homebrew: reading its answers, its commands, shell set-up | 192,152 cases | 0 |
 | App updates: versions, the App Store's answers, the public catalog, apps' own lists | 199,740 cases | 0 |
 | Media tools: sizes, crops, watermark places, names, trims, bit rates, GIF plans | 200,000 cases | 0 |
+| Scratchpad: tabs, keeping times, marks, tick boxes, lists that go on, lines that move | 200,000 cases | 0 |
 
 Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
 
@@ -74,6 +75,12 @@ the text read from a page are the same to the byte. Films have the same codec, s
 varies a little between runs. A batch of 24 photos of 12 megapixels takes 0.5 s here and 1.6 s there, because four are worked on
 at once, and gives the same 24 files.
 
+`./oracle/reading.sh` lets both read 20,000 random Markdown notes into headings, items, tick boxes, quotes and code: 0 differ,
+1.39 s here and 2.00 s there.
+
+`./oracle/close.sh` opens every panel, closes it with Escape, and checks that the app lives on. Until this check was added,
+Escape or Return in the search panel ended the app.
+
 `./oracle/walls.sh` compares the wallpaper page: the same 13 Apple pictures and the same ones in an added folder, in the same
 order. It also lets both change 400 made-up copies of macOS's wallpaper list: 119 changed, 281 refused by both, 0 differ.
 
@@ -97,5 +104,7 @@ The comparison also turned up mistakes in Vorssaint 3.4.7. The port does these r
 - App updates gives the 20 MB public catalog 20 seconds, too short on a slow connection. Here it gets a minute
 - Homebrew's newer `shellenv zsh` line isn't recognised, so it says Terminal can't find `brew`
 - the same outdated package listed twice would crash it
+- a `]` typed late in a task that already has its box gets a space put before it
+- a table in a note reads as a loose paragraph for every cell
 
 What hasn't been run for real is marked **Untried** in [the status list](STATUS.md).

@@ -1,0 +1,199 @@
+/// A note as it reads: macOS parses its Markdown, and this lays the pieces out.
+namespace mac
+
+struct Found { what: core.notes.Piece, words: Obj, task: Option<core.notes.Task> = .None }
+fn trait_(d: Obj, name: str) -> Obj needs { Rt } { Rt.o_o(d, Rt.sel(c"objectForKey:"), ns(name)) }
+fn steps(intent: Obj) -> Vec<core.notes.Step> needs { Rt } {
+    let out: Vec<core.notes.Step> = []
+    let i = intent
+    while i.ok() {
+        let kind = Rt.i(i, Rt.sel(c"intentKind"))
+        let n: i64 = if kind == 1 { Rt.i(i, Rt.sel(c"headerLevel")) } else if kind == 4 { Rt.i(i, Rt.sel(c"ordinal")) } else { 0 }
+        out.push(core.notes.Step { kind, id: Rt.i(i, Rt.sel(c"identity")), n })
+        i = Rt.o(i, Rt.sel(c"parentIntent"))
+    }
+    out
+}
+fn letters_of(a: Obj) -> str needs { Rt } { text(Rt.o(a, Rt.sel(c"string"))) }
+/// The note's paragraphs, headings, items and so on, in order.
+fn found(s: str) -> Vec<Found> needs { Rt, Ink } {
+    let out: Vec<Found> = []
+    if s == "" { return out }
+    let options = new(c"NSAttributedStringMarkdownParsingOptions")
+    // Keeps what it understood of a note it can't read whole, and says where each piece came from.
+    Rt.v_i(options, Rt.sel(c"setFailurePolicy:"), 1)
+    Rt.v_b(options, Rt.sel(c"setAppliesSourcePositionAttributes:"), true)
+    let all = Rt.o(Ink.read(alloc(Rt.cls(c"NSAttributedString")), Rt.sel(c"initWithMarkdownString:options:baseURL:error:"), ns(s), options, NIL, 0), Rt.sel(c"autorelease"))
+    let n = if all.ok() { Rt.i(all, Rt.sel(c"length")).to_u64() } else { 0 }
+    if n == 0 { return [Found { what: core.notes.Piece { kind: "words" }, words: tinted(s, []) }] }
+    let rows = core.notes.starts(s)
+    let at: u64 = 0
+    let last: i64 = -1
+    // Where the first run of the piece being read is from, when it could open a tick box.
+    let first: Option<(i64, i64, str)> = .None
+    while at < n {
+        let r = Range { at: 0, len: 0 }
+        let d = Ink.traits(all, Rt.sel(c"attributesAtIndex:longestEffectiveRange:inRange:"), at, mut r, 0, n)
+        let around = steps(trait_(d, "NSPresentationIntent"))
+        let id: i64 = if around.is_empty() { 0 } else { around[0].id }
+        let run = Rt.part(all, Rt.sel(c"attributedSubstringFromRange:"), at, r.at + r.len - at)
+        if id != last || out.is_empty() {
+            settle_task(mut out, s, rows, first)
+            last = id
+            let words = Rt.o(Rt.o(alloc(Rt.cls(c"NSMutableAttributedString")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+            out.push(Found { what: core.notes.piece(around), words })
+            let from = trait_(d, "NSMarkdownSourcePosition")
+            first = if from.ok() && !trait_(d, "NSInlinePresentationIntent").ok() && !trait_(d, "NSLink").ok() { .Some((Rt.i(from, Rt.sel(c"startLine")), Rt.i(from, Rt.sel(c"startColumn")), letters_of(run))) } else { .None }
+        }
+        Rt.v_o(out[out.len() - 1].words, Rt.sel(c"appendAttributedString:"), run)
+        at = r.at + r.len
+    }
+    settle_task(mut out, s, rows, first)
+    out
+}
+fn settle_task(mut out: Vec<Found>, s: str, rows: Vec<(u64, u64)>, first: Option<(i64, i64, str)>) needs { Rt, Ink } {
+    if out.is_empty() { return }
+    let i = out.len() - 1
+    let words = out[i].words
+    if out[i].what.kind == "code" {
+        // The line ending before the closing fence.
+        loop {
+            let t = letters_of(words)
+            if !t.ends_with("\n") { break }
+            Rt.v_uu(words, Rt.sel(c"deleteCharactersInRange:"), Rt.i(words, Rt.sel(c"length")).to_u64() - 1, 1)
+        }
+    }
+    if out[i].what.kind != "item" { return }
+    if first is .Some(f) { if core.notes.task(s, rows, f.0, f.1, f.2, letters_of(words)) is .Some(t) {
+        Rt.v_uu(words, Rt.sel(c"deleteCharactersInRange:"), 0, t.drop)
+        out[i].task = .Some(t)
+    } }
+}
+/// For the comparison with the original: reads notes set apart by U+0002, and writes the pieces of each the same way.
+pub fn pieces_of(from: str, to: str) -> str needs { Rt, Ink } {
+    let out: Vec<str> = []
+    let all = text(Rt.o_oie(Rt.cls(c"NSString"), Rt.sel(c"stringWithContentsOfFile:encoding:error:"), ns(from), 4, 0))
+    let start = now()
+    for s in all.split("\u{2}") {
+        let pool = Rt.pool()
+        out.push(told_pieces(s))
+        Rt.drain(pool)
+    }
+    let took = now() - start
+    if write_words(std.text.join(out, "\u{2}"), to) { "$took" } else { "!" }
+}
+fn told_pieces(s: str) -> str needs { Rt, Ink } {
+    let out = ""
+    for f in found(s) {
+        let w = f.what
+        out.push("${w.kind},${w.n},${w.deep},${w.quotes},${if f.task is .Some(t) { "${t.done},${t.at}" } else { "-" }},${letters_of(f.words)}\u{1}")
+    }
+    out
+}
+
+fn tinted(words: str, look: Vec<(str, Obj)>) -> Obj needs { Rt } {
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    for (name, v) in look { Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), v, ns(name)) }
+    Rt.o(Rt.o_oo(alloc(Rt.cls(c"NSMutableAttributedString")), Rt.sel(c"initWithString:attributes:"), ns(words), d), Rt.sel(c"autorelease"))
+}
+/// Words that matter less. The system's own colour for them needs a blending that text views don't have.
+fn soft() -> Obj needs { Rt } { Rt.o_f(color(""), Rt.sel(c"colorWithAlphaComponent:"), 0.6) }
+fn soft_ink() -> Obj needs { Rt } { Rt.o_f(color(""), Rt.sel(c"colorWithAlphaComponent:"), 0.07) }
+fn fixed_font(size: f64) -> Obj needs { Rt } { Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"monospacedSystemFontOfSize:weight:"), size, 0.0) }
+/// A circle to press, filled once the task is done.
+fn tick_mark(done: bool, size: f64) -> Obj needs { Rt, Draw } {
+    let side = size + 3.0
+    let look = Draw.font(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPointSize:weight:scale:"), side, 0.0, 2)
+    let tint = if done { Rt.o_o(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPaletteColors:"), array([color("white"), color("accent")])) } else { Rt.o_o(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithHierarchicalColor:"), soft()) }
+    let i = Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(if done { "checkmark.circle.fill" } else { "circle" }), ns(if done { "Done" } else { "Not done" }))
+    i = Rt.o_o(i, Rt.sel(c"imageWithSymbolConfiguration:"), Rt.o_o(look, Rt.sel(c"configurationByApplyingConfiguration:"), tint))
+    Rt.v_b(i, Rt.sel(c"setTemplate:"), false)
+    let a = new(c"NSTextAttachment")
+    Rt.v_o(a, Rt.sel(c"setImage:"), i)
+    Draw.frame(a, Rt.sel(c"setBounds:"), 0.0, side * -0.2, side, side)
+    a
+}
+/// Marks inside a line: bold, italic, code and struck.
+fn dress_runs(words: Obj, size: f64, base: Obj) needs { Rt, Ink } {
+    let n = Rt.i(words, Rt.sel(c"length")).to_u64()
+    let at: u64 = 0
+    while at < n {
+        let r = Range { at: 0, len: 0 }
+        let how = Ink.trait_at(words, Rt.sel(c"attribute:atIndex:longestEffectiveRange:inRange:"), ns("NSInlinePresentationIntent"), at, mut r, 0, n)
+        let here = at
+        at = r.at + r.len
+        if !how.ok() { continue }
+        let bits = unboxed(how)
+        let f = if bits & 4 != 0 { fixed_font(std.f64.max(9.0, size - 1.0)) } else { base }
+        let fonts = Rt.o(Rt.cls(c"NSFontManager"), Rt.sel(c"sharedFontManager"))
+        if bits & 2 != 0 { f = Rt.o_oi(fonts, Rt.sel(c"convertFont:toHaveTrait:"), f, 2) }
+        if bits & 1 != 0 { f = Rt.o_oi(fonts, Rt.sel(c"convertFont:toHaveTrait:"), f, 1) }
+        Ink.paint(words, Rt.sel(c"addAttribute:value:range:"), ns("NSFont"), f, here, at - here)
+        if bits & 4 != 0 { Ink.paint(words, Rt.sel(c"addAttribute:value:range:"), ns("NSBackgroundColor"), soft_ink(), here, at - here) }
+        if bits & 32 != 0 { Ink.paint(words, Rt.sel(c"addAttribute:value:range:"), ns("NSStrikethrough"), boxed(1), here, at - here) }
+    }
+}
+
+/// Fills the reading side with the note called `id`.
+pub fn Scratch.read_out(s: Scratch, id: str, words: str, size: f64) needs { Rt, Draw, Ink } {
+    let all = tinted("", [])
+    let list = found(words)
+    let step = std.f64.round(size * 1.6)
+    for i in 0..list.len() {
+        let w = list[i].what
+        let row = i > 0 && w.row >= 0 && list[i - 1].what.row == w.row
+        if i > 0 { Rt.v_o(all, Rt.sel(c"appendAttributedString:"), tinted(if row { "\t" } else { "\n" }, [])) }
+        let near = i > 0 && core.notes.together(list[i - 1].what, w)
+        let big = if w.kind != "heading" { size } else { size + match w.n { 1 => 5.0, 2 => 3.0, _ => 1.0 } }
+        let face = if w.kind == "code" { fixed_font(size - 1.0) } else { font(big, w.kind == "heading" || w.bold) }
+        let done = if list[i].task is .Some(t) { t.done } else { false }
+        let tint = if done || w.kind == "quote" || w.kind == "line" || w.quotes > 0 { soft() } else { color("") }
+        let line = new(c"NSMutableParagraphStyle")
+        Rt.v_f(line, Rt.sel(c"setLineSpacing:"), 2.0)
+        if i > 0 && !row { Rt.v_f(line, Rt.sel(c"setParagraphSpacingBefore:"), if near { 3.0 } else { size * 0.7 }) }
+        if w.row >= 0 { Rt.v_f(line, Rt.sel(c"setDefaultTabInterval:"), step * 5.0) }
+        let look: Vec<(str, Obj)> = [("NSFont", face), ("NSColor", tint), ("NSParagraphStyle", line)]
+        let lead: f64 = 0.0
+        if w.kind == "item" || w.kind == "number" {
+            lead = (w.deep - 1).to_f64() * step + if w.quotes > 0 { w.quotes.to_f64() * 12.0 } else { 0.0 }
+            let text_at = lead + step
+            // The words of an item line up under each other, whatever stands before them.
+            Rt.v_f(line, Rt.sel(c"setHeadIndent:"), text_at)
+            Rt.v_f(line, Rt.sel(c"setDefaultTabInterval:"), step)
+            Rt.v_o(line, Rt.sel(c"setTabStops:"), array([Rt.o(Ink.stop(alloc(Rt.cls(c"NSTextTab")), Rt.sel(c"initWithTextAlignment:location:options:"), 0, text_at, Rt.o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionary"))), Rt.sel(c"autorelease"))]))
+            let quote = if w.quotes > 0 { "▏" } else { "" }
+            Rt.v_f(line, Rt.sel(c"setFirstLineHeadIndent:"), if w.quotes > 0 { (w.quotes - 1).to_f64() * 12.0 } else { lead })
+            let dim: Vec<(str, Obj)> = [("NSFont", face), ("NSColor", soft()), ("NSParagraphStyle", line)]
+            if quote != "" { Rt.v_o(all, Rt.sel(c"appendAttributedString:"), tinted(quote, dim)) }
+            if list[i].task is .Some(t) {
+                let mark = Rt.o_o(Rt.cls(c"NSMutableAttributedString"), Rt.sel(c"attributedStringWithAttachment:"), tick_mark(t.done, size))
+                let link = Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns("$TASK://${t.at}"))
+                Rt.v_o(mark, Rt.sel(c"appendAttributedString:"), tinted("\t", []))
+                let n = Rt.i(mark, Rt.sel(c"length")).to_u64()
+                for (name, v) in dim { Ink.paint(mark, Rt.sel(c"addAttribute:value:range:"), ns(name), v, 0, n) }
+                Ink.paint(mark, Rt.sel(c"addAttribute:value:range:"), ns("NSLink"), link, 0, n)
+                Rt.v_o(all, Rt.sel(c"appendAttributedString:"), mark)
+            } else { Rt.v_o(all, Rt.sel(c"appendAttributedString:"), tinted(if w.kind == "item" { "•\t" } else { "${w.n}.\t" }, dim)) }
+        }
+        if w.kind == "quote" {
+            Rt.v_f(line, Rt.sel(c"setFirstLineHeadIndent:"), (w.deep - 1).to_f64() * 12.0)
+            Rt.v_f(line, Rt.sel(c"setHeadIndent:"), w.deep.to_f64() * 12.0)
+            Rt.v_o(all, Rt.sel(c"appendAttributedString:"), tinted("▏ ", look))
+        }
+        if w.kind == "line" {
+            Rt.v_o(all, Rt.sel(c"appendAttributedString:"), tinted("────────────", look))
+            continue
+        }
+        let words = list[i].words
+        let n = Rt.i(words, Rt.sel(c"length")).to_u64()
+        for gone in ["NSPresentationIntent", "NSMarkdownSourcePosition"] { Ink.strip(words, Rt.sel(c"removeAttribute:range:"), ns(gone), 0, n) }
+        for (name, v) in look { Ink.paint(words, Rt.sel(c"addAttribute:value:range:"), ns(name), v, 0, n) }
+        if w.kind == "code" { Ink.paint(words, Rt.sel(c"addAttribute:value:range:"), ns("NSBackgroundColor"), soft_ink(), 0, n) }
+        if done { Ink.paint(words, Rt.sel(c"addAttribute:value:range:"), ns("NSStrikethrough"), boxed(1), 0, n) }
+        dress_runs(words, big, face)
+        Rt.v_o(all, Rt.sel(c"appendAttributedString:"), words)
+    }
+    Rt.v_o(s.view, Rt.sel(c"setIdentifier:"), ns(id))
+    Rt.v_o(Rt.o(s.view, Rt.sel(c"textStorage")), Rt.sel(c"setAttributedString:"), all)
+}
+pub fn Scratch.focus_reading(s: Scratch) needs { Rt } { let _ = Rt.b_o(s.window, Rt.sel(c"makeFirstResponder:"), s.view) }

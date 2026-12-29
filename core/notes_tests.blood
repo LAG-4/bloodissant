@@ -1,0 +1,27 @@
+namespace core.notes
+
+test "a mark goes on and comes off" {
+    let on = mark("bold", "one two", 4, 3)
+    assert(on == Edit { at: 4, len: 3, with: "**two**", sel_at: 6, sel_len: 3 })
+    assert(mark("bold", "one **two**", 6, 3) == Edit { at: 4, len: 7, with: "two", sel_at: 4, sel_len: 3 })
+}
+test "a list goes on, and ends on an empty item" {
+    assert(line_break("9. nine", 7, 0).with == "\n10. ")
+    assert(line_break("- [x] done", 10, 0).with == "\n- [ ] ")
+    assert(line_break("a\n- ", 4, 0) == Edit { at: 2, len: 2, with: "", sel_at: 2, sel_len: 0 })
+}
+test "a tick box in code or after a backslash is only words" {
+    let s = "- [ ] a\n- \\[ ] b"
+    assert(task(s, starts(s), 1, 3, "[ ] a", "[ ] a") is .Some(t) && t.at == 2)
+    assert(task(s, starts(s), 2, 3, "[ ] b", "[ ] b").is_none())
+}
+test "damaged notes are refused, and old ones are emptied" {
+    let id = "00000000-0000-4000-8000-000000000001"
+    assert(read("{\"pads\":[", { => "x" }).is_none())
+    let n = first(id)
+    n.put("words", 1000.0)
+    n.expire("day", 1000.0 + 86400.0)
+    assert(n.text() == "words")
+    n.expire("day", 1001.0 + 86400.0)
+    assert(n.text() == "")
+}

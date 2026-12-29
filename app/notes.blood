@@ -1,0 +1,250 @@
+/// The scratchpad: notes in tabs that save themselves.
+namespace app
+
+const NOTES: str = "Scratchpad"
+const NOTES_AWAY: str = "scratchpadCloseOnClickOutside"
+const NOTES_KEEP: str = "scratchpadRetention"
+const NOTES_SIZE: str = "scratchpadTextSize"
+const NOTES_SOLID: str = "scratchpadBackgroundOpacity"
+
+struct Pads {
+    notes: core.notes.Notes = core.notes.Notes { pads: [], selected: "" }
+    w: mac.Scratch = mac.Scratch {}
+    /// Changed since they were last saved. `bad` when saving failed.
+    fresh: bool = false
+    bad: bool = false
+    /// Counts changes, so that only the last of a run of them saves.
+    edits: i64 = 0
+    empty: bool = true
+    naming: bool = false
+    kept: bool = false
+    reading: bool = false
+    marks: bool = false
+    copied: bool = false
+    /// A question about a note is on screen, and clicks there aren't clicks away from the pad.
+    asking: bool = false
+}
+fn notes_size() -> f64 needs { mac.Mac } { core.notes.text_size(reel_real(NOTES_SIZE, 13.0)) }
+fn notes_solid() -> f64 needs { mac.Mac } { core.notes.solid(reel_real(NOTES_SOLID, 0.0)) }
+
+fn open_notes(mut a: App) needs { mac.Mac } {
+    if a.pad.w.shown() {
+        a.pad.w.front(a.target)
+        return
+    }
+    // What a failed save left behind matters more than the file.
+    if !a.pad.fresh {
+        let kept = mac.kept_notes()
+        let next = if kept is .Some(s) { core.notes.read(s, { => "00000000-0000-4000-8000-000000000001" }) } else { Option.Some(core.notes.first(mac.new_id())) }
+        if next is .Some(n) { a.pad.notes = n.clone() } else {
+            say(mut a, "Your notes could not be opened. They were left unchanged.")
+            return
+        }
+        let was = a.pad.notes.clone()
+        a.pad.notes.expire(core.settings.Store.text(NOTES_KEEP) ?? "never", mac.now())
+        if was != a.pad.notes || kept.is_none() {
+            a.pad.fresh = true
+            save_notes(mut a)
+        }
+    }
+    a.pad.w.make(a.target)
+    a.pad.naming = false
+    a.pad.reading = false
+    a.pad.marks = false
+    a.pad.kept = !core.settings.on(NOTES_AWAY)
+    a.pad.w.wear(notes_size(), notes_solid())
+    show_note(mut a)
+    a.pad.w.front(a.target)
+    a.pad.w.focus(true)
+}
+/// Puts the open tab's note in the window.
+fn show_note(mut a: App) needs { mac.Mac } {
+    let s = a.pad.notes.text()
+    a.pad.w.put(s)
+    if s == "" { a.pad.reading = false }
+    dress_notes(mut a)
+    if a.pad.reading { read_note(a) }
+}
+fn read_note(a: App) needs { mac.Mac } { a.pad.w.read_out(a.pad.notes.selected, a.pad.w.text(), notes_size()) }
+fn dress_notes(mut a: App) needs { mac.Mac } {
+    let tabs: Vec<(str, str)> = []
+    for p in a.pad.notes.pads { tabs.push((p.id.clone(), p.name.clone())) }
+    a.pad.empty = a.pad.w.is_empty()
+    a.pad.w.dress(a.target, mac.Look { tabs, open: a.pad.notes.selected.clone(), naming: a.pad.naming, kept: a.pad.kept, reading: a.pad.reading, marks: a.pad.marks, empty: a.pad.empty, bad: a.pad.bad, copied: a.pad.copied })
+}
+/// Takes in what was typed.
+fn take_note(mut a: App) needs { mac.Mac } {
+    if a.pad.w.shown() && a.pad.edits > 0 {
+        a.pad.notes.put(a.pad.w.text(), mac.now())
+        a.pad.edits = 0
+        a.pad.fresh = true
+    }
+}
+fn save_notes(mut a: App) needs { mac.Mac } {
+    take_note(mut a)
+    if !a.pad.fresh { return }
+    a.pad.bad = !mac.keep_notes(core.notes.write(a.pad.notes))
+    a.pad.fresh = a.pad.bad
+}
+fn hide_notes(mut a: App) needs { mac.Mac } {
+    if !a.pad.w.shown() { return }
+    save_notes(mut a)
+    a.pad.w.hide()
+    if a.pad.bad { say(mut a, "Your notes could not be saved. Copy them elsewhere before quitting.") }
+}
+/// Goes to the note that is open now, after `ok` says the tabs changed.
+fn turn_note(mut a: App, ok: bool) needs { mac.Mac } {
+    if !ok { return }
+    a.pad.fresh = true
+    save_notes(mut a)
+    show_note(mut a)
+    if a.pad.reading { a.pad.w.focus_reading() } else { a.pad.w.focus(true) }
+}
+/// A click in another app, or in another window of this one.
+fn notes_outside(mut a: App) needs { mac.Mac } { if a.pad.w.shown() && !a.pad.kept && !a.pad.asking && a.pad.w.clicked_away() { hide_notes(mut a) } }
+
+fn pad_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    let what = if f.len() > 1 { f[1].clone() } else { "" }
+    if what == "" {
+        if a.pad.w.has_keys() { hide_notes(mut a) } else { open_notes(mut a) }
+        return
+    }
+    if what == "real" {
+        mac.save_real(f[2], real(f[3]))
+        if a.pad.w.shown() {
+            a.pad.w.wear(notes_size(), notes_solid())
+            if a.pad.reading { read_note(a) }
+        }
+        return
+    }
+    if what == "out" || what == "asked" || what == "shut" { a.pad.asking = false }
+    if what == "out" {
+        let to = command[8..command.len()]
+        if !mac.write_words(a.pad.notes.text(), to) { say(mut a, "The file could not be saved") }
+        a.pad.w.front(a.target)
+        return
+    }
+    if !a.pad.w.shown() { return }
+    let open = a.pad.notes.selected.clone()
+    match what {
+        "asked" => a.pad.w.front(a.target)
+        "typed" => {
+            a.pad.edits += 1
+            a.pad.copied = false
+            mac.later_with(a.target, c"command:", mac.ns("pad|save|${a.pad.edits}"), 0.8)
+            if a.pad.w.is_empty() != a.pad.empty {
+                if a.pad.w.is_empty() && a.pad.reading {
+                    a.pad.reading = false
+                    a.pad.w.focus(true)
+                }
+                dress_notes(mut a)
+            }
+            if a.pad.reading { read_note(a) }
+        }
+        "save" => if number(f[2]) == a.pad.edits {
+            let was = a.pad.bad
+            save_notes(mut a)
+            if was != a.pad.bad { dress_notes(mut a) }
+        }
+        "hide" => hide_notes(mut a)
+        "add" => {
+            take_note(mut a)
+            let ok = a.pad.notes.add(mac.new_id())
+            turn_note(mut a, ok)
+        }
+        "rename" => {
+            if f[2] != open { pad_command(mut a, "pad|pick|${f[2]}", ["pad", "pick", f[2].clone()]) }
+            a.pad.naming = true
+            dress_notes(mut a)
+        }
+        "pick" => if f[2] == open {
+            if mac.twice() { pad_command(mut a, "pad|rename|$open", ["pad", "rename", open.clone()]) }
+        } else {
+            a.pad.naming = false
+            take_note(mut a)
+            let ok = a.pad.notes.pick(f[2])
+            turn_note(mut a, ok)
+        }
+        "name" => {
+            let from = 10 + f[2].len()
+            let _ = a.pad.notes.rename(f[2], command[from..command.len()].clone())
+            a.pad.naming = false
+            a.pad.fresh = true
+            save_notes(mut a)
+            dress_notes(mut a)
+            a.pad.w.focus(false)
+        }
+        // A note with words in it is only thrown away after a question.
+        "close" => {
+            take_note(mut a)
+            let id = if f.len() > 2 { f[2].clone() } else { open }
+            for p in a.pad.notes.pads { if p.id == id && a.pad.notes.pads.len() > 1 {
+                a.pad.asking = p.text != ""
+                mac.on_main(a.target, c"command:", mac.ns("pad|${if p.text == "" { "shut" } else { "ask" }}|$id|${p.name}"))
+            } }
+        }
+        "shut" => {
+            take_note(mut a)
+            let ok = a.pad.notes.remove(f[2])
+            turn_note(mut a, ok)
+            a.pad.w.front(a.target)
+        }
+        "keep" => {
+            a.pad.kept = !a.pad.kept
+            dress_notes(mut a)
+        }
+        "marks" => {
+            a.pad.marks = !a.pad.marks
+            dress_notes(mut a)
+        }
+        "read" => if !a.pad.w.is_empty() {
+            a.pad.reading = !a.pad.reading
+            if a.pad.reading {
+                a.pad.marks = false
+                a.pad.w.find(11)
+                read_note(a)
+            }
+            dress_notes(mut a)
+            if a.pad.reading { a.pad.w.focus_reading() } else { a.pad.w.focus(false) }
+        }
+        "copy" => {
+            mac.copy_text(a.pad.w.text())
+            a.pad.copied = true
+            dress_notes(mut a)
+            mac.later_with(a.target, c"command:", mac.ns("pad|uncopy"), 1.2)
+        }
+        "uncopy" => if a.pad.copied {
+            a.pad.copied = false
+            dress_notes(mut a)
+        }
+        "file" => {
+            save_notes(mut a)
+            a.pad.asking = true
+            mac.on_main(a.target, c"command:", mac.ns("pad|where|${core.notes.file_name(a.pad.notes.pads[a.pad.notes.at()].name, mac.stamp_text("yyyy-MM-dd"))}"))
+        }
+        "key" => {
+            let does = if f[2] == "return" { "read" } else { core.notes.key(f[2], f[3] == "true", a.pad.notes.pads.len()) }
+            match does {
+                "find" | "after" | "before" => {
+                    if a.pad.reading { pad_command(mut a, "pad|read", ["pad", "read"]) }
+                    a.pad.w.find(match does { "find" => 1, "after" => 2, _ => 3 })
+                }
+                "" => {}
+                _ => pad_command(mut a, "pad|$does", ["pad", does.clone()])
+            }
+        }
+        _ => {}
+    }
+}
+fn fill_notes(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    for h in core.shortcut.hotkeys() { if h.command == "pad" { p.row("Open or close it", [mac.recorder(t, "keys|hot|${h.key}|${h.on}", if core.settings.on(h.on) { core.settings.hotkey(h).title() } else { "" }), mac.button(t, "pad", "Open")], false) } }
+    p.row("Close when I click outside", [mac.switch_(t, "toggle|$NOTES_AWAY", core.settings.on(NOTES_AWAY), "Close when I click outside")], false)
+    let keep = core.settings.Store.text(NOTES_KEEP) ?? "never"
+    let items: Vec<(str, str, bool)> = []
+    for (value, title) in [("never", "Never"), ("day", "After a day unused"), ("week", "After a week unused"), ("month", "After a month unused")] { items.push((title.clone(), "set|$NOTES_KEEP|$value", value == keep)) }
+    p.row("Empty a note by itself", [mac.popup(t, items, 180.0)], false)
+    p.heading("Look")
+    p.row("Text size", [mac.slider(t, "pad|real|$NOTES_SIZE", notes_size(), 10.0, 22.0, "Text size", 170.0), mac.status("${notes_size().to_i64()}", "dim")], false)
+    p.row("Solid background", [mac.slider(t, "pad|real|$NOTES_SOLID", notes_solid(), 0.0, 1.0, "Solid background", 170.0), mac.status("${std.f64.round(notes_solid() * 100.0).to_i64()}%", "dim")], false)
+}

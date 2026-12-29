@@ -51,6 +51,15 @@ void *bl_field_key_address(void) { return (void *)bl_field_key; }
 void bl_pressed(void *self, void *cmd, void *event);
 void *bl_pressed_address(void) { return (void *)bl_pressed; }
 
+void bl_note_key(void *self, void *cmd, void *event);
+void *bl_note_key_address(void) { return (void *)bl_note_key; }
+void bl_note_put(void *self, void *cmd, void *what, word at, word len);
+void *bl_note_put_address(void) { return (void *)bl_note_put; }
+void bl_note_link(void *self, void *cmd, void *link, word at);
+void *bl_note_link_address(void) { return (void *)bl_note_link; }
+_Bool bl_note_window_key(void *self, void *cmd, void *event);
+void *bl_note_window_key_address(void) { return (void *)bl_note_window_key; }
+
 // For macOS calls that insist on being given a block to run afterwards.
 void *bl_no_block(void) { return (void *)^{}; }
 

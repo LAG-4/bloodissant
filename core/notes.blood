@@ -1,0 +1,155 @@
+/// The scratchpad's rules: its tabs, how long they are kept, and the edits its buttons and keys make. Places in a text count
+/// UTF-16 units, as AppKit does.
+namespace core.notes
+
+pub const MOST: u64 = 12
+const NAME_MOST: u64 = 40
+pub const NAME: str = "Scratchpad"
+
+/// As Vorssaint stores them, so either app can read the other's file. Times count seconds from 2001.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Note { pub id: str, pub name: str, pub text: str, pub modified_at: Option<f64> = .None }
+@derive(std.Json, Eq)
+pub struct Notes { pub pads: Vec<Note>, @std.Json(rename: "selectedID") pub selected: str }
+
+fn an_id(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for i in 0..36u64 {
+        let c = s.byte(i)
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (c == '-') { return false }
+        if !dash && !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return false }
+    }
+    true
+}
+/// The kept notes. A file that can't be read gives nothing, so that it is never written over.
+pub fn read(s: str, fresh: fn() -> str) -> Option<Notes> {
+    let got: Option<Notes> = try std.json.decode<Notes>(s)
+    if move got is .Some(n) {
+        if !an_id(n.selected) { return .None }
+        for p in n.pads { if !an_id(p.id) { return .None } }
+        .Some(tidy(n, fresh))
+    } else { .None }
+}
+pub fn write(n: Notes) -> str { std.json.encode(n) }
+pub fn first(id: str) -> Notes { Notes { pads: [Note { id: id.clone(), name: "$NAME 1", text: "" }], selected: id.clone() } }
+
+fn tidy(n: Notes, fresh: fn() -> str) -> Notes {
+    let pads: Vec<Note> = []
+    let selected = std.text.upper(n.selected)
+    for i in 0..std.num.min(n.pads.len(), MOST) {
+        let p = n.pads[i]
+        let id = std.text.upper(p.id)
+        let twice = false
+        for q in pads { if q.id == id { twice = true } }
+        if twice { continue }
+        let name = clean_name(p.name)
+        if name == "" { name = next_name(pads) }
+        pads.push(Note { id, name, text: p.text.clone(), modified_at: if p.text == "" { .None } else { p.modified_at } })
+    }
+    if pads.is_empty() { return first(fresh()) }
+    let there = false
+    for p in pads { if p.id == selected { there = true } }
+    if !there { selected = pads[0].id.clone() }
+    Notes { pads, selected }
+}
+/// Words with one space between them, forty characters at most.
+pub fn clean_name(s: str) -> str {
+    let out = ""
+    let gap = false
+    for c in s.chars() {
+        if core.media.blank(c + 0) { gap = true } else {
+            if gap && out != "" { out.push(" ") }
+            gap = false
+            out.push_char(c)
+        }
+    }
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < out.len() && n < NAME_MOST {
+        at = std.text.next_grapheme(out, at)
+        n += 1
+    }
+    out[0..at].clone()
+}
+fn named(pads: Vec<Note>, name: str) -> bool {
+    for p in pads { if p.name == name { return true } }
+    false
+}
+fn next_name(pads: Vec<Note>) -> str {
+    if !named(pads, NAME) && !named(pads, "$NAME 1") { return "$NAME 1" }
+    for i in 2..MOST + 1 { if !named(pads, "$NAME $i") { return "$NAME $i" } }
+    "$NAME ${pads.len() + 1}"
+}
+
+/// Where the open tab is.
+pub fn Notes.at(n: Notes) -> u64 {
+    for i in 0..n.pads.len() { if n.pads[i].id == n.selected { return i } }
+    0
+}
+pub fn Notes.text(n: Notes) -> str { n.pads[n.at()].text.clone() }
+pub fn Notes.add(mut n: Notes, id: str) -> bool {
+    if n.pads.len() >= MOST { return false }
+    let name = next_name(n.pads)
+    n.pads.push(Note { id: id.clone(), name, text: "" })
+    n.selected = id.clone()
+    true
+}
+pub fn Notes.pick(mut n: Notes, id: str) -> bool {
+    for p in n.pads { if p.id == id {
+        n.selected = id.clone()
+        return true
+    } }
+    false
+}
+pub fn Notes.rename(mut n: Notes, id: str, to: str) -> bool {
+    let name = clean_name(to)
+    if name == "" { return false }
+    for i in 0..n.pads.len() { if n.pads[i].id == id {
+        n.pads[i].name = name
+        return true
+    } }
+    false
+}
+pub fn Notes.remove(mut n: Notes, id: str) -> bool {
+    if n.pads.len() < 2 { return false }
+    for i in 0..n.pads.len() { if n.pads[i].id == id {
+        let _ = try n.pads.remove(i)
+        if n.selected == id { n.selected = n.pads[std.num.min(i, n.pads.len() - 1)].id.clone() }
+        return true
+    } }
+    false
+}
+pub fn Notes.put(mut n: Notes, text: str, now: f64) {
+    let i = n.at()
+    if n.pads[i].text == text { return }
+    n.pads[i].text = text.clone()
+    n.pads[i].modified_at = if text == "" { .None } else { .Some(now) }
+}
+/// Empties the notes nobody changed for as long as `keep` says: `day`, `week`, `month`, or anything else for never.
+pub fn Notes.expire(mut n: Notes, keep: str, now: f64) {
+    let most: f64 = match keep { "day" => 86400.0, "week" => 604800.0, "month" => 2592000.0, _ => 0.0 }
+    if most == 0.0 { return }
+    for i in 0..n.pads.len() { if n.pads[i].modified_at is .Some(t) { if now - t > most {
+        n.pads[i].text = ""
+        n.pads[i].modified_at = .None
+    } } }
+}
+pub fn file_name(name: str, day: str) -> str {
+    let out = ""
+    for c in clean_name(name).chars() { if c == '/' || c == ':' { out.push("-") } else { out.push_char(c) } }
+    "$out $day.txt"
+}
+pub fn text_size(v: f64) -> f64 { if std.f64.is_finite(v) { std.f64.max(10.0, std.f64.min(22.0, std.f64.floor(v + 0.5))) } else { 13.0 } }
+pub fn solid(v: f64) -> f64 { if std.f64.is_finite(v) { std.f64.max(0.0, std.f64.min(1.0, v)) } else { 1.0 } }
+/// What ⌘ and a letter do. The last tab isn't closed but hidden.
+pub fn key(letter: str, shift: bool, tabs: u64) -> str {
+    match std.text.lower(letter) {
+        "g" => if shift { "before" } else { "after" }
+        _ if shift => ""
+        "t" => if tabs < MOST { "add" } else { "" }
+        "w" => if tabs > 1 { "close" } else { "hide" }
+        "f" => "find"
+        _ => ""
+    }
+}

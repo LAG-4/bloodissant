@@ -31,6 +31,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "news" => news_command(mut a, command, f)
         "reel" => reel_command(mut a, command, f)
         "wall" => wall_command(mut a, command, f)
+        "pad" => pad_command(mut a, command, f)
         "reveal" => mac.reveal(command[7..command.len()])
         // Return in a search field.
         "find" => if f[1] == "brew" { brew_search(mut a) }
@@ -148,6 +149,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         // Hand the taps back before the process goes, so no event waits on them.
         "quit" => {
             end_reel(mut a)
+            hide_notes(mut a)
             stop_input(std.mem.replace(mut a.input, .None))
             disengage(mut a)
             mac.watch_stop(a.watch)
@@ -166,6 +168,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
     if f[0] == "wall" { return wall_work(mac.NIL, job, f) }
+    if f[0] == "pad" { return mac.pieces_of(f[2], f[3]) }
     if f[0] == "media" { return reel_work(mac.NIL, job, f) }
     if f[0] == "leave" { return leave_work(mac.NIL, job, f) }
     if finder_work(f) is .Some(result) { return result }
