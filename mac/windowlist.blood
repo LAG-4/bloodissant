@@ -301,12 +301,13 @@ pub fn Census.read(move l: Census) -> Listing needs { Rt, Ax, Ev, Win, Dl, Peer 
         if r.banned || r.pid == me || !of.contains(r.pid) { continue }
         let now = state.lookup(r.pid) ?? ""
         let old = l.said.lookup(r.pid)
-        if old is .Some(s) { if l.was.lookup(r.pid) == .Some(now) && !l.ask.contains(r.pid) && !s.mute && s.silent.is_empty() {
+        let same = l.was.lookup(r.pid) == .Some(now)
+        if old is .Some(s) { if same && !l.ask.contains(r.pid) && !s.mute && s.silent.is_empty() {
             said.insert(r.pid, s.clone())
             continue
         } }
         asked += 1
-        if old.is_none() || l.was.lookup(r.pid) != .Some(now) || l.ask.contains(r.pid) { fresh.push(r.pid) }
+        if old.is_none() || !same || l.ask.contains(r.pid) { fresh.push(r.pid) }
         if said_by(r, around) is .Some(s) { said.insert(r.pid, s) }
     } }
     let world = core.switcher.World { runs: all_runs, seen, said: said.clone(), screens: l.screens.clone(), rooms, me, mine: l.mine.clone(), name: l.name.clone() }
