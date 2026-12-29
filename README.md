@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 27 of the original's 81 features work today, most with gaps, and there is no settings window.
+> **Early work in progress.** 32 of the original's 81 features work today, most with gaps, and there is no settings window.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -17,6 +17,9 @@ Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what 
 - **Mouse wheel**: smooth, inverted, linear, sideways and faster scrolling, and pinch zoom. The trackpad is left alone,
   and most can skip apps you choose
 - **Worn mice and keyboards**: ignores accidental double clicks and repeated keys
+- **Buttons and pointer**: middle click with three fingers, Back and Forward from side buttons, and focus under the pointer
+- **Quit protection**: hold ⌘Q or ⌘W, press it twice, or add a key
+- **Window layout**: 41 layouts by shortcut or menu, with gaps and undo
 - **Keep awake**: for a set time, or while chosen apps, power, a display or an unlocked screen call for it
 - **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, in the menu or the menu bar
 - **Clipboard**: removes trackers from copied links, and pastes without formatting
@@ -29,6 +32,10 @@ first, or both apps will change the same events.
 | Menu | System monitor | Keep awake | Mouse wheel |
 |---|---|---|---|
 | ![The main menu](docs/images/menu.png) | ![Live system readings](docs/images/system.png) | ![Keep awake choices](docs/images/awake.png) | ![Mouse wheel settings](docs/images/wheel.png) |
+
+| Buttons and pointer | Quit protection | Its reminder |
+|---|---|---|
+| ![Pointer settings](docs/images/pointer.png) | ![Quit protection settings](docs/images/quit.png) | ![Keep holding Command Q to quit](docs/images/notice.png) |
 
 ## Build
 

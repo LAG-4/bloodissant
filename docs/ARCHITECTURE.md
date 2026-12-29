@@ -37,12 +37,17 @@ preferences on every wheel event and guards shared state with locks.
 | Scroll | Annotated | Wheel rules and smooth scrolling |
 | Scroll note | Hardware | Remembers what came from hardware. Scrolling that enters later comes from Screen Sharing or VNC and is left as it is |
 | Clicks and keys | Hardware | Filters worn buttons and keys |
+| Buttons and shortcuts | Annotated | Middle click, side buttons and protected ⌘Q and ⌘W |
+| Pointer | Annotated, only watching | Remembers where the pointer rests, for focus under the pointer |
 
 Taps exist only while a feature needs them, and the thread only while a tap does.
 
 At the annotated stage macOS has already decided which app gets a scroll event. The port reads that answer to apply
 app exceptions and to skip its own windows. Vorssaint reads it for smooth scrolling and otherwise searches the window
 list, which its own comments put at about 190 µs, caching the result for half a second.
+
+The same answer gives quit protection the app a key is going to, and focus under the pointer the window it is over.
+Vorssaint watches which app is in front and asks the window server on each check.
 
 Smooth scrolling runs on the same thread: the run loop sleeps until the next frame is due on the display under the
 pointer. Vorssaint uses a display link on the main thread, which follows the display's refresh exactly but waits

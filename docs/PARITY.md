@@ -13,6 +13,8 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Smooth scrolling | 200,000 ticks, 1,033,699 frames | 0 ticks |
 | Worn button and key filters | 200,000 events | 0 |
 | Link cleaning | 200,000 links | 0 |
+| Window layouts: frames, gaps, displays | 200,000 windows | 0 |
+| Middle click, side buttons and quit protection rules | 199,236 cases | 0 |
 
 The wheel oracle uses real `CGEvent` objects, so it includes how macOS re-derives scroll fields. The order in which the
 rules run is transcribed from `ScrollInverter.handle`, with app and window lookups replaced by random answers. Those
@@ -33,5 +35,8 @@ a `sleep` process it may end. They cover:
 - holding and releasing the sleep assertions
 
 The list of listening ports was also compared with `lsof` once: 34 rows each, all the same.
+
+Side buttons, quit protection, focus under the pointer and window layouts were also tried on a small test window, with
+simulated input. Each did what it should, including handing a side click back to an app that has no Back command.
 
 What hasn't been run for real is marked **Untried** in [the status list](STATUS.md).

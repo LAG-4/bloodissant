@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it from the menu, with the gaps listed. **27 of 81 work.** No feature has its settings
+**Working** means you can use it from the menu, with the gaps listed. **32 of 81 work.** No feature has its settings
 window yet, and the app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -14,7 +14,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `dockPreview` | Not started |
 | `dockClick` | Not started |
 | `windowMaximizer` | Not started |
-| `windowLayout` | Not started |
+| `windowLayout` | Working. All 41 layouts, from the menu or by shortcut, on one or more displays. No snapping by dragging, pointer gestures or Stage Manager allowance. Untried with a second display |
 | `autoQuit` | Not started |
 | `spacesOrder` | Not started |
 
@@ -25,26 +25,26 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `scrollInverter` | Working |
 | `scrollHorizontal` | Working |
 | `scrollZoom` | Working |
-| `focusFollowsMouse` | Not started |
+| `focusFollowsMouse` | Working. Always raises the window. Doesn't move focus off the desktop |
 | `smoothScroll` | Working |
 | `linearScroll` | Working |
 | `scrollSpeed` | Working |
 | `mouseAcceleration` | Not started |
-| `mouseNavigation` | Not started |
+| `mouseNavigation` | Working. Doesn't drive Open and Save dialogs, or keyboards where macOS moves ⌘[ to another key |
 | `mouseButtonShortcuts` | Not started |
-| `middleClick` | Not started |
+| `middleClick` | Working. Untried with real fingers. A trackpad connected later needs the feature turned off and on |
 | `mouseClickDebounce` | Working |
 | `keyboardDebounce` | Working. Per-key windows are read but have no editor |
 | `textSnippets` | Not started |
 | `superKey` | Not started |
-| `quitWindowProtection` | Not started |
+| `quitWindowProtection` | Working. No countdown while holding |
 
 ## Clipboard and files
 
 | Feature | Status |
 |---|---|
 | `clipboardHistory` | Not started |
-| `pastePlain` | Working. Expects V where a QWERTY keyboard has it. Untried in a real app |
+| `pastePlain` | Working. Untried in a real app |
 | `finderCutPaste` | Not started |
 | `finderRename` | Not started |
 | `finderNewFile` | Not started |
@@ -59,7 +59,7 @@ window yet, and the app is in English only. **Untried** marks what is written bu
 | `mixer` | Not started |
 | `soundOutputSwitcher` | Working. Untried: the shortcut |
 | `audioPriority` | Working. Off until you turn it on (on in Vorssaint). The order can't be edited. Untried on a real device change |
-| `micMute` | Working. Mutes every input. No call app following and no on-screen notice |
+| `micMute` | Working. Mutes every input. No call app following |
 | `musicBlock` | Not started |
 
 ## Energy and display
