@@ -1,0 +1,65 @@
+/// Tries features on the real system without touching what the user has: a clipboard of its own, a brief microphone mute that
+/// is put back, and a process started for the purpose.
+namespace bench
+
+const LINK: str = "https://www.youtube.com/watch?v=1&si=abc&utm_source=x"
+const CLEAN: str = "https://www.youtube.com/watch?v=1"
+const TEXT: str = "public.utf8-plain-text"
+
+fn check(mut bad: u64, what: str, ok: bool) needs { mac.Mac } {
+    mac.print("${if ok { "ok  " } else { "FAIL" }}  $what")
+    if !ok { bad += 1 }
+}
+/// Runs the cleaner on a copy with these types and says what text is left.
+fn cleaned(items: Vec<(str, str)>) -> str needs { mac.Mac } {
+    let b = mac.scratch_board(items)
+    let _ = mac.clean_clipboard(b, 0, core.links.rules("", "", ""))
+    mac.board_text(b)
+}
+
+pub fn live(pid: i32) -> u64 needs { mac.Mac } {
+    let bad: u64 = 0
+    check(mut bad, "a copied link is cleaned", cleaned([(TEXT, LINK)]) == CLEAN)
+    check(mut bad, "text with a link in it is left alone", cleaned([(TEXT, "see $LINK")]) == "see $LINK")
+    check(mut bad, "a password is left alone", cleaned([(TEXT, LINK), ("org.nspasteboard.ConcealedType", "")]) == LINK)
+    check(mut bad, "a link beside a picture is left alone", cleaned([(TEXT, LINK), ("public.png", "x")]) == LINK)
+    check(mut bad, "an app's private note doesn't matter", cleaned([(TEXT, LINK), ("org.example.note", "x")]) == CLEAN)
+    check(mut bad, "HTML that only shows the link is dropped", cleaned([(TEXT, LINK), ("public.html", "<head><title>T</title></head><a href='https://WWW.youtube.com/watch?v=1&amp;si=abc&amp;utm_source=x'>Page</a>")]) == CLEAN)
+    check(mut bad, "HTML with another link is kept", cleaned([(TEXT, LINK), ("public.html", "<a href=https://other.example/>$LINK</a>")]) == LINK)
+    check(mut bad, "HTML with a picture is kept", cleaned([(TEXT, LINK), ("public.html", "<a href=\"$LINK\"><img src=x></a>")]) == LINK)
+    check(mut bad, "HTML with more text is kept", cleaned([(TEXT, LINK), ("public.html", "<p>Look: $LINK</p>")]) == LINK)
+    let b = mac.scratch_board([(TEXT, LINK)])
+    mac.add_preview(b, LINK)
+    let _ = mac.clean_clipboard(b, 0, core.links.rules("", "", ""))
+    check(mut bad, "Safari's preview is cleaned with the link", mac.board_text(b) == CLEAN && mac.preview_link(b) == CLEAN)
+    let other = mac.scratch_board([(TEXT, LINK)])
+    mac.add_preview(other, "https://other.example/?utm_source=x")
+    let _ = mac.clean_clipboard(other, 0, core.links.rules("", "", ""))
+    check(mut bad, "a preview of something else is kept", mac.board_text(other) == LINK)
+
+    check(mut bad, "rich text pastes as its words", mac.plain_text(mac.scratch_board([("public.rtf", "{\\rtf1\\ansi {\\b Bold} text}")])) == .Some("Bold text"))
+    check(mut bad, "a picture with its address isn't text", mac.plain_text(mac.scratch_board([(TEXT, "https://a.example/b.png"), ("public.png", "x")])).is_none())
+    check(mut bad, "a table cell with a picture of itself is text", mac.plain_text(mac.scratch_board([(TEXT, "2.4 GHz"), ("public.png", "x"), ("public.rtf", "x")])) == .Some("2.4 GHz"))
+    check(mut bad, "a file isn't text", mac.plain_text(mac.scratch_board([(TEXT, "a.txt"), ("public.file-url", "file:///a.txt")])).is_none())
+
+    let before = mac.mic_levels()
+    let saved: Vec<str> = []
+    let all = mac.mics_mute(mut saved)
+    let during = mac.mic_levels()
+    mac.mics_restore(mut saved)
+    check(mut bad, "microphones go silent", all && during != before)
+    check(mut bad, "and come back as they were", mac.mic_levels() == before && saved.is_empty())
+
+    let start = mac.started(pid)
+    check(mut bad, "a process with another start time is spared", !mac.end_process(pid, start + 1, "sleep", false) && mac.started(pid) == start)
+    check(mut bad, "launchd is protected", !mac.end_process(1, mac.started(1), "launchd", true))
+    check(mut bad, "a chosen process ends", mac.end_process(pid, start, "sleep", false))
+
+    let h = mac.Hold {}
+    let held = h.set(true, true)
+    let seen = mac.run("/bin/sh", ["-c", "pmset -g assertions | grep -q 'Bloodissant: keep the display on'"]) == 0
+    let gone = h.set(false, false) && mac.run("/bin/sh", ["-c", "pmset -g assertions | grep -q 'Bloodissant:'"]) == 1
+    check(mut bad, "the Mac is kept awake", held && seen)
+    check(mut bad, "and let go", gone)
+    bad
+}

@@ -93,3 +93,22 @@ time("wheel rules, 1000 events", 50) {
         }
     }
 }
+
+// PortManagerService.snapshot: every process's start time, then lsof and its parser.
+func ports() -> [PortManagerEntry] {
+    var pids = [pid_t](repeating: 0, count: Int(proc_listallpids(nil, 0)) + 32)
+    let n = pids.withUnsafeMutableBytes { proc_listallpids($0.baseAddress, Int32($0.count)) }
+    for pid in pids.prefix(Int(n)) { var i = proc_bsdinfo(); _ = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &i, Int32(MemoryLayout<proc_bsdinfo>.size)) }
+    let p = Process(), pipe = Pipe()
+    p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof"); p.arguments = PortManagerSupport.lsofArguments
+    p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+    try! p.run()
+    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    return PortManagerSupport.parseLsof(String(decoding: data, as: UTF8.self))
+}
+time("listening ports", 10) { _ = ports() }
+let usb = USBDeviceSampler()
+time("USB devices", 50) { _ = usb.sample() }
+let rules = URLCleaning.rules(globalNames: "ref", siteNames: "example.com|q", disabledNames: "x.com|t")
+time("clean 1000 links", 50) { for _ in 0..<1000 { _ = URLCleaning.clean("https://www.youtube.com/watch?v=abc&si=xyz&utm_source=a&list=1", rules: rules) } }

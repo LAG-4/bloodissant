@@ -15,13 +15,16 @@ swiftc -O oracle/glide/main.swift "$src"/{ScrollWheelSupport,SmoothScrollSupport
 glide=$!
 swiftc -O oracle/debounce/main.swift "$src"/MouseClickDebounce/MouseClickDebounceSupport.swift "$src"/KeyboardDebounce/KeyboardDebounceSupport.swift -o build/oracle/debounce &
 debounce=$!
+swiftc -O oracle/links/main.swift "$src"/../Core/URLCleaning.swift -o build/oracle/links &
+links=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
 wait $debounce
+wait $links
 
 failed=0
-for area in scroll glide debounce; do
+for area in scroll glide debounce links; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

@@ -38,14 +38,20 @@ fn wheel(e: mac.Obj, p: core.wheel.Prefs) needs { mac.Ev } {
     }
 }
 
-pub fn main() {
-    provide { std.sys.Host, mac.Rt, mac.Ev, mac.Sys } {
+pub fn main() -> u8 {
+    provide { std.sys.Host, mac.Mac } {
         let m = mac.monitor()
-        if std.os.args().len() == 0 {
-            let _ = m.read()
+        let args = std.os.args()
+        if args.len() == 2 && args[0] == "live" { return if live((std.num.parse_i64(args[1]) ?? 0).to_i32()) == 0 { 0 } else { 1 } }
+        if args.len() == 1 && args[0] == "ports" {
+            for p in mac.ports() { say("${if p.tcp { "TCP" } else { "UDP" }} ${p.address} ${p.pid}") }
+            return 0
+        }
+        if args.len() == 0 {
+            let _ = m.read(mac.ALL)
             let _ = mac.Ev.usleep(1000000)
-            print_reading(m.read())
-            return
+            print_reading(m.read(mac.ALL))
+            return 0
         }
         time("sensor discovery (once)", 5, { => let _ = mac.sensors() })
         time("cpu", 2000, { => let _ = m.cpu(true) })
@@ -61,5 +67,10 @@ pub fn main() {
         time("cpu temperature", 100, { => let _ = m.cpu_temp() })
         let e = mac.Ev.scroll(mac.NIL, 1, 1, 5, 0, 0)
         time("wheel rules, 1000 events", 200, { => wheel(e, core.wheel.Prefs { flip_v: true, flip_h: true, fast: .Some(.Option) }) })
+        time("listening ports", 10, { => let _ = mac.ports() })
+        time("USB devices", 50, { => let _ = mac.usb() })
+        let rules = core.links.rules("ref", "example.com|q", "x.com|t")
+        time("clean 1000 links", 50, { => for _ in 0..1000 { let _ = mac.clean_link("https://www.youtube.com/watch?v=abc&si=xyz&utm_source=a&list=1", rules) } })
+        0
     }
 }
