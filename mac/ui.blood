@@ -75,7 +75,7 @@ pub fn tile(symbol: str, tint: str, side: f64) -> Obj needs { Rt, Draw, Win } {
 }
 
 /// A page being filled from the top. `w` is its width.
-pub struct Page { pub view: Obj, pub y: f64 = 20.0, pub w: f64, pub target: Obj, card: f64 = -1.0 }
+pub struct Page { pub view: Obj, pub y: f64 = 20.0, pub w: f64, pub target: Obj, card: f64 = -1.0, tall: f64 = 0.0 }
 const EDGE: f64 = 22.0
 const ROW: f64 = 42.0
 
@@ -255,6 +255,37 @@ pub fn entry(target: Obj, command: str, value: str, hint: str, width: f64) -> (O
     Rt.v_b(Rt.o(v, Rt.sel(c"cell")), Rt.sel(c"setSendsActionOnEndEditing:"), true)
     send_to(v, target, command)
     (v, width, 24.0)
+}
+/// A line to search with. Its delegate hears every letter; Return sends `control:`.
+pub fn finder_field(target: Obj, command: str, value: str, hint: str, width: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSSearchField")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_o(v, Rt.sel(c"setStringValue:"), ns(value))
+    Rt.v_o(v, Rt.sel(c"setPlaceholderString:"), ns(hint))
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(hint))
+    Rt.v_o(v, Rt.sel(c"setFont:"), font(13.0, false))
+    Rt.v_b(Rt.o(v, Rt.sel(c"cell")), Rt.sel(c"setSendsActionOnEndEditing:"), false)
+    Rt.v_b(Rt.o(v, Rt.sel(c"cell")), Rt.sel(c"setSendsWholeSearchString:"), true)
+    send_to(v, target, command)
+    Rt.v_o(v, Rt.sel(c"setDelegate:"), target)
+    (v, width, 28.0)
+}
+/// The search field being typed in, by its command, and whether a letter is still being put together there.
+pub fn Settings.typing(s: Settings) -> (str, bool) needs { Rt } {
+    let r = Rt.o(s.window, Rt.sel(c"firstResponder"))
+    if !r.ok() || !Rt.b_o(r, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSTextView")) || !Rt.b(r, Rt.sel(c"isFieldEditor")) { return ("", false) }
+    let f = Rt.o(r, Rt.sel(c"delegate"))
+    if !f.ok() || !Rt.b_o(f, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSSearchField")) { return ("", false) }
+    (control_command(f), Rt.b(r, Rt.sel(c"hasMarkedText")))
+}
+/// Goes on typing in the field with this command, after the page was filled again.
+pub fn Settings.type_at(s: Settings, command: str) needs { Rt } {
+    let all = Rt.o(Rt.o(s.main, Rt.sel(c"documentView")), Rt.sel(c"subviews"))
+    for i in 0..count(all) {
+        let v = at(all, i)
+        if !Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSSearchField")) || control_command(v) != command { continue }
+        let _ = Rt.b_o(s.window, Rt.sel(c"makeFirstResponder:"), v)
+        Rt.v_uu(Rt.o(v, Rt.sel(c"currentEditor")), Rt.sel(c"setSelectedRange:"), Rt.i(Rt.o(v, Rt.sel(c"stringValue")), Rt.sel(c"length")).to_u64(), 0)
+    }
 }
 pub fn control_text(v: Obj) -> str needs { Rt } { text(Rt.o(v, Rt.sel(c"stringValue"))) }
 pub fn is_field(v: Obj) -> bool needs { Rt } { Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSTextField")) }
@@ -508,12 +539,26 @@ pub fn Page.item(mut p: Page, lead: Vec<(Obj, f64, f64)>, words: str, detail: st
     place(p, title, x, p.y + (if detail == "" { 10.0 } else { 7.0 }), right - x - 4.0, 18.0)
     if detail != "" {
         let d = label(detail, 11.0, false, "dim")
-        Rt.v_i(d, Rt.sel(c"setLineBreakMode:"), 5)
+        // A path keeps both its ends, a sentence its beginning.
+        Rt.v_i(d, Rt.sel(c"setLineBreakMode:"), if detail.contains("/") { 5 } else { 4 })
         Rt.v_o(d, Rt.sel(c"setToolTip:"), ns(detail))
         place(p, d, x, p.y + 25.0, right - x - 4.0, 15.0)
     }
+    p.tall = h
     p.y += h
 }
+/// Makes all of the last line something to press, under the controls it has.
+pub fn Page.press(p: Page, target: Obj, command: str, says: str) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_b(v, Rt.sel(c"setTransparent:"), true)
+    Rt.v_o(v, Rt.sel(c"setTitle:"), ns(says))
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(v, target, command)
+    Draw.frame(v, Rt.sel(c"setFrame:"), EDGE, p.y - p.tall, p.w - EDGE * 2.0, p.tall)
+    Draw.below(p.view, Rt.sel(c"addSubview:positioned:relativeTo:"), v, -1, NIL)
+}
+/// How far something has come, from 0 to 1, across the page.
+pub fn Page.progress(mut p: Page, share: f64) needs { Rt, Draw, Win } { p.shares([(std.f64.max(share, 0.004), "accent")]) }
 /// Shares of a whole side by side, each in its colour. What is left over stays gray.
 pub fn Page.shares(mut p: Page, parts: Vec<(f64, str)>) needs { Rt, Draw, Win } {
     p.end()
@@ -551,4 +596,37 @@ pub fn disk_room() -> (i64, i64) needs { Rt } {
     let keys = array([ns("NSURLVolumeTotalCapacityKey"), ns("NSURLVolumeAvailableCapacityForImportantUsageKey")])
     let v = Rt.o_oe(file_url(home()), Rt.sel(c"resourceValuesForKeys:error:"), keys, 0)
     (number(field(v, "NSURLVolumeTotalCapacityKey")) ?? 0, number(field(v, "NSURLVolumeAvailableCapacityForImportantUsageKey")) ?? 0)
+}
+
+/// Controls side by side, without a panel behind them. The first keeps to the left, the rest to the right.
+pub fn Page.bar(mut p: Page, controls: Vec<(Obj, f64, f64)>) needs { Rt, Draw } {
+    p.end()
+    let right = p.w - EDGE
+    let i = controls.len()
+    while i > 1 {
+        i -= 1
+        let (v, w, h) = controls[i]
+        right -= w
+        place(p, v, right, p.y + (30.0 - h) / 2.0, w, h)
+        right -= 8.0
+    }
+    if !controls.is_empty() {
+        let (v, w, h) = controls[0]
+        place(p, v, EDGE, p.y + (30.0 - h) / 2.0, std.f64.min(w, right - EDGE), h)
+    }
+    p.y += 42.0
+}
+pub fn symbol_view(name: str) -> (Obj, f64, f64) needs { Rt } {
+    let (v, _, _) = view_of(Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(name), NIL), 12.0)
+    Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("dim"))
+    (v, 12.0, 14.0)
+}
+/// Text to read and copy, scrolled to its end.
+pub fn log_view(words: str) -> Obj needs { Rt, Win, Draw } {
+    let s = editor(NIL, "", words)
+    let t = Rt.o(s, Rt.sel(c"documentView"))
+    Rt.v_b(t, Rt.sel(c"setEditable:"), false)
+    Rt.v_o(t, Rt.sel(c"setFont:"), Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"monospacedSystemFontOfSize:weight:"), 11.0, 0.0))
+    Rt.v_uu(t, Rt.sel(c"scrollRangeToVisible:"), Rt.i(ns(words), Rt.sel(c"length")).to_u64(), 0)
+    s
 }

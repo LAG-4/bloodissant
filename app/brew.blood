@@ -1,0 +1,337 @@
+/// Homebrew's page: what it installed, what can be updated, and finding more.
+namespace app
+
+const BREW: str = "Homebrew"
+const FOLDED: str = "homebrewGroupDependencies"
+/// Popularity may be a day old.
+const COUNTS_AGE: f64 = 86400.0
+
+struct Brews {
+    path: str = ""
+    in_shell: bool = true
+    /// A terminal was opened to set something up.
+    sent: bool = false
+    all: Vec<core.brew.Package> = []
+    listed: bool = false
+    loading: bool = false
+    checking: bool = false
+    typed: str = ""
+    only: str = "all"
+    /// What was searched for, and what came back.
+    sought: str = ""
+    seeking: bool = false
+    turn: u64 = 0
+    found: Vec<core.brew.Package> = []
+    open: Vec<str> = []
+    chosen: str = ""
+    more: u64 = 1
+    job: Option<BrewJob> = .None
+    problem: str = ""
+    /// A tap Homebrew won't load before it is trusted, and what to do again afterwards.
+    tap: str = ""
+    again: str = ""
+}
+/// Something Homebrew is doing, or has just done.
+struct BrewJob {
+    what: str, cask: bool, name: str, title: str
+    stage: core.brew.Stage = .Preparing
+    share: f64 = -1.0
+    line: str = ""
+    log: str = ""
+    running: bool = true
+    /// How it ended: `done`, `failed`, `stopped` or `terminal`.
+    ended: str = ""
+    reading: bool = false
+}
+fn Brews.busy(b: Brews) -> bool { if b.job is .Some(j) { j.running } else { false } }
+
+fn fill_brew(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    if a.brew.path == "" { a.brew.path = mac.brew_path() }
+    if a.brew.path == "" {
+        p.item([mac.view_of(mac.tile("mug.fill", "orange", 40.0), 40.0)], "Homebrew isn't here yet", "It installs apps and command line tools, and keeps them current.", [], 0.0)
+        if a.brew.sent { p.note("Carry on in the terminal window. When it says it's finished, come back and look again.") }
+        return ("", [mac.button(t, "brew|refresh", "Look again"), mac.main_button(t, "brew|install", "Install Homebrew", true)])
+    }
+    if !a.brew.listed && !a.brew.loading { brew_refresh(mut a) }
+    let b = a.brew
+    p.bar([mac.finder_field(t, "find|brew", b.typed, "Search what you have, or press Return to look for more", 500.0)])
+    if !b.in_shell {
+        p.item([mac.view_of(mac.tile("terminal.fill", "gray", 26.0), 26.0)], "Terminal can't find brew yet", if b.sent { "Open a new terminal window, then look again." } else { "One line in your shell's settings fixes that." }, [if b.sent { mac.button(t, "brew|refresh", "Look again") } else { mac.button(t, "brew|shell", "Fix") }], 0.0)
+        p.end()
+    }
+    if b.job is .Some(j) { fill_job(mut p, t, j, true) }
+    if b.tap != "" { p.item([mac.view_of(mac.tile("hand.raised.fill", "orange", 26.0), 26.0)], "Trust ${b.tap}?", "Homebrew doesn't check what others put there.", [mac.button(t, "brew|trust", "Trust and go on")], 0.0) }
+    if b.problem != "" {
+        p.item([mac.view_of(mac.tile("exclamationmark", "orange", 26.0), 26.0)], "Homebrew couldn't answer", "", [], 0.0)
+        p.note(b.problem)
+    }
+    p.end()
+    if b.seeking { p.item([mac.spinner()], "Looking for “${b.sought}”", "", [], 0.0) } else if b.sought != "" {
+        p.heading("Homebrew has ${if b.found.is_empty() { "nothing" } else { "${b.found.len()}" }} called “${b.sought}”")
+        for i in 0..std.num.min(b.found.len(), 40 * b.more) { fill_package(mut p, t, b, b.found[i], [], 0.0) }
+        if b.found.len() > 40 * b.more { p.item([], "${b.found.len() - 40 * b.more} more", "", [mac.button(t, "brew|more", "Show more")], 0.0) }
+        p.end()
+    }
+    if b.all.is_empty() {
+        if b.loading { p.item([mac.spinner()], "Asking Homebrew what it installed", "", [], 0.0) } else if b.problem == "" { p.note("Nothing installed yet. Search for something above.") }
+        return ("", [])
+    }
+    let shown: Vec<u64> = []
+    let news: u64 = 0
+    let apps: u64 = 0
+    let typed = std.text.lower(std.text.trim(b.typed))
+    for i in 0..b.all.len() {
+        let k = b.all[i]
+        if k.next != "" && !k.pinned { news += 1 }
+        if k.cask { apps += 1 }
+        if b.only == "apps" && !k.cask || b.only == "tools" && k.cask { continue }
+        if typed == "" || b.sought != "" || std.text.lower(k.title).contains(typed) || std.text.lower(k.name).contains(typed) || std.text.lower(k.about).contains(typed) { shown.push(i) }
+    }
+    let grouped = core.settings.Store.flag(FOLDED) ?? true
+    let f = if grouped { core.brew.fold(shown, b.all) } else { core.brew.Folded { rows: shown.clone(), under: Map.new(), idle: [] } }
+    p.heading("Installed")
+    p.bar([mac.popup(t, [("All ${b.all.len()}", "brew|only|all", b.only == "all"), ("Apps $apps", "brew|only|apps", b.only == "apps"), ("Tools ${b.all.len() - apps}", "brew|only|tools", b.only == "tools")], 130.0), mac.status("Tuck away what came along", "dim"), mac.switch_(t, "flip|$FOLDED", grouped, "Tuck away what came along")])
+    if f.rows.is_empty() && f.idle.is_empty() { p.note(if typed == "" { "Nothing here." } else { "Nothing you have matches. Press Return to look for it at Homebrew." }) }
+    for i in f.rows {
+        let under = f.under.get_cloned(i) ?? []
+        fill_package(mut p, t, b, b.all[i], under, 0.0)
+        if b.open.contains(b.all[i].id()) { for d in under { fill_package(mut p, t, b, b.all[d], [], 28.0) } }
+    }
+    if !f.idle.is_empty() {
+        p.heading("Nothing needs these any more")
+        for i in f.idle { fill_package(mut p, t, b, b.all[i], [], 0.0) }
+    }
+    let words = if b.checking { "Checking for updates" } else if news == 0 { "Everything is current" } else { "${count_words(news, "update")}" }
+    (words, [mac.button(t, "brew|do|update|0|", "Fetch the latest list"), mac.main_button(t, "brew|do|upgrade-all|0|", "Update all", news > 0 && !b.busy())])
+}
+fn fill_package(mut p: mac.Page, t: mac.Obj, b: Brews, k: core.brew.Package, under: Vec<u64>, inset: f64) needs { mac.Mac } {
+    let id = k.id()
+    let open = b.open.contains(id)
+    let turn: Vec<(mac.Obj, f64, f64)> = []
+    let late: u64 = 0
+    for d in under { if b.all[d].next != "" { late += 1 } }
+    if late > 0 && k.next == "" { turn.push(mac.status("$late inside", "orange")) }
+    if k.count > 0 { turn.push(mac.status(core.brew.short_count(k.count), "dim")) }
+    if k.next != "" && !b.busy() { turn.push(mac.button(t, "brew|do|upgrade|${if k.cask { "1" } else { "0" }}|${k.name}", "Update")) }
+    if !under.is_empty() { turn.push(mac.sign(t, "brew|fold|$id", if open { "chevron.down" } else { "chevron.right" }, if open { "Tuck away" } else { "Show the ${under.len()} it brought along" })) }
+    let version = if k.next != "" { "${k.here} → ${k.next}" } else if k.here != "" { k.here.clone() } else { k.newest.clone() }
+    let detail = if version == "" { k.about.clone() } else if k.about == "" { version } else { "$version  ·  ${k.about}" }
+    p.item([mac.view_of(mac.tile(if k.cask { "macwindow" } else { "terminal.fill" }, if k.next != "" { "orange" } else if k.cask { "blue" } else { "gray" }, 26.0), 26.0)], k.title, detail, turn, inset)
+    p.press(t, "brew|choose|$id", "About ${k.title}")
+    if b.chosen != id { return }
+    let do_: Vec<(mac.Obj, f64, f64)> = []
+    if k.home != "" { do_.push(mac.button(t, "open|${k.home}", "Website")) }
+    let kind = if k.cask { "1" } else { "0" }
+    if !b.busy() { do_.push(if k.here == "" { mac.button(t, "brew|do|install|$kind|${k.name}", "Install") } else { mac.button(t, "brew|do|uninstall|$kind|${k.name}", "Remove") }) }
+    let facts = if k.count > 0 { "Installed ${core.brew.short_count(k.count)} times last month, number ${k.rank}" } else if k.pinned { "Held back, so updates pass it by" } else if k.asked == .Some(false) { "Came along with something else" } else { k.name.clone() }
+    p.item([], facts, "", do_, inset + 34.0)
+}
+/// What Homebrew is doing or how it went.
+fn fill_job(mut p: mac.Page, t: mac.Obj, j: BrewJob, log: bool) needs { mac.Mac } {
+    let name = if j.title == "" { if j.what == "update" { "Homebrew" } else { "everything" } } else { j.title.clone() }
+    let verb = match j.what { "install" => ("Installing", "Installed"), "uninstall" => ("Removing", "Removed"), "update" => ("Refreshing", "Refreshed"), _ => ("Updating", "Updated") }
+    let title = if j.running { "${verb.0} $name" } else { match j.ended { "done" => "${verb.1} $name", "stopped" => "Stopped", "terminal" => "This needs your password", _ => "$name: that didn't work" } }
+    let stage = match j.stage { .Preparing => "Getting ready", .Downloading => "Downloading", .Installing => "Installing", .Removing => "Removing", .Updating => "Updating", .Finishing => "Nearly done", .Refreshing => "Refreshing" }
+    let detail = if !j.running && j.ended == "terminal" { "A terminal can ask for it." } else if j.line != "" { j.line.clone() } else if j.running { stage } else { "" }
+    let lead = if j.running { mac.spinner() } else { mac.view_of(mac.tile(if j.ended == "done" { "checkmark" } else { "exclamationmark" }, if j.ended == "done" { "green" } else { "orange" }, 26.0), 26.0) }
+    let turn: Vec<(mac.Obj, f64, f64)> = []
+    if log && j.log != "" { turn.push(mac.button(t, "brew|log", if j.reading { "Hide log" } else { "Log" })) }
+    if j.running { turn.push(mac.button(t, "brew|stop", "Stop")) } else {
+        if j.ended == "terminal" { turn.push(mac.button(t, "brew|terminal", "Open in Terminal")) }
+        turn.push(mac.sign(t, "brew|close", "xmark", "Close"))
+    }
+    p.item([lead], title, detail, turn, 0.0)
+    if j.running && j.share >= 0.0 { p.progress(j.share) }
+    if log && j.reading {
+        p.end()
+        p.wide(mac.log_view(core.brew.uncolored(j.log)), 220.0)
+    }
+    p.end()
+}
+
+fn brew_refresh(mut a: App) needs { mac.Mac } {
+    a.brew.path = mac.brew_path()
+    a.brew.listed = true
+    if a.brew.path == "" { return }
+    a.brew.loading = true
+    a.brew.checking = true
+    a.brew.in_shell = mac.brew_in_shell()
+    send(a, "brew|list")
+}
+/// Starts one of Homebrew's own jobs. `name` may be several apps with spaces between.
+fn brew_start(mut a: App, what: str, cask: bool, name: str, title: str) needs { mac.Mac } {
+    if a.brew.busy() { return }
+    mac.brew_stop(false)
+    a.brew.problem = ""
+    a.brew.tap = ""
+    a.brew.job = .Some(BrewJob { what: what.clone(), cask, name: name.clone(), title: if title == "" { name.clone() } else { title.clone() }, stage: if what == "uninstall" { .Removing } else { .Preparing } })
+    send(a, "brew|do|$what|${if cask { "1" } else { "0" }}|$name")
+}
+fn brew_args(what: str, cask: bool, name: str) -> Vec<str> { if what == "apps" { core.brew.upgrade_apps(name.split(" ")) } else { core.brew.arguments(what, cask, name) } }
+
+fn brew_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    match f[1] {
+        "refresh" => {
+            a.brew.sent = false
+            a.brew.problem = ""
+            brew_refresh(mut a)
+        }
+        "install" => { a.brew.sent = mac.in_terminal(core.brew.INSTALLER) }
+        "shell" => { a.brew.sent = mac.in_terminal(core.brew.shell_setup(a.brew.path, mac.home(), mac.login_shell())) }
+        "only" => { a.brew.only = f[2].clone() }
+        "more" => { a.brew.more += 1 }
+        "choose" => { a.brew.chosen = if a.brew.chosen == f[2] { "" } else { f[2].clone() } }
+        "fold" => {
+            let left: Vec<str> = []
+            for g in a.brew.open { if g != f[2] { left.push(g.clone()) } }
+            if left.len() == a.brew.open.len() { left.push(f[2].clone()) }
+            a.brew.open = left
+        }
+        "do" => {
+            let title = ""
+            for l in [a.brew.all.clone(), a.brew.found.clone()] { for k in l { if k.name == f[4] && k.cask == (f[3] == "1") && f[4] != "" { title = k.title.clone() } } }
+            brew_start(mut a, f[2], f[3] == "1", f[4], title)
+        }
+        "stop" => mac.brew_stop(true)
+        "log" => if a.brew.job is .Some(j) {
+            let k = j.clone()
+            k.reading = !k.reading
+            a.brew.job = .Some(k)
+        }
+        "close" => { a.brew.job = .None }
+        "terminal" => if a.brew.job is .Some(j) { let _ = mac.in_terminal(core.brew.command_line(a.brew.path, brew_args(j.what, j.cask, j.name))) }
+        "trust" => {
+            send(a, "brew|trust|${a.brew.tap}")
+            a.brew.tap = ""
+        }
+        _ => {}
+    }
+}
+fn brew_search(mut a: App) needs { mac.Mac } {
+    let q = std.text.trim(a.brew.typed).clone()
+    a.brew.turn += 1
+    a.brew.found = []
+    a.brew.more = 1
+    a.brew.sought = q.clone()
+    a.brew.seeking = q != ""
+    if q != "" { send(a, "brew|search|${a.brew.turn}|$q") }
+}
+
+fn brew_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
+    match f[1] {
+        "list" => {
+            let s = mac.brew_ask(core.brew.arguments("list", true, ""))
+            let all: Option<Vec<core.brew.Package>> = if s.code == 0 { core.brew.packages(s.words) } else { .None }
+            if all is .Some(l) { mac.on_main(target, c"done:", mac.ns("brew|listed|${std.json.encode(l)}")) } else { return "brew|bad|list|${s.words}" }
+            let o = mac.brew_ask(core.brew.arguments("outdated", true, ""))
+            "brew|news|${std.json.encode(if o.code == 0 { core.brew.newer(o.words) ?? [] } else { [] })}"
+        }
+        "search" => {
+            let both: Vec<Vec<core.brew.Package>> = []
+            for cask in [true, false] {
+                let s = mac.brew_ask(core.brew.arguments("search", cask, job[13 + f[2].len()..job.len()].clone()))
+                if s.code != 0 && !s.words.contains("No formulae or casks found") { return "brew|bad|${f[2]}|${s.words}" }
+                both.push(if s.code == 0 { core.brew.found(s.words, cask, []) } else { [] })
+            }
+            // The names at once, then the most popular first when that is known.
+            let all = both[0].clone()
+            for k in both[1] { all.push(k.clone()) }
+            mac.on_main(target, c"done:", mac.ns("brew|found|${f[2]}|${std.json.encode(all)}"))
+            let ranked: Vec<core.brew.Package> = []
+            for cask in [true, false] {
+                let l = both[if cask { 0 } else { 1 }]
+                if l.is_empty() { continue }
+                let kind = if cask { "cask-install/homebrew-cask" } else { "install-on-request/homebrew-core" }
+                let page = mac.kept_page("${if cask { "casks" } else { "formulae" }}-30d.json", "https://formulae.brew.sh/api/analytics/$kind/30d.json", COUNTS_AGE)
+                for k in core.brew.rank(l, if page == "" { [] } else { core.brew.counts(page, cask) }) { ranked.push(k.clone()) }
+            }
+            "brew|found|${f[2]}|${std.json.encode(ranked)}"
+        }
+        "do" => {
+            let s = mac.brew_do(brew_args(f[2], f[3] == "1", f[4]), target, "brew|said|")
+            "brew|end|${s.code}|${core.brew.kept(s.words, 262144)}"
+        }
+        "trust" => {
+            let s = mac.brew_ask(core.brew.arguments("trust", false, f[2]))
+            if s.code == 0 { "brew|trusted" } else { "brew|bad|list|${s.words}" }
+        }
+        _ => ""
+    }
+}
+fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("brew|") { return false }
+    let kind = result[5..result.len()].clone().split("|")[0].clone()
+    let rest = result[std.num.min(6 + kind.len(), result.len())..result.len()].clone()
+    let c: Option<u64> = try rest.find("|")
+    let first = if c is .Some(i) { rest[0..i].clone() } else { "" }
+    let after = if c is .Some(i) { rest[i + 1..rest.len()].clone() } else { "" }
+    match kind {
+        "listed" => {
+            let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(rest)
+            a.brew.all = read ?? []
+            a.brew.loading = false
+        }
+        "news" => {
+            let read: Option<Vec<core.brew.Newer>> = try std.json.decode<Vec<core.brew.Newer>>(rest)
+            core.brew.mark(mut a.brew.all, read ?? [])
+            a.brew.checking = false
+        }
+        "found" => if number(first).to_u64() == a.brew.turn {
+            let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(after)
+            let l = read ?? []
+            // What is here already says more about itself.
+            for i in 0..l.len() { for k in a.brew.all { if k.name == l[i].name && k.cask == l[i].cask {
+                let q = k.clone()
+                q.count = l[i].count
+                q.rank = l[i].rank
+                l[i] = q
+            } } }
+            a.brew.found = l
+            a.brew.seeking = false
+        }
+        "bad" => {
+            a.brew.loading = false
+            a.brew.checking = false
+            a.brew.seeking = false
+            if core.brew.tap_named(after) is .Some(t) {
+                a.brew.tap = t.clone()
+                a.brew.again = "brew|refresh"
+            } else { a.brew.problem = if std.text.trim(after) == "" { "It took too long." } else { core.brew.problem(after) } }
+        }
+        "trusted" => {
+            let again = std.mem.replace(mut a.brew.again, "")
+            if again != "" { brew_command(mut a, again, again.split("|")) }
+        }
+        "said" => if a.brew.job is .Some(j) {
+            let k = j.clone()
+            k.log = core.brew.kept("${k.log}$rest", 262144)
+            if core.brew.stage(rest, k.what) is .Some(s) { k.stage = s }
+            if core.brew.share(rest) is .Some(s) { k.share = s }
+            if core.brew.doing(rest) is .Some(s) { k.line = s }
+            a.brew.job = .Some(k)
+        }
+        "end" => if a.brew.job is .Some(j) {
+            let k = j.clone()
+            k.running = false
+            k.log = after.clone()
+            k.line = ""
+            let ok = first == "0"
+            k.ended = if ok { "done" } else if mac.brew_stopped() { "stopped" } else if core.brew.wants_terminal(after) { "terminal" } else { "failed" }
+            let trust: Option<str> = if k.ended == "failed" { core.brew.tap_named(after) } else { .None }
+            if k.ended == "failed" { k.line = if trust is .Some(_) { "" } else { core.brew.problem(after).replace("\n", " ") } }
+            let ours = k.what == "uninstall" && a.leave.phase == .Moving
+            if trust is .Some(t) {
+                a.brew.tap = t.clone()
+                a.brew.again = "brew|do|${k.what}|${if k.cask { "1" } else { "0" }}|${k.name}"
+            }
+            a.brew.job = .Some(k)
+            // Even a failed run may have changed something.
+            if trust is .None && a.brew.path != "" { brew_refresh(mut a) }
+            if ours { leave_brewed(mut a, ok) }
+        }
+        _ => {}
+    }
+    if a.tools.shown() { fill_tools(mut a, true) }
+    true
+}

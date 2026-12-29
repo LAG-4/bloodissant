@@ -1,0 +1,181 @@
+/// Programs run beside the app, Homebrew above all, and pages fetched from the web.
+namespace mac
+
+pub extern service Beside {
+    fn start(line: Obj, environment: Obj, apart: u64) -> u64 = "bl_start";
+    fn hear(run: u64, ms: i32, left: std.ffi.CStr) -> Obj = "bl_hear";
+    fn as_text(p: Obj) -> std.ffi.CStr = "bl_as_text";
+    fn left() -> std.ffi.CStr = "bl_left";
+    fn end(run: u64, now: u64) -> i32 = "bl_end";
+    fn take_turn() -> () = "bl_take_turn";
+    fn give_turn() -> () = "bl_give_turn";
+    fn set_stopping(on: u64) -> () = "bl_set_stopping";
+    fn stopping() -> u64 = "bl_stopping";
+    fn keep(s: Obj) -> () = "bl_keep";
+    fn kept() -> std.ffi.CStr = "bl_kept";
+    fn shell() -> std.ffi.CStr = "bl_login_shell";
+    fn fetch(url: Obj, agent: Obj, wait: f64, most_time: f64, most: u64, checked: u64, mut status: i64) -> Obj = "bl_fetch";
+    fn folders(target: Obj, list: Obj) -> u64 = "bl_watch_folders";
+    fn drops(window: Obj, target: Obj) -> () = "bl_take_drops";
+    fn free(p: std.ffi.CStr) -> () = "free";
+}
+
+fn c_words(s: str) -> Obj needs { Rt } { Rt.o(ns(s), Rt.sel(c"UTF8String")) }
+/// What a program printed and how it ended; -1 when it couldn't start or was stopped.
+pub struct Said { pub code: i32, pub words: str }
+/// How long a program may take: in all, and between two things it says. Zero is no limit.
+struct Patience { whole: f64 = 0.0, silence: f64 = 0.0, may_stop: bool = false }
+fn listen_to(path: str, args: Vec<str>, environment: str, apart: bool, p: Patience, each: Option<(Obj, str)>) -> Said needs { Rt, Beside } {
+    let line = path.clone()
+    for a in args { line.push("\u{1}$a") }
+    let run = Beside.start(c_words(line), c_words(environment), if apart { 1 } else { 0 })
+    if run == 0 { return Said { code: -1, words: "$path could not be started" } }
+    let left = Beside.left()
+    let began = up_seconds()
+    let last = began
+    let out = ""
+    let stop = false
+    while true {
+        let c = Beside.hear(run, 250, left)
+        if !c.ok() { break }
+        let pool = Rt.pool()
+        let part = Beside.as_text(c).to_str() ?? ""
+        Beside.free(Beside.as_text(c))
+        let now = up_seconds()
+        if part != "" {
+            last = now
+            out.push(part)
+            if each is .Some((target, lead)) { on_main(target, c"done:", ns("$lead$part")) }
+        }
+        Rt.drain(pool)
+        if p.whole > 0.0 && now - began > p.whole || p.silence > 0.0 && now - last > p.silence || p.may_stop && Beside.stopping() == 1 {
+            stop = true
+            break
+        }
+    }
+    Beside.free(left)
+    Said { code: Beside.end(run, if stop { 1 } else { 0 }), words: out }
+}
+/// This process's own environment, as `NAME=value` with \u{1} between.
+fn own_environment() -> str needs { Rt } {
+    let d = Rt.o(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"environment"))
+    let out: Vec<str> = []
+    for k in texts(Rt.o(d, Rt.sel(c"allKeys"))) { out.push("$k=${text(Rt.o_o(d, Rt.sel(c"objectForKey:"), ns(k)))}") }
+    std.text.join(out, "\u{1}")
+}
+pub fn login_shell() -> str needs { Beside } { Beside.shell().to_str() ?? "" }
+/// The environment for `brew`: this app's, with the proxies and Homebrew settings a terminal would have. Asks the login shell
+/// once, which can take seconds.
+fn brew_environment() -> str needs { Rt, Beside } {
+    let known = Beside.kept().to_str() ?? ""
+    if known != "" { return known.clone() }
+    let own = own_environment()
+    let shell = login_shell()
+    let mark = "__BLOODISSANT_ENVIRONMENT__"
+    let extra: Vec<(str, str)> = []
+    // An interactive shell reads every file a terminal's would. One that hands over to another program says nothing, so then a
+    // plain one is asked.
+    for both in [true, false] {
+        if shell == "" || !extra.is_empty() { break }
+        let args: Vec<str> = if both { ["-l", "-i"] } else { ["-l"] }
+        args.push("-c")
+        args.push("printf %s $mark; /usr/bin/env -0")
+        let s = listen_to(shell, args, "$own\u{1}BLOODISSANT_RESOLVING_ENVIRONMENT=1", true, Patience { whole: 10.0 }, .None)
+        if s.code != 0 || !s.words.contains(mark) { continue }
+        extra = core.brew.exports(s.words.replace("\u{2}", "\u{0}"), mark)
+        break
+    }
+    let lines: Vec<str> = []
+    for l in own.split("\u{1}") {
+        let replaced = false
+        for (k, _) in extra { if l.starts_with("$k=") { replaced = true } }
+        if !replaced { lines.push(l.clone()) }
+    }
+    for (k, v) in extra { lines.push("$k=$v") }
+    let all = std.text.join(lines, "\u{1}")
+    Beside.keep(c_words(all))
+    all
+}
+
+pub fn brew_path() -> str needs { Rt } {
+    for p in ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"] { if Rt.b_o(files(), Rt.sel(c"isExecutableFileAtPath:"), ns(p)) { return p.clone() } }
+    ""
+}
+/// Asks Homebrew something. It waits for its turn, and answers within half a minute.
+pub fn brew_ask(args: Vec<str>) -> Said needs { Rt, Beside } {
+    let brew = brew_path()
+    if brew == "" || args.is_empty() { return Said { code: -1, words: "" } }
+    Beside.take_turn()
+    let s = listen_to(brew, args, brew_environment(), false, Patience { whole: 30.0 }, .None)
+    Beside.give_turn()
+    s
+}
+/// Has Homebrew do something. What it prints goes to `done:` of the target as it comes, after `lead`. Downloads and copies are
+/// slow but never silent, so only a quarter of an hour of silence ends it.
+pub fn brew_do(args: Vec<str>, target: Obj, lead: str) -> Said needs { Rt, Beside } {
+    let brew = brew_path()
+    if brew == "" || args.is_empty() { return Said { code: -1, words: "" } }
+    Beside.take_turn()
+    let s = if Beside.stopping() == 1 { Said { code: -1, words: "" } } else { listen_to(brew, args, brew_environment(), false, Patience { silence: 900.0, may_stop: true }, .Some((target, lead.clone()))) }
+    Beside.give_turn()
+    s
+}
+pub fn brew_stop(on: bool) needs { Beside } { Beside.set_stopping(if on { 1 } else { 0 }) }
+/// Whether Homebrew stopped because it was told to.
+pub fn brew_stopped() -> bool needs { Beside } { Beside.stopping() == 1 }
+/// Hands a command to whichever terminal the person uses, without asking to control it.
+pub fn in_terminal(command: str) -> bool needs { Rt, Seal, Beside } {
+    let to = "${own_folder(0)}/bloodissant-${text(Rt.o(Rt.o(Rt.cls(c"NSUUID"), Rt.sel(c"UUID")), Rt.sel(c"UUIDString")))}"
+    let bytes = Rt.o_i(ns(core.brew.script(command, login_shell())), Rt.sel(c"dataUsingEncoding:"), 4)
+    let only_mine = Rt.o_oo(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithObject:forKey:"), boxed(0o700), ns("NSFilePosixPermissions"))
+    if !Rt.b_ooo(files(), Rt.sel(c"createFileAtPath:contents:attributes:"), ns(to), bytes, only_mine) { return false }
+    if Rt.b_o(workspace(), Rt.sel(c"openURL:"), file_url(to)) { return true }
+    let _ = Rt.b_oe(files(), Rt.sel(c"removeItemAtPath:error:"), ns(to), 0)
+    false
+}
+/// Whether a new terminal window finds `brew` by itself.
+pub fn brew_in_shell() -> bool needs { Rt, Beside } {
+    let shell = login_shell()
+    // Homebrew's own instructions now name the shell as well, so the whole line isn't asked for.
+    let line = "${core.brew.quote(brew_path())} shellenv"
+    for p in core.brew.shell_files(home(), shell) { if file_text(p).contains(line) { return true } }
+    false
+}
+pub fn file_text(path: str) -> str needs { Rt } { text(Rt.o_oie(Rt.cls(c"NSString"), Rt.sel(c"stringWithContentsOfFile:encoding:error:"), ns(path), 4, 0)) }
+
+/// A page as text. The status is 0 when nothing answered; the text is missing when the answer was refused.
+pub fn fetch(url: str, agent: str, wait: f64, most_time: f64, most: u64, checked: bool) -> (i64, Option<str>) needs { Rt, Beside } {
+    let status: i64 = 0
+    let p = Rt.pool()
+    let c = Beside.fetch(c_words(url), c_words(agent), wait, most_time, most, if checked { 1 } else { 0 }, mut status)
+    let out: Option<str> = .None
+    if c.ok() { out = try Beside.as_text(c).to_str() }
+    if c.ok() { Beside.free(Beside.as_text(c)) }
+    Rt.drain(p)
+    (status, out)
+}
+@c_fn("bl_allows")
+pub fn allows(url: std.ffi.CStr) -> bool { core.feeds.is_public(url.to_str() ?? "") }
+
+/// Tells the target's `renamed:` about apps being moved between these folders. An empty list stops it.
+pub fn watch_folders(target: Obj, list: Vec<str>) -> bool needs { Rt, Beside } {
+    let all: Vec<Obj> = []
+    for f in list { all.push(ns(f)) }
+    Beside.folders(target, if all.is_empty() { NIL } else { array(all) }) == 1
+}
+/// Files dropped on this window come to the target as the command `drop|path`.
+pub fn Settings.take_drops(s: Settings, target: Obj) needs { Beside } { Beside.drops(s.window, target) }
+/// A page kept in this app's caches folder and fetched again once it is `age` seconds old. An old copy is better than none.
+pub fn kept_page(name: str, url: str, age: f64) -> str needs { Rt, Beside, Dust } {
+    let folder = "${home()}/Library/Caches/io.github.lag-4.bloodissant"
+    let at = "$folder/$name"
+    let when = Dust.file(c_path(at), 4).to_f64()
+    if when > 0.0 && now_seconds() - when < age { return file_text(at) }
+    let (_, page) = fetch(url, "", 6.0, 8.0, 33554432, true)
+    if page is .Some(s) {
+        let _ = Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(folder), true, 0, 0)
+        let _ = Rt.b_oie(ns(s), Rt.sel(c"writeToFile:atomically:encoding:error:"), ns(at), 1, 4)
+        return s
+    }
+    file_text(at)
+}

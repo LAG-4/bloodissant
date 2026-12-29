@@ -1,0 +1,25 @@
+/// What apps publish about their own updates.
+namespace core.feeds
+
+/// An address on the open web: https, a name with a dot in it, no password, no part after `#`.
+pub fn is_public(url: str) -> bool {
+    if std.text.lower(url[0..std.num.min(url.len(), 8)].clone()) != "https://" { return false }
+    for i in 0..url.len() { if url.byte(i) <= ' ' || url.byte(i) >= 0x7f || url.byte(i) == '#' || url.byte(i) == '\\' { return false } }
+    let end: u64 = 8
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' { end += 1 }
+    let host = std.text.lower(url[8..end].clone())
+    let r: Option<u64> = try host.rfind(":")
+    if r is .Some(i) {
+        for k in i + 1..host.len() { if host.byte(k) < '0' || host.byte(k) > '9' { return false } }
+        host = host[0..i].clone()
+    }
+    if !host.contains(".") || host.ends_with(".local") || host.ends_with(".localhost") { return false }
+    let letters = false
+    for part in host.split(".") {
+        for i in 0..part.len() {
+            let b = part.byte(i)
+            if b >= 'a' && b <= 'z' { letters = true } else if !(b >= '0' && b <= '9' || b == '-') { return false }
+        }
+    }
+    letters && !host.starts_with(".") && !host.contains("..")
+}

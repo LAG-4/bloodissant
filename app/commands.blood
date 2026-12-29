@@ -24,6 +24,16 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             fill_tools(mut a, false)
         }
         "sweep" => sweep_command(mut a, f)
+        "leave" => leave_command(mut a, command, f)
+        "brew" => brew_command(mut a, command, f)
+        "reveal" => mac.reveal(command[7..command.len()])
+        // Return in a search field.
+        "find" => if f[1] == "brew" { brew_search(mut a) }
+        "drop" => {
+            let _ = take_leave(mut a, command[5..command.len()].clone(), "")
+            a.tool = room_of(REMOVE)
+            open_tools(mut a)
+        }
         "keys" => new_keys(mut a, f)
         "snip" => snippet_command(mut a, f)
         "login" => if !mac.set_at_login(!mac.at_login()) { a.note = "macOS didn't change the login item" }
@@ -132,6 +142,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
     if f[0] == "sweep" { return sweep_work(job, f) }
+    if f[0] == "leave" { return leave_work(mac.NIL, job, f) }
     if finder_work(f) is .Some(result) { return result }
     if extra_work(job, f) is .Some(result) { return result }
     if bar_work(job, f) is .Some(result) { return result }
@@ -195,7 +206,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
-    if sweep_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

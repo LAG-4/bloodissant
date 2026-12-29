@@ -54,7 +54,7 @@ pub fn consider(path: str) -> (Option<Goodbye>, str) needs { Rt, Dust, Seal } {
 fn is_there(g: Goodbye) -> bool needs { Rt, Dust, Seal } { Seal.straight(c_path(g.app)) == 1 && mark_of(g.app) == g.mark && mark_of(info_file(g.app)) == g.info && id_of(g.app) == g.id }
 
 /// Every app known to this Mac, by path, and which identifiers each carries, its extensions and helpers included.
-struct Roster { apps: Vec<str>, carries: Map<str, Vec<str>> }
+struct Roster { apps: Vec<str>, carries: Map<str, Vec<str>>, inner: Vec<Vec<str>> }
 /// Identifiers in small letters mapped to the apps that carry them.
 fn roster(ids: Vec<str>) -> Roster needs { Rt, Dust, Seal, Seek, Ev } {
     let seen: Map<str, bool> = Map.new()
@@ -80,14 +80,21 @@ fn roster(ids: Vec<str>) -> Roster needs { Rt, Dust, Seal, Seek, Ev } {
         lines.push("$real\n")
     }
     let carries: Map<str, Vec<str>> = Map.new()
-    for p in apps { carried(mut carries, p, p) }
+    let inner: Vec<Vec<str>> = []
+    for p in apps {
+        carried(mut carries, p, p)
+        inner.push([])
+    }
     let k: u64 = 0
     for p in walk_inside(lines) {
         // They come app by app, in the same order.
         while k < apps.len() && !p.starts_with("${apps[k]}/") { k += 1 }
-        if k < apps.len() { carried(mut carries, apps[k], p) }
+        if k < apps.len() {
+            carried(mut carries, apps[k], p)
+            inner[k].push(p.clone())
+        }
     }
-    Roster { apps, carries }
+    Roster { apps, carries, inner }
 }
 fn carried(mut m: Map<str, Vec<str>>, app: str, bundle: str) needs { Rt, Dust } {
     let id = id_of(bundle)
@@ -168,11 +175,11 @@ fn signed(path: str, check: bool) -> (str, Vec<str>) needs { Rt, Seal, Ev } {
     (team, groups)
 }
 /// The same for the app and everything it carries.
-fn signers(app: str, check: bool) -> (Vec<str>, Vec<str>) needs { Rt, Seal, Ev } {
+fn signers(app: str, inner: Vec<str>, check: bool) -> (Vec<str>, Vec<str>) needs { Rt, Seal, Ev } {
     let teams: Vec<str> = []
     let groups: Vec<str> = []
     let all: Vec<str> = [app.clone()]
-    for p in walk_inside("$app\n") { all.push(p.clone()) }
+    for p in inner { all.push(p.clone()) }
     for i in 0..all.len() {
         let (t, g) = signed(all[i], check)
         // A broken app speaks for nobody.
@@ -193,10 +200,11 @@ fn sealed(app: str) -> bool needs { Rt, Seal, Ev } {
 fn own_groups(all: Vec<str>, app: str, r: Roster) -> Vec<str> needs { Rt, Seal, Ev } {
     if all.is_empty() { return [] }
     let used: Vec<str> = []
-    for p in r.apps {
-        if p == app || p.starts_with("$app/") { continue }
-        let (_, g) = signers(p, false)
-        for x in g { if all.contains(x) { used.push(x.clone()) } }
+    for i in 0..r.apps.len() {
+        let p = r.apps[i]
+        if p == app || p.starts_with("$app/") || used.len() >= all.len() { continue }
+        let (_, g) = signers(p, r.inner[i], false)
+        for x in g { if all.contains(x) && !used.contains(x) { used.push(x.clone()) } }
     }
     let out: Vec<str> = []
     for g in all { if !used.contains(g) { out.push(g.clone()) } }
@@ -260,11 +268,11 @@ fn around(g: Goodbye, gone: bool) -> Vec<Trail> needs { Rt, Dust, Seal, Seek, Ev
     let ids = ids_in(g.app)
     // A copy somewhere else says nothing about files the installed one uses.
     let claims = gone || in_apps(g.app)
-    let r = if claims { roster(ids) } else { Roster { apps: [], carries: Map.new() } }
+    let r = if claims { roster(ids) } else { Roster { apps: [], carries: Map.new(), inner: [] } }
     claims = claims && r.alone(g.id, g.app)
     let mine: Vec<str> = []
     if claims { for i in ids { if r.alone(i, g.app) { mine.push(i.clone()) } } }
-    let (teams, groups) = signers(g.app, true)
+    let (teams, groups) = signers(g.app, walk_inside("${g.app}\n"), true)
     let own = if claims { own_groups(groups, g.app, r) } else { [] }
     let info = info_of(g.app)
     let names: Vec<str> = [text(Rt.o_o(files(), Rt.sel(c"displayNameAtPath:"), ns(g.app))), leaf(g.app), word_in(info, "CFBundleName"), word_in(info, "CFBundleDisplayName")]
@@ -286,7 +294,9 @@ fn around(g: Goodbye, gone: bool) -> Vec<Trail> needs { Rt, Dust, Seal, Seek, Ev
         if !f.states { continue }
         for n in all {
             if taken.contains(n.name) { continue }
-            // Named after another app, or by a number: only what it states inside counts.
+            // One named after an app is that app's. macOS asks its privacy service about each one that is opened, which takes
+            // long, so only those named by a number are.
+            if core.trace.is_id(n.name) && !core.trace.has_uuid(n.name) { continue }
             let id = word_in(plist_at("${f.path}/${n.name}/.com.apple.containermanagerd.metadata.plist"), "MCMMetadataIdentifier")
             if id == "" { continue }
             let sure = core.trace.matches_owner(id, here)
@@ -376,7 +386,7 @@ pub fn say_goodbye(g: Goodbye, brewed: bool) -> Gone needs { Rt, Dust, Seal, See
     let now = if there { ids_in(g.app) } else { [] }
     let groups: Vec<str> = []
     if there {
-        let (_, x) = signers(g.app, true)
+        let (_, x) = signers(g.app, walk_inside("${g.app}\n"), true)
         groups = x
     }
     let shared: Vec<str> = []
@@ -439,4 +449,22 @@ pub fn last_opened(path: str) -> f64 needs { Rt, Seek, Ev } {
     if d.ok() { Ev.release(d) }
     Ev.release(i)
     t
+}
+/// Whether this app may look inside a folder.
+pub fn can_read(folder: str) -> bool needs { Rt } { Rt.o_oe(files(), Rt.sel(c"contentsOfDirectoryAtPath:error:"), ns(folder), 0).ok() }
+/// An app just moved to the Trash by hand in the Finder was the only copy, and isn't running.
+pub fn was_last_copy(from: str, to: str, file: u64) -> bool needs { Rt, Dust, Seal } {
+    let front = Rt.o(Rt.o(workspace(), Rt.sel(c"frontmostApplication")), Rt.sel(c"bundleIdentifier"))
+    if text(front) != "com.apple.finder" || !is_gone(from) || !to.starts_with("${home()}/.Trash/") { return false }
+    let (g, _) = consider(to)
+    let app = if g is .Some(x) { x } else { return false }
+    if !app.mark.ends_with("/$file") || count(Rt.o_o(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationsWithBundleIdentifier:"), ns(app.id))) > 0 { return false }
+    let all = Rt.o_o(workspace(), Rt.sel(c"URLsForApplicationsWithBundleIdentifier:"), ns(app.id))
+    for i in 0..count(all) {
+        let p = text(Rt.o(at(all, i), Rt.sel(c"path")))
+        // macOS may still remember another app's old place.
+        if p.starts_with("${home()}/.Trash/") || is_gone(p) || std.text.lower(id_of(p)) != std.text.lower(app.id) { continue }
+        return false
+    }
+    true
 }

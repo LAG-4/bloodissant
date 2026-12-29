@@ -84,6 +84,7 @@ fn bar(mut a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
         return out
     }
     for q in named { out.push(q.clone()) }
+    for o in remove_offers(a, typed) { out.push(o.clone()) }
     let ending = ends(typed)
     if !ending.is_empty() {
         for o in ending { out.push(o.clone()) }

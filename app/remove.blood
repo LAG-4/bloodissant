@@ -1,0 +1,411 @@
+/// Removing apps: picking one, looking through what it left, and moving that to the Trash.
+namespace app
+
+const REMOVE: str = "Remove apps"
+const WATCH_TRASH: str = "uninstallerWatchesTrash"
+const IN_PANEL: str = "uninstallerCommandBarEnabled"
+
+struct Leaving {
+    /// Counts apps looked at, so what is found for an old one is ignored.
+    turn: u64 = 0
+    phase: Leave = .Picking
+    all: Vec<mac.Resident> = []
+    listed: bool = false
+    sort: str = "name"
+    typed: str = ""
+    more: bool = false
+    /// Why the last app that was chosen stays.
+    refused: str = ""
+    app: Option<mac.Goodbye> = .None
+    /// Where it was before it went to the Trash by hand.
+    from: str = ""
+    /// What Homebrew says about it: asked, or whose it is.
+    asked: Asked = .Waiting
+    title: str = ""
+    looked: bool = false
+    open: Vec<str> = []
+    freed: i64 = 0
+    stayed: Vec<str> = []
+    moves: core.trace.Moves = core.trace.Moves {}
+    watching: bool = false
+}
+@derive(Copy, Eq)
+enum Leave { Picking, Looking, Ready, Moving, Done }
+@derive(Copy, Eq)
+enum Asked { Waiting, Nobody, Brew, Unsure }
+
+struct Pile { group: str, title: str, symbol: str, tint: str }
+fn piles() -> Vec<Pile> {
+    [
+        Pile { group: "app", title: "The app", symbol: "app.fill", tint: "blue" }
+        Pile { group: "support", title: "Its files", symbol: "folder.fill", tint: "blue" }
+        Pile { group: "caches", title: "Caches", symbol: "shippingbox.fill", tint: "teal" }
+        Pile { group: "preferences", title: "Settings", symbol: "slider.horizontal.3", tint: "gray" }
+        Pile { group: "containers", title: "Containers", symbol: "square.stack.3d.up.fill", tint: "purple" }
+        Pile { group: "logs", title: "Logs", symbol: "text.alignleft", tint: "teal" }
+        Pile { group: "state", title: "Windows it had open", symbol: "macwindow", tint: "indigo" }
+        Pile { group: "other", title: "Elsewhere", symbol: "puzzlepiece.fill", tint: "orange" }
+    ]
+}
+
+fn fill_remove(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    match a.leave.phase {
+        .Picking => {
+            fill_apps(mut p, mut a)
+            ("", [])
+        }
+        .Looking | .Moving => {
+            if a.leave.app is .Some(g) { p.item([mac.file_icon(g.app, 40.0), mac.spinner()], g.name, if a.leave.phase == .Moving { if a.leave.asked == .Brew { "Homebrew is removing it" } else { "Moving to the Trash" } } else { "Looking for everything it left" }, [], 0.0) }
+            ("", if a.leave.phase == .Moving { [] } else { [mac.button(t, "leave|back", "Cancel")] })
+        }
+        .Ready => fill_found(mut p, a)
+        .Done => {
+            let l = a.leave
+            let all_gone = l.stayed.is_empty()
+            let name = if l.app is .Some(g) { g.name.clone() } else { "The app" }
+            p.item([mac.view_of(mac.tile(if all_gone { "checkmark" } else { "exclamationmark" }, if all_gone { "green" } else { "orange" }, 28.0), 28.0)], if l.freed == 0 && !all_gone { "Nothing was moved" } else { "$name: ${mac.size_text(l.freed)} is out of the way" }, if all_gone { "It's in the Trash, so you can still take things back." } else { "${count_words(l.stayed.len(), "item")} stayed" }, [], 0.0)
+            let locked = false
+            for i in 0..l.stayed.len() {
+                let s = l.stayed[i]
+                if s.contains("/Containers/") || s.contains("/Group Containers/") || s.contains("/Application Scripts/") { locked = true }
+                p.item([mac.file_icon(s, 22.0)], core.files.name(s), core.files.folder(s, mac.home()), [mac.sign(t, "reveal|$s", "magnifyingglass", "Show in the Finder")], 28.0)
+            }
+            if locked {
+                p.note("macOS keeps those from other apps. With Full Disk Access they can go too.")
+                p.row("Full Disk Access", [mac.button(t, "open|x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles", "Open Settings")], false)
+            }
+            ("", [mac.main_button(t, "leave|back", "Remove another app", true)])
+        }
+    }
+}
+fn fill_apps(mut p: mac.Page, mut a: App) needs { mac.Mac } {
+    let t = a.target
+    if !a.leave.listed {
+        a.leave.listed = true
+        send(a, "leave|list")
+    }
+    let l = a.leave
+    if l.refused != "" { p.item([mac.view_of(mac.tile("hand.raised.fill", "orange", 26.0), 26.0)], l.refused, "", [], 0.0) }
+    p.end()
+    p.bar([mac.finder_field(t, "find|leave", l.typed, "Search apps, or drop one here", 330.0), mac.popup(t, [("By name", "leave|sort|name", l.sort == "name"), ("By size", "leave|sort|size", l.sort == "size"), ("Unused longest", "leave|sort|used", l.sort == "used")], 140.0)])
+    let rows: Vec<mac.Resident> = []
+    let typed = core.search.normal(l.typed)
+    for r in l.all { if typed == "" || core.search.normal(r.name).contains(typed) { rows.push(r.clone()) } }
+    match l.sort {
+        "size" => rows.sort_by({ x, y => y.size.cmp(x.size) })
+        // Never opened comes first.
+        "used" => rows.sort_by({ x, y => x.used.to_i64().cmp(y.used.to_i64()) })
+        _ => {}
+    }
+    if l.all.is_empty() { p.item([mac.spinner()], "Listing your apps", "", [], 0.0) } else if rows.is_empty() {
+        p.note("No app here has that name. Apps that belong to macOS, or that other apps need, aren't listed.")
+    }
+    let most: u64 = if l.more { rows.len() } else { 60 }
+    for i in 0..std.num.min(rows.len(), most) {
+        let r = rows[i]
+        let size = if r.size > 0 { mac.status(mac.size_text(r.size), "dim") } else { mac.status("", "dim") }
+        p.item([mac.file_icon(r.path, 30.0)], r.name, if r.used > 0.0 { "Last opened ${mac.date_text(r.used)}" } else if r.size == 0 { "" } else { "Not opened yet" }, [size, mac.symbol_view("chevron.right")], 0.0)
+        p.press(t, "leave|pick|${r.path}", "Remove ${r.name}")
+    }
+    if rows.len() > most { p.item([], "${rows.len() - most} more", "", [mac.button(t, "leave|more", "Show all")], 0.0) }
+    p.heading("Also ask")
+    p.row("When I put an app in the Trash", [mac.switch_(t, "toggle|$WATCH_TRASH", core.settings.on(WATCH_TRASH), "When I put an app in the Trash")], false)
+    if core.settings.on(WATCH_TRASH) && !a.leave.watching {
+        p.row("macOS hides the Trash until you allow it", [mac.button(t, "open|x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles", "Open Settings")], true)
+    }
+    p.row("When I type “remove” in the search panel", [mac.switch_(t, "toggle|$IN_PANEL", core.settings.on(IN_PANEL), "When I type remove in the search panel")], false)
+}
+fn fill_found(mut p: mac.Page, a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    let l = a.leave
+    let g = if l.app is .Some(g) { g } else { return ("", []) }
+    let all: i64 = 0
+    let chosen: i64 = 0
+    let on: u64 = 0
+    let whole = false
+    for f in g.trail {
+        all += f.size
+        if f.on {
+            chosen += f.size
+            on += 1
+            if f.group == "app" { whole = true }
+        }
+    }
+    p.item([mac.file_icon(g.app, 40.0)], g.name, g.id, [mac.status(mac.size_text(all), "")], 0.0)
+    if l.asked == .Brew { p.item([mac.view_of(mac.tile("mug.fill", "orange", 26.0), 26.0)], "Homebrew installed this", "It will be asked to remove the app, so its list stays right.", [], 0.0) }
+    if l.asked == .Unsure { p.item([mac.view_of(mac.tile("exclamationmark", "orange", 26.0), 26.0)], "Homebrew didn't say whether this is one of its apps", "Until it does, nothing is removed.", [mac.button(t, "leave|ask", "Ask again")], 0.0) }
+    p.end()
+    if g.trail.is_empty() { p.note("It left nothing behind.") }
+    for k in piles() {
+        let n: u64 = 0
+        let size: i64 = 0
+        for f in g.trail { if f.group == k.group {
+            n += 1
+            size += f.size
+        } }
+        if n == 0 { continue }
+        p.item([mac.view_of(mac.tile(k.symbol, k.tint, 22.0), 22.0)], k.title, "", [mac.status(mac.size_text(size), "")], 0.0)
+        for i in 0..g.trail.len() {
+            let f = g.trail[i]
+            if f.group != k.group { continue }
+            let at = core.files.folder(f.path, mac.home())
+            p.item([mac.tick(t, "leave|tick|$i", if f.on { 1 } else { 0 }, core.files.name(f.path)), mac.file_icon(f.path, 22.0)], core.files.name(f.path), if f.sure { at } else { "Maybe another app's  ·  $at" }, [mac.status(mac.size_text(f.size), "dim"), mac.sign(t, "leave|show|$i", "magnifyingglass", "Show in the Finder")], 0.0)
+        }
+    }
+    let busy = l.asked == .Brew && whole && a.brew.busy()
+    let words = if l.asked == .Brew && whole { "Remove with Homebrew" } else { "Move to Trash" }
+    ("$on of ${g.trail.len()} chosen, ${mac.size_text(chosen)}", [mac.button(t, "leave|all", if on == g.trail.len() { "Choose none" } else { "Choose all" }), mac.button(t, "leave|back", "Cancel"), mac.main_button(t, "leave|take", words, on > 0 && l.asked != .Unsure && !busy)])
+}
+
+/// Looks at an app. `from` is where it was, for one that is in the Trash already.
+fn take_leave(mut a: App, path: str, from: str) -> bool needs { mac.Mac } {
+    if a.leave.phase == .Moving { return false }
+    let (g, why) = mac.consider(path)
+    a.leave.refused = why
+    let app = if g is .Some(x) { x } else {
+        a.leave.phase = .Picking
+        return false
+    }
+    // Only one search runs at a time.
+    if a.sweep.phase == .Looking { a.sweep.phase = .Idle }
+    a.leave.turn += 1
+    a.leave.phase = .Looking
+    a.leave.from = from.clone()
+    a.leave.asked = .Waiting
+    a.leave.looked = false
+    a.leave.stayed = []
+    a.leave.freed = 0
+    mac.stop_searches(a.leave.turn + LEAVES)
+    // Homebrew takes about as long to answer as the search, so both start now.
+    send(a, "leave|look|${a.leave.turn}|${if from == "" { "0" } else { "1" }}|${std.json.encode(app)}")
+    send(a, "leave|whose|${a.leave.turn}|${if from == "" { app.app.clone() } else { from.clone() }}")
+    a.leave.app = .Some(app)
+    true
+}
+/// Keeps these searches' numbers apart from the cleaner's.
+const LEAVES: u64 = 1000000
+
+fn leave_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    match f[1] {
+        "sort" => { a.leave.sort = f[2].clone() }
+        "more" => { a.leave.more = true }
+        "pick" => { let _ = take_leave(mut a, command[11..command.len()].clone(), "") }
+        "back" => {
+            if a.leave.phase == .Done { a.leave.listed = false }
+            a.leave.turn += 1
+            mac.stop_searches(a.leave.turn + LEAVES)
+            a.leave.phase = .Picking
+            a.leave.app = .None
+            a.leave.refused = ""
+        }
+        "ask" => if a.leave.app is .Some(g) {
+            a.leave.asked = .Waiting
+            a.leave.phase = .Looking
+            send(a, "leave|whose|${a.leave.turn}|${if a.leave.from == "" { g.app.clone() } else { a.leave.from.clone() }}")
+        }
+        "tick" | "all" | "show" => {
+            let g = if a.leave.app is .Some(g) { g.clone() } else { return }
+            if f[1] == "all" {
+                let every = true
+                for x in g.trail { if !x.on { every = false } }
+                for i in 0..g.trail.len() { g.trail[i].on = !every }
+            } else {
+                let i = number(f[2]).to_u64()
+                if i >= g.trail.len() { return }
+                if f[1] == "show" { mac.reveal(g.trail[i].path) } else { g.trail[i].on = !g.trail[i].on }
+            }
+            a.leave.app = .Some(g)
+        }
+        "take" => {
+            if a.leave.phase != .Ready || a.leave.asked == .Unsure { return }
+            let g = if a.leave.app is .Some(g) { g.clone() } else { return }
+            let left: Vec<mac.Trail> = []
+            let whole = false
+            for x in g.trail { if x.on {
+                left.push(x.clone())
+                if x.group == "app" { whole = true }
+            } }
+            g.trail = left
+            if g.trail.is_empty() { return }
+            if a.leave.asked == .Brew && whole {
+                if a.brew.busy() { return }
+                a.leave.phase = .Moving
+                let (cask, title) = (g.cask.clone(), a.leave.title.clone())
+                a.leave.app = .Some(g)
+                brew_start(mut a, "uninstall", true, cask, title)
+                return
+            }
+            a.leave.phase = .Moving
+            send(a, "leave|take|${a.leave.turn}|0|${std.json.encode(g)}")
+        }
+        _ => {}
+    }
+}
+/// Homebrew has finished with the app; now the rest of its files.
+fn leave_brewed(mut a: App, ok: bool) needs { mac.Mac } {
+    if a.leave.phase != .Moving { return }
+    let g = if a.leave.app is .Some(g) { g } else { return }
+    if ok { send(a, "leave|take|${a.leave.turn}|1|${std.json.encode(g)}") } else {
+        // Everything is still there; look again, since some of it may not be.
+        let path = g.app.clone()
+        a.leave.phase = .Picking
+        if take_leave(mut a, path, "") { a.leave.refused = "" }
+    }
+}
+
+fn leave_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
+    match f[1] {
+        "list" => {
+            let all = mac.residents()
+            mac.on_main(target, c"done:", mac.ns("leave|listed|${std.json.encode(all)}"))
+            // A few at a time, so the page fills up as they are measured.
+            let some: Vec<mac.Resident> = []
+            for r in all {
+                some.push(mac.Resident { path: r.path.clone(), name: r.name.clone(), size: std.num.max(mac.room(r.path), 1), used: mac.last_opened(r.path) })
+                if some.len() == 12 { mac.on_main(target, c"done:", mac.ns("leave|sized|${std.json.encode(std.mem.replace(mut some, []))}")) }
+            }
+            "leave|sized|${std.json.encode(some)}"
+        }
+        "look" => {
+            let read: Option<mac.Goodbye> = try std.json.decode<mac.Goodbye>(job[14 + f[2].len()..job.len()])
+            let g = if read is .Some(g) { g } else { return "" }
+            "leave|found|${f[2]}|${std.json.encode(mac.look_around(g, f[3] == "1"))}"
+        }
+        "whose" => {
+            if mac.brew_path() == "" { return "leave|owner|${f[2]}|nobody||" }
+            let s = mac.brew_ask(core.brew.arguments("list", true, ""))
+            let all: Option<Vec<core.brew.Cask>> = if s.code == 0 { core.brew.casks(s.words) } else { .None }
+            let who: core.brew.Owner = if all is .Some(l) { core.brew.owner(job[13 + f[2].len()..job.len()].clone(), l) } else { .Unsure }
+            match who { .Nobody => "leave|owner|${f[2]}|nobody||", .Unsure => "leave|owner|${f[2]}|unsure||", .By(c) => "leave|owner|${f[2]}|brew|${c.name}|${c.title}" }
+        }
+        "take" => {
+            let read: Option<mac.Goodbye> = try std.json.decode<mac.Goodbye>(job[14 + f[2].len()..job.len()])
+            let g = if read is .Some(g) { g } else { return "" }
+            "leave|gone|${f[2]}|${std.json.encode(mac.say_goodbye(g, f[3] == "1"))}"
+        }
+        // Prints what belongs to an app, for checking.
+        "about" => {
+            let (g, why) = mac.consider(job[12..job.len()].clone())
+            let app = if g is .Some(x) { x } else { return why }
+            let out = ""
+            for t in mac.look_around(app, false) { out.push("${t.group}\t${t.size}\t${if t.sure { "1" } else { "0" }}\t${if t.on { "1" } else { "0" }}\t${t.path}\n") }
+            out
+        }
+        _ => ""
+    }
+}
+fn leave_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("leave|") { return false }
+    let f = result.split("|")
+    match f[1] {
+        "listed" => {
+            let read: Option<Vec<mac.Resident>> = try std.json.decode<Vec<mac.Resident>>(result[13..result.len()])
+            let old = std.mem.replace(mut a.leave.all, read ?? [])
+            for i in 0..a.leave.all.len() { for o in old { if o.path == a.leave.all[i].path { a.leave.all[i] = o.clone() } } }
+        }
+        "sized" => {
+            let read: Option<Vec<mac.Resident>> = try std.json.decode<Vec<mac.Resident>>(result[12..result.len()])
+            for r in read ?? [] { for i in 0..a.leave.all.len() { if a.leave.all[i].path == r.path { a.leave.all[i] = r.clone() } } }
+        }
+        _ => {
+            if number(f[2]).to_u64() != a.leave.turn { return true }
+            match f[1] {
+                "found" => {
+                    let read: Option<Vec<mac.Trail>> = try std.json.decode<Vec<mac.Trail>>(result[13 + f[2].len()..result.len()])
+                    if a.leave.app is .Some(g) {
+                        let h = g.clone()
+                        h.trail = read ?? []
+                        a.leave.app = .Some(h)
+                    }
+                    a.leave.looked = true
+                }
+                "owner" => {
+                    a.leave.asked = match f[3] { "brew" => .Brew, "nobody" => .Nobody, _ => .Unsure }
+                    a.leave.title = f[5].clone()
+                    if a.leave.app is .Some(g) {
+                        let h = g.clone()
+                        h.cask = f[4].clone()
+                        a.leave.app = .Some(h)
+                    }
+                }
+                "gone" => {
+                    let read: Option<mac.Gone> = try std.json.decode<mac.Gone>(result[12 + f[2].len()..result.len()])
+                    let g = read ?? mac.Gone {}
+                    a.leave.freed = g.freed
+                    a.leave.stayed = g.stayed
+                    a.leave.phase = .Done
+                }
+                _ => {}
+            }
+            if a.leave.phase == .Looking && a.leave.looked && a.leave.asked != .Waiting {
+                // Homebrew removes its own apps from the Trash itself, so there is nothing to offer.
+                if a.leave.from != "" && a.leave.asked != .Nobody {
+                    a.leave.phase = .Picking
+                    a.leave.app = .None
+                } else { a.leave.phase = .Ready }
+            }
+        }
+    }
+    if a.tools.shown() { fill_tools(mut a, f[1] != "gone" && f[1] != "found") }
+    true
+}
+
+/// Watches the Applications folders and the Trash while that is wanted and allowed.
+fn sync_trash(mut a: App) needs { mac.Mac } {
+    let want = core.settings.on(WATCH_TRASH) && a.here
+    if want == a.leave.watching { return }
+    a.leave.moves = core.trace.Moves {}
+    let bin = "${mac.home()}/.Trash"
+    a.leave.watching = want && mac.can_read(bin) && mac.watch_folders(a.target, ["/Applications", "${mac.home()}/Applications", bin])
+    if !a.leave.watching { let _ = mac.watch_folders(a.target, []) }
+}
+/// Something was renamed: `path`, its file number and the order macOS saw it in.
+fn renamed(mut a: App, words: str) needs { mac.Mac } {
+    if words == "" {
+        a.leave.moves = core.trace.Moves {}
+        return
+    }
+    let f = words.split("\u{1}")
+    let moved = a.leave.moves.take(f[0].clone(), number(f[1]).to_u64(), number(f[2]).to_u64(), mac.home())
+    let from = if moved is .Some(m) { m } else { return }
+    let to = f[0].clone()
+    if a.leave.phase != .Picking && a.leave.phase != .Done || a.brew.busy() || !mac.was_last_copy(from, to, number(f[1]).to_u64()) { return }
+    if take_leave(mut a, to, from) {
+        a.tool = room_of(REMOVE)
+        open_tools(mut a)
+    }
+}
+fn room_of(title: str) -> u64 {
+    let all = rooms()
+    for i in 0..all.len() { if all[i].title == title { return i } }
+    0
+}
+/// "remove zed" in the search panel.
+fn remove_offers(a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
+    let q = core.search.normal(typed)
+    let rest = ""
+    for w in ["remove ", "uninstall "] { if q.starts_with(w) { rest = q[w.len()..q.len()].clone() } }
+    if rest == "" || !core.settings.on(IN_PANEL) { return [] }
+    let out: Vec<mac.Offer> = []
+    for o in ranked(a.apps, rest) { if !o.path.starts_with("/System/") && out.len() < 8 { out.push(mac.Offer { title: "Remove ${o.title}", detail: "", path: o.path.clone(), command: "drop|${o.path}" }) } }
+    out
+}
+/// Letters typed in one of the Tools window's search fields.
+fn find_typed(mut a: App, what: str, words: str) needs { mac.Mac } {
+    match what {
+        "find|leave" => { a.leave.typed = words.clone() }
+        "find|brew" => {
+            a.brew.typed = words.clone()
+            // An old answer doesn't belong to new words.
+            if a.brew.sought != "" {
+                a.brew.turn += 1
+                a.brew.sought = ""
+                a.brew.seeking = false
+                a.brew.found = []
+            }
+        }
+        _ => {}
+    }
+    fill_tools(mut a, false)
+}

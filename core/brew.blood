@@ -243,7 +243,7 @@ pub fn packages(output: str) -> Option<Vec<Package>> {
 }
 
 /// What can be updated: the package's `id`, the version it would get, those it has now, and whether it is held back.
-@derive(Eq)
+@derive(std.Json, Eq)
 pub struct Newer { pub id: str, pub next: str, pub here: str, pub pinned: bool }
 pub fn newer(output: str) -> Option<Vec<Newer>> {
     let (all, alone) = answer(output)

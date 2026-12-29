@@ -44,12 +44,16 @@ fn group_title(g: str) -> str {
 fn rooms() -> Vec<Tab> {
     [
         Tab { title: CLEAN, symbol: "sparkles", tint: "teal" }
+        Tab { title: REMOVE, symbol: "trash.fill", tint: "red" }
+        Tab { title: BREW, symbol: "mug.fill", tint: "orange" }
     ]
 }
 const CLEAN: str = "Clean up"
 
 fn open_tools(mut a: App) needs { mac.Mac } {
+    let fresh = !a.tools.shown()
     a.tools.open("Bloodissant Tools")
+    if fresh { a.tools.take_drops(a.target) }
     fill_tools(mut a, false)
     a.tools.front()
 }
@@ -60,9 +64,13 @@ fn fill_tools(mut a: App, keep: bool) needs { mac.Mac } {
     a.tools.list(a.target, rows, a.tool)
     let p = mac.page(mac.PAGE_W, a.target)
     p.title(all[a.tool].title)
-    let under: (str, Vec<(mac.Obj, f64, f64)>) = match all[a.tool].title { _ => fill_clean(mut p, a) }
+    let under: (str, Vec<(mac.Obj, f64, f64)>) = if all[a.tool].title == REMOVE { fill_remove(mut p, mut a) } else if all[a.tool].title == BREW { fill_brew(mut p, mut a) } else { fill_clean(mut p, a) }
     a.tools.under(a.target, under.0, under.1)
+    let (typing, unfinished) = a.tools.typing()
+    // A letter that is still being put together would be lost.
+    if unfinished { return }
     a.tools.fill(move p, keep)
+    if typing != "" { a.tools.type_at(typing) }
 }
 
 fn chosen_size(s: Sweep) -> i64 {
@@ -193,6 +201,7 @@ fn fill_schedule(mut p: mac.Page, a: App) needs { mac.Mac } {
 fn sweep_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
     match f[1] {
         "look" => {
+            if a.leave.phase == .Looking { a.leave.phase = .Picking }
             a.sweep.turn += 1
             a.sweep.phase = .Looking
             a.sweep.at = ""

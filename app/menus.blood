@@ -49,7 +49,8 @@ fn fill_menu(a: App) needs { mac.Mac } {
     let _ = mac.menu_item(m, "Pick a color", a.target, "color", false)
     for t in [APPS, PROCESSES, PORTS] { add_sub(m, t, a.target) }
     mac.menu_line(m)
-    let _ = mac.menu_item(m, "Clean up…", a.target, "box|0", false)
+    let all = rooms()
+    for i in 0..all.len() { let _ = mac.menu_item(m, "${all[i].title}…", a.target, "box|$i", false) }
     mac.menu_line(m)
     let _ = mac.menu_item(m, "Settings…", a.target, "settings", false)
     let _ = mac.menu_item(m, "Quit Bloodissant", a.target, "quit", false)

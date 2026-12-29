@@ -174,58 +174,72 @@ void bl_notify(void *center, void *request) {
     ((void (*)(void *, void *, void *, void *))objc_msgSend)(center, sel_registerName("addNotificationRequest:withCompletionHandler:"), request, (void *)^(void *error) {});
 }
 
-// Programs an app carries: extensions, services and login items. Takes and returns paths, one per line.
-static void inside(int dir, const char *path, int depth, int *left, char **out, size_t *used, size_t *room) {
-    DIR *d = fdopendir(dir);
-    if (!d) { close(dir); return; }
-    for (struct dirent *e; *left > 0 && (e = readdir(d));) {
+// Programs an app carries: extensions, services and login items. Takes and returns paths, one per line, app by app. Big
+// apps hold most of the folders, so the work is shared out by folder and not by app.
+#include <pthread.h>
+struct bag { pthread_mutex_t lock; char *out; size_t used, room; int left; };
+static void put(struct bag *b, const char *path, size_t n) {
+    pthread_mutex_lock(&b->lock);
+    if (b->left > 0 && b->used + n + 2 > b->room) {
+        char *more = realloc(b->out, (b->room + n) * 2 + 2);
+        if (more) { b->out = more; b->room = (b->room + n) * 2 + 2; }
+    }
+    if (b->left > 0 && b->used + n + 2 <= b->room) {
+        memcpy(b->out + b->used, path, n);
+        b->out[b->used + n] = '\n';
+        b->used += n + 1;
+        b->out[b->used] = 0;
+        b->left--;
+    }
+    pthread_mutex_unlock(&b->lock);
+}
+// Takes over `path`.
+static void inside(char *path, int depth, struct bag *b, dispatch_group_t all, dispatch_queue_t on) {
+    int fd = b->left > 0 ? open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    DIR *d = fd >= 0 ? fdopendir(fd) : 0;
+    if (!d && fd >= 0) close(fd);
+    size_t a = strlen(path);
+    for (struct dirent *e; d && (e = readdir(d));) {
         if (e->d_type != DT_DIR || e->d_name[0] == '.') continue;
-        size_t a = strlen(path), b = strlen(e->d_name);
-        char *next = malloc(a + b + 2);
+        const char *dot = strrchr(e->d_name, '.');
+        // Translations and the headers apps are built from hold no programs of this app's.
+        if (dot && (!strcmp(dot, ".lproj") || !strcmp(dot, ".sdk"))) continue;
+        size_t n = a + 1 + strlen(e->d_name);
+        char *next = malloc(n + 1);
         if (!next) break;
         memcpy(next, path, a);
         next[a] = '/';
-        memcpy(next + a + 1, e->d_name, b + 1);
-        const char *dot = strrchr(e->d_name, '.');
-        int login = dot && !strcasecmp(dot, ".app") && strstr(next, "/Contents/Library/LoginItems/");
-        if (dot && (login || !strcasecmp(dot, ".appex") || !strcasecmp(dot, ".xpc"))) {
-            size_t n = a + b + 2;
-            if (*used + n + 1 > *room) {
-                char *more = realloc(*out, (*room + n) * 2);
-                if (more) { *out = more; *room = (*room + n) * 2; }
-            }
-            if (*used + n + 1 <= *room) {
-                memcpy(*out + *used, next, n - 1);
-                (*out)[*used + n - 1] = '\n';
-                *used += n;
-                (*out)[*used] = 0;
-                --*left;
-            }
-        }
-        int fd = depth < 24 ? openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-        if (fd >= 0) inside(fd, next, depth + 1, left, out, used, room);
-        free(next);
+        strcpy(next + a + 1, e->d_name);
+        if (dot && (!strcasecmp(dot, ".appex") || !strcasecmp(dot, ".xpc") || (!strcasecmp(dot, ".app") && strstr(next, "/Contents/Library/LoginItems/")))) put(b, next, n);
+        if (depth >= 24) free(next); else if (depth < 6) dispatch_group_async(all, on, ^{ inside(next, depth + 1, b, all, on); }); else inside(next, depth + 1, b, all, on);
     }
-    closedir(d);
+    if (d) closedir(d);
+    free(path);
 }
 char *bl_inside(const char *apps) {
-    size_t count = 0;
+    size_t count = 0, k = 0, size = 1;
     for (const char *p = apps; p && *p; p++) if (*p == '\n') count++;
-    char **found = calloc(count + 1, sizeof *found), *list = strdup(apps ? apps : "");
-    char **each = calloc(count + 1, sizeof *each);
-    size_t k = 0;
-    for (char *save = 0, *p = list ? strtok_r(list, "\n", &save) : 0; p && each && k <= count; p = strtok_r(0, "\n", &save)) each[k++] = p;
-    if (found && each) dispatch_apply(k, DISPATCH_APPLY_AUTO, ^(size_t i) {
-        int left = 256, fd = open(each[i], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        size_t used = 0, room = 0;
-        if (fd >= 0) inside(fd, each[i], 0, &left, &found[i], &used, &room);
-    });
-    size_t all = 1;
-    for (size_t i = 0; found && i < k; i++) if (found[i]) all += strlen(found[i]);
-    char *out = calloc(all, 1), *at = out;
-    for (size_t i = 0; found && i < k; i++) if (found[i]) { if (at) at = stpcpy(at, found[i]); free(found[i]); }
-    free(found);
-    free(each);
+    char *list = strdup(apps ? apps : "");
+    struct bag *bags = calloc(count + 1, sizeof *bags);
+    dispatch_group_t all = dispatch_group_create();
+    dispatch_queue_t on = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
+    for (char *save = 0, *p = list ? strtok_r(list, "\n", &save) : 0; p && bags && k <= count; p = strtok_r(0, "\n", &save)) {
+        struct bag *b = &bags[k++];
+        pthread_mutex_init(&b->lock, 0);
+        b->left = 256;
+        char *path = strdup(p);
+        if (path) dispatch_group_async(all, on, ^{ inside(path, 0, b, all, on); });
+    }
+    dispatch_group_wait(all, DISPATCH_TIME_FOREVER);
+    dispatch_release(all);
+    for (size_t i = 0; i < k; i++) size += bags[i].used;
+    char *out = calloc(size, 1), *at = out;
+    for (size_t i = 0; i < k; i++) {
+        if (at && bags[i].out) at = stpcpy(at, bags[i].out);
+        free(bags[i].out);
+        pthread_mutex_destroy(&bags[i].lock);
+    }
+    free(bags);
     free(list);
     return out;
 }

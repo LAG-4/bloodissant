@@ -347,6 +347,11 @@ pub fn next_time(after: f64, hour: i64, minute: i64, weekday: i64) -> f64 needs 
 }
 pub fn now_seconds() -> f64 needs { Rt } { Rt.f(Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), Rt.sel(c"timeIntervalSince1970")) }
 /// "Mon 14:30" in the person's own style.
+pub fn date_text(at: f64) -> str needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("dMMMyyyy"))
+    text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), at)))
+}
 pub fn moment_text(at: f64) -> str needs { Rt } {
     let f = new(c"NSDateFormatter")
     Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("EEEjmm"))

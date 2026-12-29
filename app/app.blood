@@ -40,6 +40,8 @@ linear struct App {
     tool: u64 = 0
     sweep: Sweep = Sweep {}
     sweep_timer: Timer = Timer {}
+    leave: Leaving = Leaving {}
+    brew: Brews = Brews {}
     /// The settings page on show.
     tab: u64 = 0
     /// The snippet whose fields are open there.
@@ -267,6 +269,7 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
     sync_order(mut a, false)
     sync_glow(mut a)
     plan_cleaning(mut a, false)
+    sync_trash(mut a)
 }
 
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
@@ -287,7 +290,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         // Runs away from the main thread, so it must not touch the app's state.
         if name == "work:" {
             let job = mac.text(arg)
-            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
+            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else if job.starts_with("leave|") { mac.on_main(this, c"done:", mac.ns(leave_work(this, job, job.split("|")))) } else if job.starts_with("brew|") { mac.on_main(this, c"done:", mac.ns(brew_work(this, job, job.split("|")))) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
             return
         }
         // The app reads the clipboard some time after the keys arrive.
@@ -330,6 +333,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             return
         }
         if command == "sweep|take|empty" && !mac.confirm("Empty the Trash too?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { return }
+        if command.starts_with("brew|do|uninstall|") && !mac.confirm("Remove ${command.split("|")[4]}?", "Homebrew will uninstall it. Its settings stay.", "Remove") { return }
         if command.starts_with("newfile|delete") && !mac.confirm("Delete this kind of file?", "Files you already made stay.", "Delete") { return }
         if command.starts_with("choose-file|") {
             let path = mac.choose_path(false, "Choose")
@@ -351,7 +355,12 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 let t = mac.notification_object(arg)
                 act(mut a, "${mac.control_command(t)}|${mac.editor_text(t)}")
             }
-            "controlTextDidChange:" => picker_key(mut a, "typed")
+            "controlTextDidChange:" => {
+                let v = mac.notification_object(arg)
+                let what = mac.control_command(v)
+                if what.starts_with("find|") { find_typed(mut a, what, mac.control_text(v)) } else { picker_key(mut a, "typed") }
+            }
+            "renamed:" => renamed(mut a, mac.text(arg))
             "pick:" => picker_key(mut a, mac.text(arg))
             "pick-away:" => {
                 let w = mac.notification_object(arg)
@@ -552,7 +561,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()

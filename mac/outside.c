@@ -1,0 +1,291 @@
+// Programs run beside the app, pages fetched from the web, files dropped on a window and folders watched.
+#include <CoreServices/CoreServices.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+typedef unsigned long word;
+void *objc_getClass(const char *);
+void *sel_registerName(const char *);
+void objc_msgSend(void);
+#define SEND(type, ...) ((type(*)(__VA_ARGS__))objc_msgSend)
+#define SEL_(name) sel_registerName(name)
+static void *text(const char *s) { return SEND(void *, void *, void *, const char *)(objc_getClass("NSString"), SEL_("stringWithUTF8String:"), s); }
+static void tell(void *target, const char *method, void *value) {
+    SEND(void, void *, void *, void *, void *, signed char)(target, SEL_("performSelectorOnMainThread:withObject:waitUntilDone:"), SEL_(method), value, 0);
+}
+
+// Splits text at \x01 into a list that ends with 0. The pieces live in `copy`.
+static char **parts(char *copy) {
+    size_t n = 2;
+    for (char *p = copy; *p; p++) n += *p == 1;
+    char **out = calloc(n, sizeof *out);
+    size_t k = 0;
+    for (char *p = copy; out && *copy && p;) {
+        out[k++] = p;
+        p = strchr(p, 1);
+        if (p) *p++ = 0;
+    }
+    return out;
+}
+// Starts a program with its output and errors on one pipe. The process in the high half and the pipe in the low half, or 0.
+word bl_start(const char *line, const char *environment, word apart) {
+    int ends[2];
+    if (pipe(ends) != 0) return 0;
+    fcntl(ends[0], F_SETFD, FD_CLOEXEC);
+    char *a = strdup(line), *e = strdup(environment);
+    char **args = parts(a), **env = parts(e);
+    posix_spawn_file_actions_t to;
+    posix_spawnattr_t how;
+    posix_spawn_file_actions_init(&to);
+    posix_spawnattr_init(&how);
+    posix_spawn_file_actions_addopen(&to, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_adddup2(&to, ends[1], 1);
+    posix_spawn_file_actions_adddup2(&to, ends[1], 2);
+    // A group of its own, so that stopping it stops what it started.
+    posix_spawnattr_setflags(&how, POSIX_SPAWN_CLOEXEC_DEFAULT | (apart ? POSIX_SPAWN_SETSID : POSIX_SPAWN_SETPGROUP));
+    pid_t pid = 0;
+    int bad = args && env && args[0] ? posix_spawn(&pid, args[0], &to, &how, args, env) : EINVAL;
+    posix_spawn_file_actions_destroy(&to);
+    posix_spawnattr_destroy(&how);
+    close(ends[1]);
+    free(a), free(e), free(args), free(env);
+    if (bad) { close(ends[0]); return 0; }
+    return ((word)pid << 32) | (unsigned)ends[0];
+}
+// What it printed next, waiting at most `ms`. 0 at the end, empty when time ran out. Zero bytes become \x02.
+// Letters cut in half by the pipe wait in `left` for the rest.
+char *bl_hear(word run, int ms, char *left) {
+    int fd = (int)(run & 0xffffffff);
+    struct pollfd p = {fd, POLLIN, 0};
+    int r;
+    do r = poll(&p, 1, ms); while (r < 0 && errno == EINTR);
+    if (r == 0) return strdup("");
+    size_t kept = left[0], room = 65536;
+    char *out = malloc(room + 8);
+    if (!out) return 0;
+    memcpy(out, left + 1, kept);
+    ssize_t n;
+    do n = read(fd, out + kept, room); while (n < 0 && errno == EINTR);
+    if (n <= 0) { free(out); return 0; }
+    size_t all = kept + (size_t)n, cut = all;
+    for (size_t i = 0; i < all; i++) if (!out[i]) out[i] = 2;
+    for (size_t back = 1; back <= 3 && back <= all; back++) {
+        unsigned char b = (unsigned char)out[all - back];
+        if ((b & 0xc0) == 0x80) continue;
+        size_t want = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : b >= 0xc0 ? 2 : 1;
+        if (want > back) cut = all - back;
+        break;
+    }
+    left[0] = (char)(all - cut);
+    memcpy(left + 1, out + cut, all - cut);
+    out[cut] = 0;
+    return out;
+}
+char *bl_left(void) { return calloc(8, 1); }
+static void stop(pid_t pid, int with) { if (killpg(pid, with) != 0) kill(pid, with); }
+// Waits for it to end, stopping it first when asked to. Its exit code, or -1 when it was stopped.
+int bl_end(word run, word now) {
+    pid_t pid = (pid_t)(run >> 32);
+    int state = 0;
+    if (now) stop(pid, SIGTERM);
+    close((int)(run & 0xffffffff));
+    for (int i = 0; now && i < 40; i++) {
+        if (waitpid(pid, &state, WNOHANG) == pid) return -1;
+        usleep(50000);
+    }
+    if (now) stop(pid, SIGKILL);
+    while (waitpid(pid, &state, 0) < 0) if (errno != EINTR) return -1;
+    return WIFEXITED(state) ? WEXITSTATUS(state) : -1;
+}
+// One package command at a time, and the wish to stop the one that is running.
+static pthread_mutex_t turn = PTHREAD_MUTEX_INITIALIZER;
+static volatile word stopping;
+void bl_take_turn(void) { pthread_mutex_lock(&turn); }
+void bl_give_turn(void) { pthread_mutex_unlock(&turn); }
+void bl_set_stopping(word on) { stopping = on; }
+word bl_stopping(void) { return stopping; }
+// Something worked out once and kept.
+static char *kept;
+void bl_keep(const char *s) { free(kept); kept = strdup(s); }
+const char *bl_kept(void) { return kept ? kept : ""; }
+
+// A page from the web as text, following at most five redirects to addresses the app allows, and giving up on answers that
+// are too long. Nothing is kept between fetches, and no cookies or passwords are sent. The status goes in `status`.
+_Bool bl_allows(const char *url);
+struct fetch { dispatch_semaphore_t done; char *data; size_t used, most; long status; int hops, checked, bad; };
+static char tag;
+void objc_setAssociatedObject(void *, const void *, void *, word);
+void *objc_getAssociatedObject(void *, const void *);
+void *objc_allocateClassPair(void *, const char *, word);
+void objc_registerClassPair(void *);
+signed char class_addMethod(void *, void *, void (*)(void), const char *);
+static struct fetch *of(void *self) { return objc_getAssociatedObject(self, &tag); }
+static long code(void *response) {
+    signed char web = SEND(signed char, void *, void *, void *)(response, SEL_("isKindOfClass:"), objc_getClass("NSHTTPURLResponse"));
+    return web ? SEND(long, void *, void *)(response, SEL_("statusCode")) : 0;
+}
+static void answered(void *self, void *cmd, void *session, void *task, void *response, void (^go)(long)) {
+    struct fetch *f = of(self);
+    f->status = code(response);
+    long long size = SEND(long long, void *, void *)(response, SEL_("expectedContentLength"));
+    if (f->status < 200 || f->status >= 300 || size > (long long)f->most) f->bad = 1;
+    go(!f->bad);
+}
+static void arrived(void *self, void *cmd, void *session, void *task, void *data) {
+    struct fetch *f = of(self);
+    word n = SEND(word, void *, void *)(data, SEL_("length"));
+    char *more = f->bad || n > f->most - f->used ? 0 : realloc(f->data, f->used + n + 1);
+    if (!more) {
+        f->bad = 1;
+        SEND(void, void *, void *)(task, SEL_("cancel"));
+        return;
+    }
+    f->data = more;
+    memcpy(more + f->used, SEND(const void *, void *, void *)(data, SEL_("bytes")), n);
+    f->used += n;
+    more[f->used] = 0;
+}
+static void moved(void *self, void *cmd, void *session, void *task, void *response, void *request, void (^go)(void *)) {
+    struct fetch *f = of(self);
+    void *url = SEND(void *, void *, void *)(request, SEL_("URL"));
+    void *words = SEND(void *, void *, void *)(url, SEL_("absoluteString"));
+    const char *s = words ? SEND(const char *, void *, void *)(words, SEL_("UTF8String")) : 0;
+    if (++f->hops > 5 || !s || (f->checked && !bl_allows(s))) { f->bad = 1; go(0); return; }
+    go(SEND(void *, void *, void *, void *)(objc_getClass("NSURLRequest"), SEL_("requestWithURL:"), url));
+}
+static void over(void *self, void *cmd, void *session, void *task, void *error) {
+    struct fetch *f = of(self);
+    if (error) f->bad = 1;
+    dispatch_semaphore_signal(f->done);
+}
+char *bl_fetch(const char *address, const char *agent, double wait, double most_time, word most, word checked, long *status) {
+    void *c = objc_getClass("BLFetch");
+    if (!c) {
+        c = objc_allocateClassPair(objc_getClass("NSObject"), "BLFetch", 0);
+        if (c) {
+            class_addMethod(c, SEL_("URLSession:dataTask:didReceiveResponse:completionHandler:"), (void (*)(void))answered, "v@:@@@@?");
+            class_addMethod(c, SEL_("URLSession:dataTask:didReceiveData:"), (void (*)(void))arrived, "v@:@@@");
+            class_addMethod(c, SEL_("URLSession:task:willPerformHTTPRedirection:newRequest:completionHandler:"), (void (*)(void))moved, "v@:@@@@@?");
+            class_addMethod(c, SEL_("URLSession:task:didCompleteWithError:"), (void (*)(void))over, "v@:@@@");
+            objc_registerClassPair(c);
+        } else c = objc_getClass("BLFetch");
+    }
+    struct fetch f = {dispatch_semaphore_create(0), 0, 0, most, 0, 0, checked != 0, 0};
+    void *url = SEND(void *, void *, void *, void *)(objc_getClass("NSURL"), SEL_("URLWithString:"), text(address));
+    void *self = SEND(void *, void *, void *)(SEND(void *, void *, void *)(c, SEL_("alloc")), SEL_("init"));
+    void *how = SEND(void *, void *, void *)(objc_getClass("NSURLSessionConfiguration"), SEL_("ephemeralSessionConfiguration"));
+    if (!url || !self || !how) return 0;
+    objc_setAssociatedObject(self, &tag, &f, 0);
+    SEND(void, void *, void *, double)(how, SEL_("setTimeoutIntervalForRequest:"), wait);
+    SEND(void, void *, void *, double)(how, SEL_("setTimeoutIntervalForResource:"), most_time);
+    SEND(void, void *, void *, void *)(how, SEL_("setURLCredentialStorage:"), 0);
+    SEND(void, void *, void *, void *)(how, SEL_("setHTTPCookieStorage:"), 0);
+    SEND(void, void *, void *, signed char)(how, SEL_("setHTTPShouldSetCookies:"), 0);
+    SEND(void, void *, void *, word)(how, SEL_("setRequestCachePolicy:"), 1);
+    if (agent[0]) SEND(void, void *, void *, void *)(how, SEL_("setHTTPAdditionalHeaders:"), SEND(void *, void *, void *, void *, void *)(objc_getClass("NSDictionary"), SEL_("dictionaryWithObject:forKey:"), text(agent), text("User-Agent")));
+    void *session = SEND(void *, void *, void *, void *, void *, void *)(objc_getClass("NSURLSession"), SEL_("sessionWithConfiguration:delegate:delegateQueue:"), how, self, 0);
+    SEND(void, void *, void *)(SEND(void *, void *, void *, void *)(session, SEL_("dataTaskWithURL:"), url), SEL_("resume"));
+    SEND(void, void *, void *)(session, SEL_("finishTasksAndInvalidate"));
+    dispatch_semaphore_wait(f.done, DISPATCH_TIME_FOREVER);
+    dispatch_release(f.done);
+    SEND(void, void *, void *)(self, SEL_("release"));
+    *status = f.status;
+    if (f.bad) { free(f.data); return 0; }
+    return f.data ? f.data : strdup("");
+}
+
+// Apps leaving the Applications folders for the Trash. `renamed:` of the target gets "path\x01file\x01order", or nothing when
+// macOS lost track.
+static FSEventStreamRef stream;
+static void happened(ConstFSEventStreamRef s, void *target, size_t n, void *paths, const FSEventStreamEventFlags *flags, const FSEventStreamEventId *ids) {
+    CFArrayRef all = paths;
+    for (size_t i = 0; i < n; i++) if (flags[i] & (kFSEventStreamEventFlagMustScanSubDirs | kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped | kFSEventStreamEventFlagEventIdsWrapped)) {
+        tell(target, "renamed:", text(""));
+        return;
+    }
+    FSEventStreamEventFlags want = kFSEventStreamEventFlagItemRenamed | kFSEventStreamEventFlagItemIsDir;
+    for (size_t i = 0; i < n; i++) if ((flags[i] & want) == want) {
+        CFDictionaryRef d = CFArrayGetValueAtIndex(all, (CFIndex)i);
+        CFStringRef path = CFDictionaryGetValue(d, kFSEventStreamEventExtendedDataPathKey);
+        CFNumberRef file = CFDictionaryGetValue(d, kFSEventStreamEventExtendedFileIDKey);
+        long long id = 0;
+        char at[4200];
+        if (!path || !file || !CFNumberGetValue(file, kCFNumberLongLongType, &id) || !CFStringGetCString(path, at, 4096, kCFStringEncodingUTF8)) continue;
+        snprintf(at + strlen(at), 64, "\x01%lld\x01%llu", id, (unsigned long long)ids[i]);
+        tell(target, "renamed:", text(at));
+    }
+}
+word bl_watch_folders(void *target, void *folders) {
+    if (stream) {
+        FSEventStreamStop(stream);
+        FSEventStreamInvalidate(stream);
+        FSEventStreamRelease(stream);
+        stream = 0;
+    }
+    if (!folders) return 0;
+    FSEventStreamContext c = {0, target, 0, 0, 0};
+    stream = FSEventStreamCreate(0, happened, &c, folders, kFSEventStreamEventIdSinceNow, 0.15, kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagUseExtendedData);
+    if (!stream) return 0;
+    FSEventStreamSetDispatchQueue(stream, dispatch_get_main_queue());
+    if (FSEventStreamStart(stream)) return 1;
+    bl_watch_folders(target, 0);
+    return 0;
+}
+
+// Files dragged onto a window: `command:` of the target gets "drop|path", an app first when there is one.
+static word over_window(void *self, void *cmd, void *info) { return 1; }
+static signed char dropped(void *self, void *cmd, void *info) {
+    void *board = SEND(void *, void *, void *)(info, SEL_("draggingPasteboard"));
+    void *kinds = SEND(void *, void *, void *, void *)(objc_getClass("NSArray"), SEL_("arrayWithObject:"), objc_getClass("NSURL"));
+    void *urls = SEND(void *, void *, void *, void *, void *)(board, SEL_("readObjectsForClasses:options:"), kinds, 0);
+    word n = SEND(word, void *, void *)(urls, SEL_("count"));
+    const char *best = 0;
+    for (word i = 0; i < n; i++) {
+        void *u = SEND(void *, void *, void *, word)(urls, SEL_("objectAtIndex:"), i);
+        void *p = SEND(void *, void *, void *)(u, SEL_("path"));
+        const char *s = p ? SEND(const char *, void *, void *)(p, SEL_("UTF8String")) : 0;
+        if (!s) continue;
+        size_t k = strlen(s);
+        int app = k > 4 && !strcasecmp(s + k - 4, ".app");
+        if (!best || app) best = s;
+        if (app) break;
+    }
+    if (!best) return 0;
+    char *line = malloc(strlen(best) + 6);
+    if (!line) return 0;
+    strcpy(stpcpy(line, "drop|"), best);
+    tell(objc_getAssociatedObject(self, &tag), "command:", text(line));
+    free(line);
+    return 1;
+}
+void bl_take_drops(void *window, void *target) {
+    void *c = objc_getClass("BLDrops");
+    if (!c) {
+        c = objc_allocateClassPair(objc_getClass("NSObject"), "BLDrops", 0);
+        class_addMethod(c, SEL_("draggingEntered:"), (void (*)(void))over_window, "Q@:@");
+        class_addMethod(c, SEL_("draggingUpdated:"), (void (*)(void))over_window, "Q@:@");
+        class_addMethod(c, SEL_("performDragOperation:"), (void (*)(void))dropped, "c@:@");
+        objc_registerClassPair(c);
+    }
+    void *d = SEND(void *, void *, void *)(SEND(void *, void *, void *)(c, SEL_("alloc")), SEL_("init"));
+    objc_setAssociatedObject(d, &tag, target, 0);
+    SEND(void, void *, void *, void *)(window, SEL_("setDelegate:"), d);
+    void *kinds = SEND(void *, void *, void *, void *)(objc_getClass("NSArray"), SEL_("arrayWithObject:"), text("public.file-url"));
+    SEND(void, void *, void *, void *)(window, SEL_("registerForDraggedTypes:"), kinds);
+}
+
+#include <pwd.h>
+// The shell this account logs in with.
+const char *bl_login_shell(void) {
+    struct passwd *p = getpwuid(getuid());
+    return p && p->pw_shell ? p->pw_shell : "";
+}
+// The same address, as text.
+const char *bl_as_text(const char *p) { return p; }
