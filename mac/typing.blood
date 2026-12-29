@@ -1,0 +1,195 @@
+/// Text snippets at work: reading what is typed, and typing or pasting what it stands for.
+namespace mac
+
+pub extern service Typist {
+    fn read(e: Obj, max: u64, mut n: u64, @ptr mut out: [u16]) -> () = "CGEventKeyboardGetUnicodeString";
+    fn write(e: Obj, n: u64, @ptr units: [u16]) -> () = "CGEventKeyboardSetUnicodeString";
+    fn secure() -> bool = "IsSecureEventInputEnabled";
+    fn sound(url: Obj, mut id: u32) -> i32 = "AudioServicesCreateSystemSoundID";
+    fn play(id: u32) -> () = "AudioServicesPlayAlertSound";
+    fn range_of(v: Obj, kind: u32, mut r: Range) -> bool = "AXValueGetValue";
+    fn range_value(kind: u32, r: Range) -> Obj = "AXValueCreate";
+    fn ask(e: Obj, name: Obj, with: Obj, mut out: Obj) -> i32 = "AXUIElementCopyParameterizedAttributeValue";
+}
+
+/// Dates the way this Mac writes them.
+pub layer Calendar: core.snippets.Dates needs { Rt } {
+    fn plain(kind: str) -> str {
+        let (d, t) = if kind == "date" { (2i64, 0i64) } else { (0i64, 1i64) }
+        text(Rt.o_oii(Rt.cls(c"NSDateFormatter"), Rt.sel(c"localizedStringFromDate:dateStyle:timeStyle:"), Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), d, t))
+    }
+    fn styled(pattern: str, zone: str) -> str {
+        let f = new(c"NSDateFormatter")
+        Rt.v_o(f, Rt.sel(c"setDateFormat:"), ns(pattern))
+        if zone != "" { Rt.v_o(f, Rt.sel(c"setTimeZone:"), zone_named(zone)) }
+        text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date"))))
+    }
+    fn known(zone: str) -> bool { zone_named(zone).ok() }
+}
+fn zone_named(zone: str) -> Obj needs { Rt } { if zone == "" { NIL } else { Rt.o_o(Rt.cls(c"NSTimeZone"), Rt.sel(c"timeZoneWithName:"), ns(zone)) } }
+/// The Finder's idea of order, and searching that ignores case and accents.
+pub layer Sorted: core.snippets.Sorting needs { Rt } {
+    fn before(a: str, b: str) -> bool { Rt.i_o(ns(a), Rt.sel(c"localizedStandardCompare:"), ns(b)) < 0 }
+    fn holds(s: str, part: str) -> bool { Rt.b_o(ns(s), Rt.sel(c"localizedStandardContainsString:"), ns(part)) }
+}
+
+/// Text stored as data, which is how the snippets are kept.
+pub fn stored_data(key: str) -> str needs { Rt } {
+    let d = Rt.o_o(prefs(), Rt.sel(c"dataForKey:"), ns(key))
+    if !d.ok() { return "" }
+    text(Rt.o(Rt.o_oi(Rt.o(Rt.cls(c"NSString"), Rt.sel(c"alloc")), Rt.sel(c"initWithData:encoding:"), d, 4), Rt.sel(c"autorelease")))
+}
+pub fn save_data(key: str, s: str) needs { Rt } { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), Rt.o_i(ns(s), Rt.sel(c"dataUsingEncoding:"), 4), ns(key)) }
+pub fn new_id() -> str needs { Rt } { text(Rt.o(Rt.o(Rt.cls(c"NSUUID"), Rt.sel(c"UUID")), Rt.sel(c"UUIDString"))) }
+
+/// What a key press types.
+fn typed_text(e: Obj) -> str needs { Typist } {
+    let raw: [u16; 4] = [0; 4]
+    let n: u64 = 0
+    Typist.read(e, 4, mut n, mut raw)
+    let out = ""
+    let i: u64 = 0
+    while i < n && i < 4 {
+        let c = raw[i].to_u32()
+        i += 1
+        if c >= 0xD800 && c < 0xDC00 && i < n && i < 4 {
+            c = 0x10000 + ((c - 0xD800) << 10) + (raw[i].to_u32() & 0x3FF)
+            i += 1
+        }
+        out.push_scalar(c)
+    }
+    out
+}
+fn key_event(code: i64, down: bool, flags: u64) needs { Ax, Ev } {
+    let e = Ax.key(NIL, code.to_u16(), down)
+    if !e.ok() { return }
+    Ev.set_flags(e, flags)
+    Ev.post(STAGE_HID, e)
+    Ev.release(e)
+}
+fn tap_key(code: i64, flags: u64) needs { Ax, Ev } {
+    key_event(code, true, flags)
+    key_event(code, false, flags)
+}
+/// Types text without the clipboard. One event carries about 20 units, and never half a character.
+fn type_text(s: str) needs { Ax, Ev, Typist } {
+    let units = std.utf16.utf8_to_utf16(s)
+    let at: u64 = 0
+    while at < units.len() {
+        let end = std.num.min(at + 20, units.len())
+        if end < units.len() && units[end - 1] >= 0xD800 && units[end - 1] < 0xDC00 { end -= 1 }
+        for down in [true, false] {
+            let e = Ax.key(NIL, 0, down)
+            if !e.ok() { return }
+            Ev.set_flags(e, 0)
+            Typist.write(e, end - at, units[at..end])
+            Ev.post(STAGE_HID, e)
+            Ev.release(e)
+        }
+        at = end
+    }
+}
+
+/// How many deletes take the trigger away: one more when the field shows a suggested ending, selected.
+fn trigger_deletes(pid: i64, n: u64, typed: str) -> u64 needs { Rt, Ax, Ev, Typist } {
+    if n == 0 || typed == "" { return n }
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.05)
+    let e = ax_get(app, "AXFocusedUIElement")
+    let out = n
+    if e.ok() {
+        let _ = Ax.patience(e, 0.05)
+        let v = ax_get(e, "AXSelectedTextRange")
+        let r = Range { at: 0, len: 0 }
+        if v.ok() && Typist.range_of(v, 4, mut r) && r.len > 0 {
+            let total = ax_get(e, "AXNumberOfCharacters")
+            let size = core.snippets.units(typed)
+            if total.ok() && r.at.to_i64() >= size {
+                let want = Typist.range_value(4, Range { at: r.at - size.to_u64(), len: size.to_u64() })
+                let s = NIL
+                if Typist.ask(e, ns("AXStringForRange"), want, mut s) == 0 && s.ok() {
+                    if is_text(s) { out = core.snippets.deletes(n, typed, r.at.to_i64(), r.len.to_i64(), Rt.i(total, Rt.sel(c"integerValue")), text(s)) }
+                    Ev.release(s)
+                }
+                Ev.release(want)
+            }
+            if total.ok() { Ev.release(total) }
+        }
+        if v.ok() { Ev.release(v) }
+        Ev.release(e)
+    }
+    Ev.release(app)
+    out
+}
+
+/// The clipboard as it was before a snippet borrowed it, and the count its loan had.
+@derive(Copy)
+struct Loan { items: Obj = NIL, count: i64 = -1 }
+/// Replaces a typed trigger with text that has line breaks, by pasting it. Done before the next key is let through, so what
+/// is typed after it stays after it. `restore:` gives the clipboard back later.
+fn paste_text(mut l: Loan, to: Obj, pid: i64, n: u64, typed: str, s: str, code: i64) needs { Rt, Ax, Ev, Typist } {
+    let b = clipboard()
+    // A second snippet soon after the first finds the first one's text there.
+    if copies(b) != l.count {
+        if l.items.ok() { Ev.release(l.items) }
+        l.items = Ev.retain(array(snapshot(b)))
+    }
+    copy_private(b, s)
+    l.count = copies(b)
+    for _ in 0..trigger_deletes(pid, n, typed) { tap_key(51, 0) }
+    tap_key(code, 0x100000)
+    on_main(to, c"lent:", array([boxed(l.count), l.items]))
+}
+/// Ends a loan, unless something was copied since. `a` is what `lent:` was sent.
+pub fn end_loan(a: Obj) needs { Rt } {
+    let b = clipboard()
+    if copies(b) != unboxed(at(a, 0)) { return }
+    let items = at(a, 1)
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    if count(items) > 0 { let _ = Rt.b_o(b, Rt.sel(c"writeObjects:"), items) }
+}
+/// A copy that clipboard histories should not keep.
+fn copy_private(b: Obj, s: str) needs { Rt } {
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    let _ = write_text(b, ns(s), TEXT)
+    let _ = write_text(b, ns(""), "org.nspasteboard.TransientType")
+}
+/// Puts the old items back, unless something was copied since.
+fn give_clipboard_back(b: Obj, ours: i64, old: Vec<Obj>) needs { Rt } {
+    if copies(b) != ours { return }
+    let _ = Rt.i(b, Rt.sel(c"clearContents"))
+    if !old.is_empty() { let _ = Rt.b_o(b, Rt.sel(c"writeObjects:"), array(old)) }
+}
+
+const SOUNDS: str = "/System/Library/Sounds"
+pub fn alert_sounds() -> Vec<str> needs { Rt } {
+    let out: Vec<str> = []
+    for n in texts(Rt.o_oe(files(), Rt.sel(c"contentsOfDirectoryAtPath:error:"), ns(SOUNDS), 0)) { if std.text.lower(n).ends_with(".aiff") { out.push(n[0..n.len() - 5].clone()) } }
+    out.sort()
+    out
+}
+pub fn play_alert(name: str) needs { Rt, Typist } {
+    let id: u32 = 0
+    if Typist.sound(file_url("$SOUNDS/$name.aiff"), mut id) == 0 { Typist.play(id) }
+}
+/// Puts a snippet into the app in front, typed when it is one line and pasted when it isn't.
+pub fn insert_text(s: str, code: i64) needs { Rt, Ax, Ev, Typist } {
+    let words = provide { Calendar } { core.snippets.fill(s, if core.snippets.wants_clipboard(s) { board_text(clipboard()) } else { "" }) }
+    // The panel it was chosen in has to give the keyboard back first.
+    let _ = Ev.usleep(80000)
+    if !core.snippets.pasted(words) {
+        type_text(words)
+        return
+    }
+    let b = clipboard()
+    let old = snapshot(b)
+    copy_private(b, words)
+    let ours = copies(b)
+    let _ = press_paste(code)
+    let _ = Ev.usleep(500000)
+    give_clipboard_back(b, ours, old)
+}
+/// macOS's own folding, and none of our own.
+pub layer Folds: core.search.Folding needs { Rt } {
+    fn fold(s: str) -> str { text(Rt.o_io(ns(s), Rt.sel(c"stringByFoldingWithOptions:locale:"), 1 | 128 | 256, NIL)) }
+}

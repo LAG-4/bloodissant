@@ -1,0 +1,80 @@
+namespace parity
+
+/// Dates as marks that name their pattern and zone, like the ones the oracle prints.
+layer Marks: core.snippets.Dates {
+    fn plain(kind: str) -> str { if kind == "date" { "D" } else { "T" } }
+    fn styled(pattern: str, zone: str) -> str { "<$pattern|$zone>" }
+    fn known(zone: str) -> bool { zone == "Europe/Paris" || zone == "Asia/Tokyo" }
+}
+/// The Finder's order, which the oracle prints.
+layer Names(order: Vec<str>): core.snippets.Sorting {
+    fn before(a: str, b: str) -> bool {
+        let at: (u64, u64) = (0, 0)
+        for i in 0..order.len() {
+            if order[i] == a { at.0 = i }
+            if order[i] == b { at.1 = i }
+        }
+        at.0 < at.1
+    }
+    fn holds(s: str, part: str) -> bool { s.contains(part) }
+}
+
+pub fn snippets(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    for line in all.lines() {
+        let f = line.split(" ")
+        n += 1
+        let same = match f[0] {
+            "type" => typed(core.snippets.read(unhex(f[1])), f[2]) == f[3]
+            "fill" => {
+                let s = unhex(f[1])
+                let now = provide { Marks } { core.snippets.fill(s, "c{{date}}") }
+                now == unhex(f[2]) && core.snippets.pasted(s) == (f[3] == "true") && core.snippets.clean_trigger(unhex(f[4])) == unhex(f[5])
+            }
+            _ => {
+                let list = core.snippets.read(unhex(f[8]))
+                core.snippets.deletes(std.num.parse_u64(f[1]) ?? 99, unhex(f[2]), number(f[3]), number(f[4]), number(f[5]), unhex(f[6])) == (std.num.parse_u64(f[7]) ?? 98) && named(list) && library(list, f[10]) == unhex(f[9])
+            }
+        }
+        if !same {
+            bad += 1
+            if bad <= 8 { std.sys.Stdio.eprintln("differs: $line | ${if f[0] == "type" { typed(core.snippets.read(unhex(f[1])), f[2]) } else if f[0] == "fill" { unhex(f[1]) } else { library(core.snippets.read(unhex(f[8])), f[10]) }}") }
+        }
+    }
+    std.sys.Stdio.eprintln("snippets: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}
+/// Writing the list and reading it back loses nothing.
+fn named(list: Vec<core.snippets.Snippet>) -> bool { core.snippets.read(core.snippets.write(list)) == list }
+fn library(list: Vec<core.snippets.Snippet>, sorted: str) -> str {
+    let order: Vec<str> = []
+    for h in sorted.split(",") { order.push(unhex(h)) }
+    let out = ""
+    for s in provide { Names(order) } { core.snippets.sections(list, "") } {
+        if out != "" { out.push(";") }
+        out.push("${s.folder}=")
+        for i in 0..s.items.len() { out.push(if i == 0 { "${s.items[i]}" } else { ",${s.items[i]}" }) }
+    }
+    out
+}
+fn typed(list: Vec<core.snippets.Snippet>, keys: str) -> str {
+    let t = core.snippets.Typed {}
+    for h in keys.split(",") {
+        let k = unhex(h)
+        if h == "" { continue }
+        if k.starts_with("+") {
+            t.buffer.push(k[1..k.len()])
+            continue
+        }
+        let turn = match k { "<del>" => t.key(0, 51, 0, "", list), "<esc>" => t.key(0, 53, 0, "", list), _ => t.key(0, 0, 0, k, list) }
+        if turn is .Expand { m, .. } { return "${m.index}/${m.delete}/${hexed(m.typed)}" }
+    }
+    "none"
+}
+fn number(s: str) -> i64 { std.num.parse_i64(s) ?? -99 }
+fn hexed(s: str) -> str {
+    let out = "x"
+    for i in 0..s.len() { for d in [s.byte(i) >> 4, s.byte(i) & 15] { out.push(std.text.from_scalar(if d < 10 { 48 + d.to_u32() } else { 87 + d.to_u32() })) } }
+    out
+}

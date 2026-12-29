@@ -1,0 +1,226 @@
+/// Text snippets: which one the last typed characters call for, and what it says.
+namespace core.snippets
+
+/// As Vorssaint stores them, so either app can read the other's list.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Snippet {
+    pub id: str
+    pub name: str
+    pub trigger: str
+    pub replacement: str
+    /// `immediate`, or `afterDelimiter` to wait for a space, Tab or Return.
+    pub expansion: str
+    pub enabled: bool
+    pub ignores_case: bool = false
+    pub folder: str = ""
+    pub shows_in_library: bool = true
+}
+const AFTER: str = "afterDelimiter"
+/// Characters remembered, and the longest trigger.
+const REMEMBERED: u64 = 64
+const LONGEST: u64 = 40
+
+/// The stored list. One damaged entry spoils it all, as it does in the original.
+pub fn read(s: str) -> Vec<Snippet> {
+    let list: Option<Vec<Snippet>> = try std.json.decode<Vec<Snippet>>(s)
+    if move list is .Some(v) {
+        for x in v { if x.expansion != AFTER && x.expansion != "immediate" { return [] } }
+        v
+    } else { [] }
+}
+pub fn write(list: Vec<Snippet>) -> str { std.json.encode(list) }
+
+fn tail_at(s: str, n: u64) -> u64 {
+    let at = s.len()
+    let left = n
+    while left > 0 && at > 0 {
+        at = std.text.prev_grapheme(s, at)
+        left -= 1
+    }
+    at
+}
+/// The last `n` characters.
+fn tail(s: str, n: u64) -> str { s[tail_at(s, n)..s.len()].clone() }
+fn drop_last(s: str, n: u64) -> str { s[0..tail_at(s, n)].clone() }
+pub fn delimiter(typed: str) -> bool { typed.starts_with(" ") || typed.starts_with("\t") || typed.starts_with("\r") || typed.starts_with("\n") }
+pub fn clean_trigger(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if !std.text.is_whitespace(c) { out.push_char(c) } }
+    let at: u64 = 0
+    let n: u64 = 0
+    while at < out.len() && n < LONGEST {
+        at = std.text.next_grapheme(out, at)
+        n += 1
+    }
+    out[0..at].clone()
+}
+
+/// The snippet to insert, how many characters to delete first, and which those are.
+pub struct Match { pub index: u64, pub delete: u64, pub typed: str }
+/// `swallowed` is the end of the buffer that never reached the app.
+pub fn find(buffer: str, after: bool, list: Vec<Snippet>, swallowed: str) -> Option<Match> {
+    let best: Option<u64> = .None
+    let longest: u64 = 0
+    for i in 0..list.len() {
+        let s = list[i]
+        if !s.enabled || (s.expansion == AFTER) != after || s.trigger == "" { continue }
+        let n = std.text.grapheme_count(s.trigger)
+        if best.is_some() && longest >= n { continue }
+        let end = tail(buffer, n)
+        if end == s.trigger || (s.ignores_case && std.text.eq_fold(end, s.trigger)) {
+            best = .Some(i)
+            longest = n
+        }
+    }
+    if best is .Some(i) {
+        let cut = std.text.grapheme_count(swallowed)
+        .Some(Match { index: i, delete: if longest > cut { longest - cut } else { 0 }, typed: drop_last(tail(buffer, longest), cut) })
+    } else { .None }
+}
+
+/// What was typed since the last click, shortcut or change of app.
+pub struct Typed { pub buffer: str = "", pub pid: i64 = 0 }
+pub enum Turn { Pass, Expand { m: Match, after: bool } }
+pub fn Typed.forget(mut t: Typed) { t.buffer = "" }
+/// One key press that types `text` in the app `pid`. An expansion swallows that key.
+pub fn Typed.key(mut t: Typed, pid: i64, code: i64, flags: u64, text: str, list: Vec<Snippet>) -> Turn {
+    if pid != t.pid {
+        t.pid = pid
+        t.buffer = ""
+    }
+    // Command and Control make it a shortcut.
+    if flags & 0x140000 != 0 {
+        t.buffer = ""
+        return .Pass
+    }
+    match code {
+        51 => {
+            t.buffer = drop_last(t.buffer, 1)
+            return .Pass
+        }
+        // Arrows, Escape, Home, End, the page keys and forward delete.
+        123 | 124 | 125 | 126 | 53 | 115 | 119 | 116 | 121 | 117 => {
+            t.buffer = ""
+            return .Pass
+        }
+        _ => {}
+    }
+    if text == "" { return .Pass }
+    if delimiter(text) {
+        let m = find(t.buffer, true, list, "")
+        t.buffer = ""
+        return if move m is .Some(x) { .Expand { m: x, after: true } } else { .Pass }
+    }
+    t.buffer = tail("${t.buffer}$text", REMEMBERED)
+    if find(t.buffer, false, list, text) is .Some(m) {
+        t.buffer = ""
+        return .Expand { m, after: false }
+    }
+    .Pass
+}
+
+/// Dates in the person's own format, or in one written in a tag.
+pub service Dates {
+    /// `kind` is `date` or `time`.
+    fn plain(kind: str) -> str;
+    /// `zone` "" is the Mac's own.
+    fn styled(pattern: str, zone: str) -> str;
+    fn known(zone: str) -> bool;
+}
+/// Fills in `{{date}}`, `{{time:HH:mm}}`, `{{clipboard}}` and the like. The clipboard goes in last, so tags inside it stay as they are.
+pub fn fill(s: str, clipboard: str) -> str needs { Dates } {
+    if !s.contains("{{") { return s.clone() }
+    let date = Dates.plain("date")
+    let time = Dates.plain("time")
+    styled(s.replace("{{date}}", date).replace("{{time}}", time).replace("{{datetime}}", "$date $time")).replace("{{clipboard}}", clipboard)
+}
+pub fn wants_clipboard(s: str) -> bool { s.contains("{{clipboard}}") }
+fn styled(s: str) -> str needs { Dates } {
+    if !s.contains("{{date") && !s.contains("{{time") { return s.clone() }
+    let out = ""
+    let at: u64 = 0
+    while true {
+        let start = s.find_from("{{", at) ?? s.len()
+        out.push(s[at..start])
+        if start == s.len() { return out }
+        let close = s.find_from("}}", start) ?? 0
+        let tag: Option<(str, str)> = if close == 0 { .None } else { pattern(s[start + 2..close]) }
+        if tag is .Some(p) {
+            out.push(Dates.styled(p.0, p.1))
+            at = close + 2
+        } else {
+            out.push("{{")
+            at = start + 2
+        }
+    }
+    out
+}
+/// The pattern and zone in `date:PATTERN` or `time-tz(ZONE):PATTERN`. A zone nobody knows leaves the tag as it was typed.
+fn pattern(tag: str) -> Option<(str, str)> needs { Dates } {
+    let rest = ""
+    for kind in ["datetime", "date", "time"] {
+        if tag.starts_with(kind) {
+            rest = tag[kind.len()..tag.len()].clone()
+            break
+        }
+    }
+    let zone = ""
+    if rest.starts_with("-tz(") {
+        let end = rest.find(")") ?? 0
+        if end == 0 { return .None }
+        zone = rest[4..end].clone()
+        if !Dates.known(zone) { return .None }
+        rest = rest[end + 1..rest.len()].clone()
+    }
+    if rest.len() > 1 && rest.starts_with(":") { .Some((rest[1..rest.len()].clone(), zone)) } else { .None }
+}
+
+/// One more delete when the field has suggested an ending and selected it: the first delete only removes that.
+/// The selection starts at `at` and reaches the end of the text; `before` is what stands ahead of it.
+pub fn deletes(n: u64, typed: str, at: i64, length: i64, total: i64, before: str) -> u64 {
+    if n == 0 || typed == "" || length <= 0 || at + length != total || at < units(typed) { n } else if std.text.eq_fold(before, typed) { n + 1 } else { n }
+}
+/// Length the way macOS counts text, in UTF-16.
+pub fn units(s: str) -> i64 {
+    let n: i64 = 0
+    for c in s.chars() { n += if c > 0xFFFF { 2 } else { 1 } }
+    n
+}
+/// Text with a line break is pasted, as typing Return would send a message in some apps.
+pub fn pasted(s: str) -> bool {
+    for c in s.chars() { if c == 0xA || c == 0xD || c == 0xB || c == 0xC || c == 0x85 || c == 0x2028 || c == 0x2029 { return true } }
+    false
+}
+
+/// Folders in order, each with its snippets by name; those without one come last. Only what matches `query`.
+pub struct Section { pub folder: str, pub items: Vec<u64> }
+pub service Sorting {
+    /// Whether `a` comes before `b`, the way the Finder sorts names.
+    fn before(a: str, b: str) -> bool;
+    fn holds(s: str, part: str) -> bool;
+}
+fn title(s: Snippet) -> str { if s.name == "" { s.trigger.clone() } else { s.name.clone() } }
+pub fn sections(list: Vec<Snippet>, query: str) -> Vec<Section> needs { Sorting } {
+    let q = query.trim()
+    let out: Vec<Section> = []
+    let order: Vec<u64> = []
+    for i in 0..list.len() {
+        let s = list[i]
+        if !s.enabled || !s.shows_in_library { continue }
+        if q != "" && !Sorting.holds(s.name, q) && !Sorting.holds(s.trigger, q) && !Sorting.holds(s.replacement, q) && !Sorting.holds(s.folder, q) { continue }
+        let at = order.len()
+        while at > 0 && Sorting.before(title(s), title(list[order[at - 1]])) { at -= 1 }
+        let _ = try order.insert(at, i)
+    }
+    for i in order {
+        let folder = list[i].folder.clone()
+        let at: Option<u64> = .None
+        for k in 0..out.len() { if out[k].folder == folder { at = .Some(k) } }
+        if at is .Some(k) { out[k].items.push(i) } else {
+            let k = out.len()
+            while k > 0 && folder != "" && (out[k - 1].folder == "" || Sorting.before(folder, out[k - 1].folder)) { k -= 1 }
+            let _ = try out.insert(k, Section { folder, items: [i] })
+        }
+    }
+    out
+}
