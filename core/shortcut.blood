@@ -55,5 +55,7 @@ pub fn hotkeys() -> Vec<Hotkey> {
         Hotkey { on: "soundOutputSwitcherEnabled", key: "soundOutputSwitcherShortcut", default: layer(1), title: "Next sound output", command: "sound|next" }
         Hotkey { on: "quitAppsShortcutEnabled", key: "quitAppsShortcut", default: layer(12), title: "Quit all apps", command: "quitall|all" }
         Hotkey { on: "quitAppsExceptFrontShortcutEnabled", key: "quitAppsExceptFrontShortcut", default: layer(31), title: "Quit all apps except the front one", command: "quitall|others" }
+        Hotkey { on: "clipboardHistoryShortcutEnabled", key: "clipboardHistoryShortcut", default: layer(9), title: "Paste from the clipboard history", command: "history" }
+        Hotkey { on: "screenOCRShortcutEnabled", key: "screenOCRShortcut", default: layer(17), title: "Copy text from the screen", command: "scan" }
     ]
 }

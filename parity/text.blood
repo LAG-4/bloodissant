@@ -1,0 +1,25 @@
+namespace parity
+
+pub fn text(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    for line in all.lines() {
+        let f = line.split(" ")
+        n += 1
+        let same = if f[0] == "secret" { core.history.secret(unhex(f[1]), f[2] == "true") == (f[3] == "true") } else {
+            let lines: Vec<core.scan.Line> = []
+            let i: u64 = 3
+            while i + 2 < f.len() {
+                lines.push(core.scan.Line { text: unhex(f[i]), x: std.num.parse_f64(f[i + 1]) ?? -1.0, y: std.num.parse_f64(f[i + 2]) ?? -1.0 })
+                i += 3
+            }
+            core.scan.join(lines, f[1] == "true") == unhex(f[2])
+        }
+        if !same {
+            bad += 1
+            if bad <= 8 { std.sys.Stdio.eprintln("differs: ${if f[0] == "secret" { unhex(f[1]) } else { line.clone() }} | ${f[f.len() - 1]}") }
+        }
+    }
+    std.sys.Stdio.eprintln("text: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

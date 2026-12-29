@@ -99,3 +99,22 @@ test "every layout has its own name and shortcut" {
     for i in 0..all.len() { for j in 0..i { assert all[i].key() != all[j].key() && (all[i].starts_with().is_none() || all[i].starts_with() != all[j].starts_with()) } }
     assert all[0].key() == "windowLayoutShortcutLeft" && all[28].key() == "windowLayoutShortcutTopLeftSixth"
 }
+
+test "recognised text reads in order" {
+    let l: Vec<core.scan.Line> = [core.scan.Line { text: "world", x: 0.5, y: 0.901 }, core.scan.Line { text: "below", x: 0.1, y: 0.5 }, core.scan.Line { text: "hello", x: 0.1, y: 0.9 }, core.scan.Line { text: " ", x: 0.0, y: 0.7 }]
+    assert core.scan.join(l, true) == "hello world below" && core.scan.join(l, false) == "hello\nworld\nbelow"
+    assert core.scan.join([core.scan.Line { text: "日本", x: 0.0, y: 0.9 }, core.scan.Line { text: "語", x: 0.0, y: 0.5 }], true) == "日本語"
+}
+
+test "the clipboard history keeps each copy once, newest first" {
+    let h: Vec<str> = []
+    for s in ["a", "b", " ", "a", "c", "d"] { core.history.add(mut h, s, 3) }
+    assert h == ["d", "c", "a"]
+    assert core.history.brief("  one\n\n two ") == "one two" && core.history.private("org.nspasteboard.ConcealedType")
+}
+
+test "secrets are told from ordinary text" {
+    for s in ["API_KEY=abc", "\"password\": \"x\"", "run --token abc", "aws_secret_access_key = x", "SECRET_KEY_BASE=1", "password_2: x", "sk-abc123def456ghi789xyz"] { assert core.history.secret(s, false) }
+    for s in ["max_tokens = 5", "password =", "a token is needed", "--token", "password1234=x", "123e4567-e89b-12d3-a456-426614174000", "hello", "a1-"] { assert !core.history.secret(s, false) }
+    assert !core.history.secret("https://a.example/abc123def456", true) && core.history.secret("https://a.example/?token=x", true)
+}

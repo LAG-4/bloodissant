@@ -12,7 +12,7 @@ pub service Store {
 pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? starts_on(key) }
 
 /// The few switches that start on.
-fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" => true, _ => false } }
+fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" | "clipboardHistoryShortcutEnabled" | "screenOCRShowCopyConfirmation" => true, _ => false } }
 
 /// A switch. `skip` names its list of apps to leave alone, when it has one.
 pub struct Toggle { pub key: str, pub title: str, pub skip: str = "", pub skip_title: str = "Leave these apps alone" }
@@ -122,6 +122,7 @@ pub fn quit_rule(side: str) -> core.guard.Rule needs { Store } {
         show: on("quitProtection${side}ShowFeedback")
     }
 }
+pub fn history_limit() -> u64 needs { Store } { core.history.limit(Store.int("clipboardHistoryLimit") ?? 50) }
 pub fn tap_fingers() -> i64 needs { Store } { one_of("middleClickTapFingers", [0, 3, 4], 0) }
 pub fn hover_ms() -> i64 needs { Store } { if on("focusFollowsMouseEnabled") { core.hover.delay(Store.int("focusFollowsMouseDelayMilliseconds") ?? 250) } else { 0 } }
 pub fn layout_room() -> core.layout.Room needs { Store } {

@@ -1,0 +1,16 @@
+#!/bin/zsh
+# Cuts the pure rules out of Vorssaint files whose other parts need the whole app. Usage: oracle/cut.sh SERVICES_FOLDER
+set -euo pipefail
+src="$1"
+mkdir -p build/oracle
+{
+    echo "import CoreGraphics\nimport Foundation"
+    sed -n '/^enum WindowLayoutAction/,/var id/p' "$src"/WindowLayout/WindowLayoutSupport.swift
+    echo "}"
+    sed -n '/^enum WindowLayoutMargin/,/^}/p;/^enum WindowLayoutGeometry/,/^}/p;/^struct WindowLayoutFrame/,/^}/p;/^struct WindowLayoutSettledFrame/,/^}/p' "$src"/WindowLayout/WindowLayoutSupport.swift
+} > build/oracle/geometry.swift
+{
+    echo "import Foundation"
+    sed -n '/^enum ClipboardHistorySensitiveText/,/^}/p' "$src"/Clipboard/ClipboardHistorySupport.swift
+    sed -n '/    struct RecognizedLine/,/MARK: - QR codes/p' "$src"/QuickTools/QuickToolsSupport.swift | sed 's/private static func/func/;s/static func/func/'
+} > build/oracle/text.swift

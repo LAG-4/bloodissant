@@ -9,7 +9,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         if a.len() == 2 && a[0] == "links" { return if links(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "hands" { return if hands(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "layout" { return if layout(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
-        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce|links|hands|layout FILE")
+        if a.len() == 2 && a[0] == "text" { return if text(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
+        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce|links|hands|layout|text FILE")
         2
     }
 }
