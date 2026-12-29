@@ -1,0 +1,55 @@
+/// The person's own links: a web address, a place on disk or a command, by name. `{query}` is what follows the name.
+namespace core.quick
+
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Quick { pub id: str, pub name: str = "", pub kind: str = "link", pub destination: str = "", pub runs_without_argument: bool = false, pub runs_directly: bool = false }
+
+pub fn read(s: str) -> Vec<Quick> { if s == "" { [] } else { std.json.decode<Vec<Quick>>(s) ?? [] } }
+pub fn write(list: Vec<Quick>) -> str { std.json.encode(list) }
+
+/// What is typed after the name, as in `wiki blood` for a link called Wiki.
+pub fn rest(typed: str, name: str) -> Option<str> needs { core.search.Folding } {
+    let n = core.search.normal(name)
+    if n == "" || !core.search.normal(typed).starts_with("$n ") { return .None }
+    let words: Vec<str> = []
+    for w in std.text.replace(typed, "\t", " ").split(" ") { if w != "" { words.push(w.clone()) } }
+    let k = n.split(" ").len()
+    if words.len() <= k { return .None }
+    let out = ""
+    for i in k..words.len() {
+        if out != "" { out.push(" ") }
+        out.push(words[i])
+    }
+    .Some(out)
+}
+/// Fit for a web address: everything but letters, digits and -._~ in hex.
+pub fn escaped(s: str) -> str {
+    let out = ""
+    let hex = "0123456789ABCDEF"
+    for c in s.chars() {
+        if std.text.is_alphanumeric(c) && c < 0x80 || c == '-' || c == '.' || c == '_' || c == '~' {
+            out.push_char(c)
+            continue
+        }
+        let one = ""
+        one.push_char(c)
+        for i in 0..one.len() {
+            let b = one.byte(i).to_u64()
+            out.push("%${hex[b / 16..b / 16 + 1]}${hex[b % 16..b % 16 + 1]}")
+        }
+    }
+    out
+}
+pub struct Fill { pub query: str = "", pub clipboard: str = "", pub selection: str = "", pub date: str = "" }
+pub fn fill(q: Quick, with: Fill) -> str {
+    let out = q.destination.clone()
+    for (mark, value) in [("{query}", with.query.clone()), ("{clipboard}", with.clipboard.clone()), ("{selection}", with.selection.clone()), ("{date}", with.date.clone())] { if out.contains(mark) { out = std.text.replace(out, mark, if q.kind == "link" { escaped(value) } else { value }) } }
+    if q.kind == "link" && out != "" && !out.contains(":") { "https://$out" } else { out }
+}
+test "links" {
+    let q = Quick { id: "1", name: "Wiki", destination: "https://en.wikipedia.org/w/index.php?search={query}" }
+    assert fill(q, Fill { query: "a b/ü" }) == "https://en.wikipedia.org/w/index.php?search=a%20b%2F%C3%BC"
+    assert fill(Quick { id: "2", destination: "example.com" }, Fill {}) == "https://example.com"
+    assert read(write([q.clone()])) == [q]
+    assert read("[{\"id\":\"3\",\"kind\":\"place\"}]")[0].kind == "place"
+}
