@@ -19,3 +19,8 @@ mkdir -p build/oracle
     sed -n '/static let buttonRange/p;/static let sideWheel/p;/    struct SideWheelGestureGate/,/^    }/p;/static func sideWheelInput/,/^    }/p' "$src"/MouseButtons/MouseButtonShortcutSupport.swift
     echo "}"
 } > build/oracle/buttons.swift
+{
+    echo "import ApplicationServices\nimport Foundation"
+    sed -n '/^enum AutoQuitWindowEvent/,$p' "$src"/AutoQuit/AutoQuitSupport.swift
+    sed -n '/^enum SpacesRearrangeSetting/,/^}/p;/^enum SpacesOrderSupport/,/^}/p' "$src"/SpacesOrder/SpacesOrderHold.swift
+} > build/oracle/windows.swift

@@ -17,6 +17,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Middle click, side buttons and quit protection rules | 199,236 cases | 0 |
 | Password check and joining read text | 200,000 texts | 0 |
 | Tilting wheel, dragging to change Spaces, Dock clicks | 200,000 cases | 0 |
+| Whether an app has a window left, Spaces order | 200,000 cases | 0 |
 
 To check that the last three can fail, eleven small bugs were put into the port one at a time. Three slipped past the first
 password and text inputs, which now include real key names, closer lines and the edges of each script. All are caught now.

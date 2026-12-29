@@ -11,7 +11,8 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         if a.len() == 2 && a[0] == "layout" { return if layout(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "text" { return if text(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
         if a.len() == 2 && a[0] == "buttons" { return if buttons(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
-        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce|links|hands|layout|text|buttons FILE")
+        if a.len() == 2 && a[0] == "windows" { return if windows(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
+        std.sys.Stdio.eprintln("usage: parity scroll|glide|debounce|links|hands|layout|text|buttons|windows FILE")
         2
     }
 }

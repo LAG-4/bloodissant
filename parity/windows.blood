@@ -1,0 +1,66 @@
+namespace parity
+
+fn maybe(s: str) -> Option<bool> { if s == "-" { .None } else { .Some(s == "1") } }
+fn said(b: Option<bool>) -> str { if b is .Some(v) { yes(v) } else { "-" } }
+fn numbers(s: str) -> Option<Vec<u64>> {
+    if s == "-" { return .None }
+    let out: Vec<u64> = []
+    if s != "." { for x in s.split(",") { out.push(n(x).to_u64()) } }
+    .Some(out)
+}
+/// One case's answers, as the original was given them.
+struct Case { rows: Vec<Vec<str>>, helpers: Vec<str>, front: str }
+fn Case.of(c: Case, id: i64, i: u64) -> str {
+    let out = "-"
+    for r in c.rows { if n(r[1]) == id { out = r[i].clone() } }
+    out
+}
+layer Given(c: Case): core.vacant.Ask {
+    fn owner_of(pid: i64) -> i64 { if c.helpers[(pid - 2).to_u64()] == "1" { 1 } else { pid } }
+    fn minimized(id: i64) -> Option<bool> { maybe(c.of(id, 7)) }
+    fn visible() -> Option<Vec<u64>> { numbers(c.front) }
+    fn spaces(id: i64) -> Option<Vec<u64>> { numbers(c.of(id, 8)) }
+}
+
+pub fn windows(text: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let total: u64 = 0
+    for line in text.lines() {
+        let f = line.split(" ")
+        total += 1
+        let ok = match f[0] {
+            "rows" => {
+                let rows: Vec<core.vacant.Row> = []
+                let raw: Vec<Vec<str>> = []
+                for i in 6..f.len() {
+                    let p = f[i].split("/")
+                    rows.push(core.vacant.Row { pid: n(p[0]), id: n(p[1]), layer: n(p[2]), alpha: r(p[3]), w: r(p[4]), h: r(p[5]), shown: p[6] == "1" })
+                    raw.push(p)
+                }
+                let c = Case { rows: raw, helpers: [f[2].clone(), f[3].clone()], front: f[4].clone() }
+                f[5] == yes(provide { Given(c) } { core.vacant.has_window(rows, 1, f[1] == "1") })
+            }
+            "kind" => f[4] == said(core.vacant.standard(maybe(f[1]), if f[2] == "-" { "" } else { f[2] }, if f[3] == "-" { "" } else { f[3] }))
+            "except" => f[3] == yes(core.vacant.excepted([f[1].clone()], f[2].split(",")))
+            _ => {
+                let now: core.order.Reads = match f[2] { "absent" => .Absent, "on" => .On, "off" => .Off, "foreign" => .Foreign, _ => .Unread }
+                let words = f[8].clone()
+                for i in 9..f.len() { words.push(" ${f[i]}") }
+                if core.order.owed(words) is .Some(o) {
+                    let dock: Option<bool> = if f[6] == "1" { .Some(o.fixed) } else { .None }
+                    let s = match core.order.step(f[1] == "1", now, if f[3] == "-" { "" } else { f[3] }, dock) {
+                        .Nothing => "nothing", .Hold { mark } => "hold-$mark", .Remember => "remember", .Release { remove } => "release-${yes(remove)}"
+                        .Forget => "forget", .LetGo => "let-go", .Restart => "restart"
+                    }
+                    s == f[7] && o.text() == words && yes(o.holds(n(f[4]), now)) == f[5]
+                } else { false }
+            }
+        }
+        if !ok {
+            bad += 1
+            if bad <= 8 { std.sys.Stdio.eprintln("differs: $line") }
+        }
+    }
+    std.sys.Stdio.eprintln("windows: $total cases, $bad differ")
+    if total == 0 { 1 } else { bad }
+}

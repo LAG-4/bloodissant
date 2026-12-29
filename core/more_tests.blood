@@ -134,3 +134,29 @@ test "a click on the Dock icon" {
     assert core.dock.act(min, core.dock.Now { front: true, open: true }) == .Minimize && core.dock.act(min, core.dock.Now { minimized: true, ours: true }) == .Restore
     assert core.dock.act(min, core.dock.Now { minimized: true }) == .Nothing && core.dock.act(min, core.dock.Now { open: true }) == .Nothing
 }
+
+layer Quiet(small: bool): core.vacant.Ask {
+    fn owner_of(pid: i64) -> i64 { if pid == 9 { 1 } else { pid } }
+    fn minimized(id: i64) -> Option<bool> { .Some(small) }
+    fn visible() -> Option<Vec<u64>> { .Some([1]) }
+    fn spaces(id: i64) -> Option<Vec<u64>> { .Some(if id == 7 { [2] } else { [1] }) }
+}
+test "an app has no window left" {
+    let w = core.vacant.Row { pid: 1, id: 5, layer: 0, alpha: 1.0, w: 400.0, h: 300.0, shown: false }
+    provide { Quiet(false) } {
+        // Hidden on the Space in front, as apps that keep their window leave it.
+        assert !core.vacant.has_window([w], 1, true)
+        // On another Space, or an Open panel drawn by a helper.
+        assert core.vacant.has_window([core.vacant.Row { id: 7, ..w }], 1, true)
+        assert core.vacant.has_window([core.vacant.Row { pid: 9, shown: true, ..w }], 1, true) && !core.vacant.has_window([core.vacant.Row { pid: 8, shown: true, ..w }], 1, true)
+    }
+    provide { Quiet(true) } { assert core.vacant.has_window([w], 1, true) }
+    assert core.vacant.on_close(14.0, 16.0) && !core.vacant.on_close(34.0, 16.0) && core.vacant.excepted(["com.apple.finder"], [])
+}
+
+test "Spaces go back to how they were" {
+    let first = core.order.step(true, .Absent, "", .None)
+    assert first == .Hold { mark: "absent" } && core.order.step(true, .Off, "absent", .None) == .Nothing
+    assert core.order.step(false, .Off, "absent", .None) == .Release { remove: true } && core.order.step(true, .On, "absent", .None) == .LetGo
+    assert core.order.step(true, .Off, "on", .Some(false)) == .Restart
+}

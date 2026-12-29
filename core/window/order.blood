@@ -1,0 +1,50 @@
+/// Keeping Spaces in a fixed order: the Dock's `mru-spaces` preference is held off, and put back when the feature lets go.
+namespace core.order
+
+@derive(Copy, Eq)
+pub enum Reads { Absent, On, Off, Foreign, Unread }
+/// What to do next. `Hold` and `Release` write the preference, and the Dock reads it when it starts again.
+@derive(Eq)
+pub enum Step { Nothing, Hold { mark: str }, Remember, Release { remove: bool }, Forget, LetGo, Restart }
+
+/// Whether a Dock with this preference keeps the order. `.None` when that can't be told.
+pub fn fixed(r: Reads) -> Option<bool> { match r { .Absent | .On => .Some(false), .Off => .Some(true), _ => .None } }
+fn word(r: Reads) -> str { match r { .Absent => "absent", .On => "on", .Off => "off", _ => "" } }
+fn reads(s: str) -> Option<Reads> { match s { "absent" => .Some(.Absent), "on" => .Some(.On), "off" => .Some(.Off), _ => .None } }
+
+/// A Dock that hasn't read the preference since it was written: its process, what it does, and what was written meanwhile.
+pub struct Owed { pub dock: i64, pub fixed: bool, pub wrote: Vec<Reads> = [] }
+pub fn Owed.holds(o: Owed, dock: i64, now: Reads) -> bool { o.dock > 0 && dock == o.dock && o.wrote.contains(now) }
+pub fn Owed.text(o: Owed) -> str {
+    let out = "${o.dock} ${if o.fixed { "fixed" } else { "rearranging" }}"
+    for w in o.wrote { out.push(" ${word(w)}") }
+    out
+}
+pub fn owed(s: str) -> Option<Owed> {
+    let f = s.split(" ")
+    if f.len() < 3 || (f[1] != "fixed" && f[1] != "rearranging") { return .None }
+    let dock: Option<i64> = try std.num.parse_i64(f[0])
+    let out = Owed { dock: if dock is .Some(d) { d } else { return .None }, fixed: f[1] == "fixed" }
+    for i in 2..f.len() { if reads(f[i]) is .Some(r) { out.wrote.push(r) } else { return .None } }
+    .Some(out)
+}
+
+/// `mark` is what to put back: `absent`, `on`, or `off` for nothing; "" while the feature holds nothing. `dock` is what the
+/// Dock still does while it owes a restart.
+pub fn step(wanted: bool, now: Reads, mark: str, dock: Option<bool>) -> Step {
+    if now == .Unread { return .Nothing }
+    if dock is .Some(keeps) {
+        let goal: Option<bool> = if wanted { .Some(true) } else if mark != "" && mark != "off" { .Some(false) } else { fixed(now) }
+        if fixed(now) is .Some(says) { if says != keeps && goal == .Some(says) { return .Restart } }
+        let next = step(wanted, now, mark, .None)
+        return if next is .LetGo { .Hold { mark: mark.clone() } } else { next }
+    }
+    if wanted {
+        return match now {
+            .Off => if mark == "" { .Remember } else { .Nothing }
+            .Absent | .On => if mark != "" { .LetGo } else { .Hold { mark: word(now) } }
+            _ => .Nothing
+        }
+    }
+    if mark == "" { .Nothing } else if mark == "off" || now != .Off { .Forget } else { .Release { remove: mark == "absent" } }
+}

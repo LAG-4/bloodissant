@@ -26,6 +26,8 @@ swiftc -O oracle/text/main.swift build/oracle/text.swift -o build/oracle/text &
 text=$!
 swiftc -O oracle/buttons/main.swift build/oracle/buttons.swift "$src"/MouseButtons/MouseSpacesGestureSupport.swift "$src"/DockClick/DockClickSupport.swift -o build/oracle/buttons &
 buttons=$!
+swiftc -O oracle/windows/main.swift build/oracle/windows.swift -o build/oracle/windows &
+windows=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -35,9 +37,10 @@ wait $hands
 wait $layout
 wait $text
 wait $buttons
+wait $windows
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons; do
+for area in scroll glide debounce links hands layout text buttons windows; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

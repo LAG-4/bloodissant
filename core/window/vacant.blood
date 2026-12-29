@@ -1,0 +1,88 @@
+/// When an app has no window left and may quit.
+namespace core.vacant
+
+/// One row of the window server's list.
+@derive(Copy)
+pub struct Row { pub pid: i64, pub id: i64, pub layer: i64, pub alpha: f64, pub w: f64, pub h: f64, pub shown: bool }
+/// Questions about one window or process that are only asked when the answer matters. `.None` is no answer.
+pub service Ask {
+    /// The app a helper process works for.
+    fn owner_of(pid: i64) -> i64;
+    fn minimized(id: i64) -> Option<bool>;
+    fn visible() -> Option<Vec<u64>>;
+    fn spaces(id: i64) -> Option<Vec<u64>>;
+}
+@derive(Copy, Eq)
+pub enum Role { Shown, Away, Unrelated }
+
+/// `all` also counts what isn't an ordinary window, such as a slideshow or an Open panel drawn by a helper.
+pub fn role(r: Row, own: bool, all: bool) -> Role {
+    if r.alpha <= 0.0 || r.w < 80.0 || r.h < 80.0 { return .Unrelated }
+    if own && r.layer == 0 { return if r.shown { .Shown } else { .Away } }
+    if all && r.shown && r.layer >= 0 { .Shown } else { .Unrelated }
+}
+/// A window on another Space is one swipe away. One the app only hid belongs to no Space, or to the one in front.
+pub fn keeps(on: Option<Vec<u64>>, visible: Option<Vec<u64>>) -> bool {
+    let mine = if on is .Some(s) { s } else { return true }
+    if mine.is_empty() { return false }
+    let front = if visible is .Some(v) { v } else { return true }
+    for s in mine { if front.contains(s) { return false } }
+    true
+}
+pub fn has_window(rows: Vec<Row>, pid: i64, all: bool) -> bool needs { Ask } {
+    let front: Option<Vec<u64>> = .None
+    let asked = false
+    let others: Vec<i64> = []
+    for r in rows {
+        if r.pid != pid && !all { continue }
+        match role(r, r.pid == pid, all) {
+            .Shown => {
+                if r.pid == pid { return true }
+                if others.contains(r.pid) { continue }
+                if Ask.owner_of(r.pid) == pid { return true }
+                others.push(r.pid)
+            }
+            .Away => {
+                if r.id == 0 {
+                    if all { return true }
+                    continue
+                }
+                if Ask.minimized(r.id) != .Some(false) { return true }
+                if !asked {
+                    front = Ask.visible()
+                    asked = true
+                }
+                if keeps(Ask.spaces(r.id), front) { return true }
+            }
+            .Unrelated => {}
+        }
+    }
+    false
+}
+
+/// What Accessibility says about an app's windows. `Unsure` also stands for an answer that came too late.
+@derive(Copy, Eq)
+pub enum Seen { Empty, Unlisted, Unsure, Present }
+/// `minimized` is `.None` when the window didn't say. `.None` comes back when it can't be told what the window is.
+pub fn standard(minimized: Option<bool>, role: str, subrole: str) -> Option<bool> {
+    if minimized == .Some(true) && role == "AXWindow" { return .Some(true) }
+    if minimized == .Some(true) && role == "" { return .None }
+    if subrole == "" { return if role == "AXWindow" { .Some(true) } else { .None } }
+    if subrole == "AXStandardWindow" || subrole == "AXFullScreenWindow" { return .Some(true) }
+    // A minimized window can call itself a dialog.
+    if minimized.is_none() { .None } else { .Some(false) }
+}
+
+/// Finder can't quit, and the phone app must stay to take calls.
+pub fn never() -> Vec<str> { ["com.apple.finder", "com.apple.mobilephone"] }
+/// `names` are the app's own identifier and those of the apps it ships inside.
+pub fn excepted(names: Vec<str>, listed: Vec<str>) -> bool {
+    for n in names {
+        if never().contains(n) || listed.contains(n) { return true }
+        // Windows of a guest system run as apps of their own.
+        if n.starts_with("com.parallels.winapp.") && listed.contains("com.parallels.desktop.console") { return true }
+    }
+    false
+}
+/// The close button's part of a window, from its top left corner.
+pub fn on_close(dx: f64, dy: f64) -> bool { dx >= 0.0 && dy >= 0.0 && std.f64.max(dx, dy) <= 35.0 && std.f64.abs(dx - dy) <= 9.0 }
