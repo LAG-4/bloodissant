@@ -20,6 +20,24 @@ pub fn copy_text(s: str) needs { Rt } {
     let _ = write_text(b, ns(s), TEXT)
 }
 
+/// The copied text, unless it is marked private, came from one of `skip`, or looks like a secret and `careful` is set.
+pub fn copied(b: Obj, skip: Vec<str>, careful: bool) -> Option<str> needs { Rt } {
+    for k in kinds(b) { if core.history.private(k) { return .None } }
+    if !skip.is_empty() {
+        let from = text(Rt.o(Rt.o(workspace(), Rt.sel(c"frontmostApplication")), Rt.sel(c"bundleIdentifier")))
+        if skip.contains(from) { return .None }
+    }
+    let s = read_text(b, TEXT)
+    if !s.ok() || (careful && secret(text(trimmed(s)))) { .None } else { .Some(text(s)) }
+}
+/// Asking macOS whether it is an address is the slow part, so that comes last.
+pub fn secret(s: str) -> bool needs { Rt } { core.history.names_secret(s) || (core.history.random(s) && !web(s)) }
+fn web(s: str) -> bool needs { Rt } {
+    let u = Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns(s))
+    let scheme = if u.ok() { std.text.lower(text(Rt.o(u, Rt.sel(c"scheme")))) } else { "" }
+    (scheme == "http" || scheme == "https") && Rt.o(u, Rt.sel(c"host")).ok()
+}
+
 fn uttype(kind: str) -> Obj needs { Rt } { Rt.o_o(Rt.cls(c"UTType"), Rt.sel(c"typeWithIdentifier:"), ns(kind)) }
 fn is_a(t: Obj, kind: str) -> bool needs { Rt } { t.ok() && Rt.b_o(t, Rt.sel(c"conformsToType:"), uttype(kind)) }
 fn is_any(t: Obj, list: [str]) -> bool needs { Rt } {
@@ -43,7 +61,7 @@ fn address(s: Obj) -> str needs { Rt } {
 /// The cleaned form of a web link; `.None` for anything else.
 pub fn clean_link(s: str, r: core.links.Rules) -> Option<core.links.Cleaned> needs { Rt } {
     if !core.links.maybe(s) { return .None }
-    let link = s.trim()
+    let link = core.scan.bare(s)
     let c = Rt.o_o(Rt.cls(c"NSURLComponents"), Rt.sel(c"componentsWithString:"), ns(link))
     let scheme = std.text.lower(text(Rt.o(c, Rt.sel(c"scheme"))))
     let host = Rt.o(c, Rt.sel(c"host"))

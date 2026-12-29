@@ -1,0 +1,97 @@
+/// The screen: brightness, pictures of it, and the text in them.
+namespace mac
+
+pub extern service Screen {
+    fn brightness(f: u64, display: u32) -> f32 = "bl_brightness";
+    fn set_brightness(f: u64, display: u32, level: f32) -> i32 = "bl_set_brightness";
+}
+const DISPLAYS: std.ffi.CStr = c"/System/Library/PrivateFrameworks/DisplayServices.framework/DisplayServices"
+fn display_call(name: std.ffi.CStr) -> u64 needs { Dl } {
+    let lib = Dl.open(DISPLAYS, 1)
+    if lib == 0 { 0 } else { Dl.find(lib, name) }
+}
+
+/// A display whose brightness macOS can set, from 0 to 1.
+pub struct Lit { pub id: u32, pub name: str, pub level: f64 }
+pub fn lit_displays() -> Vec<Lit> needs { Rt, Dl, Screen } {
+    let out: Vec<Lit> = []
+    let get = display_call(c"DisplayServicesGetBrightness")
+    if get == 0 { return out }
+    let list = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    for i in 0..count(list) {
+        let s = at(list, i)
+        let id = (number(field(Rt.o(s, Rt.sel(c"deviceDescription")), "NSScreenNumber")) ?? 0).to_u32()
+        let level = Screen.brightness(get, id).to_f64()
+        if level >= 0.0 { out.push(Lit { id, name: text(Rt.o(s, Rt.sel(c"localizedName"))), level }) }
+    }
+    out
+}
+pub fn light(id: u32, level: f64) -> bool needs { Dl, Screen } {
+    let set = display_call(c"DisplayServicesSetBrightness")
+    set != 0 && Screen.set_brightness(set, id, std.f64.max(0.0, std.f64.min(1.0, level)).to_f32()) == 0
+}
+
+/// A new file name in the temporary folder.
+fn spare_file(kind: str) -> str needs { Rt } {
+    let base = text(Rt.o(Rt.o(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"temporaryDirectory")), Rt.sel(c"path")))
+    "$base/bloodissant-${text(Rt.o(Rt.o(Rt.cls(c"NSUUID"), Rt.sel(c"UUID")), Rt.sel(c"UUIDString")))}.$kind"
+}
+pub fn is_file(path: str) -> bool needs { Rt } { Rt.b_o(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"fileExistsAtPath:"), ns(path)) }
+fn delete_file(path: str) needs { Rt } { let _ = Rt.b_oe(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"removeItemAtPath:error:"), ns(path), 0) }
+
+/// The text in a picture, top to bottom. "" when there is none.
+pub fn read_picture(path: str, one_line: bool) -> str needs { Rt, Win } {
+    let lines = lines_in(path, 0, true)
+    // The quick reader finds some short or stylised text that the careful one skips.
+    if lines.is_empty() { lines = lines_in(path, 1, false) }
+    core.scan.join(lines, one_line)
+}
+fn lines_in(path: str, level: i64, any_language: bool) -> Vec<core.scan.Line> needs { Rt, Win } {
+    let out: Vec<core.scan.Line> = []
+    let ask = new(c"VNRecognizeTextRequest")
+    Rt.v_i(ask, Rt.sel(c"setRecognitionLevel:"), level)
+    Rt.v_b(ask, Rt.sel(c"setUsesLanguageCorrection:"), true)
+    Rt.v_b(ask, Rt.sel(c"setAutomaticallyDetectsLanguage:"), any_language)
+    let h = Rt.o_oo(Rt.o(Rt.cls(c"VNImageRequestHandler"), Rt.sel(c"alloc")), Rt.sel(c"initWithURL:options:"), file_url(path), Rt.o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionary")))
+    if Rt.b_oe(h, Rt.sel(c"performRequests:error:"), array([ask]), 0) {
+        let found = Rt.o(ask, Rt.sel(c"results"))
+        if found.ok() {
+            for i in 0..count(found) {
+                let best = Rt.o_i(at(found, i), Rt.sel(c"topCandidates:"), 1)
+                if count(best) == 0 { continue }
+                let r = box_of(at(found, i))
+                out.push(core.scan.Line { text: text(Rt.o(at(best, 0), Rt.sel(c"string"))), x: r.x, y: r.y + r.h / 2.0 })
+            }
+        }
+    }
+    Rt.v(h, Rt.sel(c"release"))
+    out
+}
+fn box_of(o: Obj) -> core.layout.Rect needs { Rt, Win } { Win.rect(o, Rt.sel(c"boundingBox")) }
+
+/// Lets the user pick an area and returns its text; `.None` when they pressed Escape.
+pub fn read_screen(one_line: bool) -> Option<str> needs { Rt, Win } {
+    let path = spare_file("png")
+    let _ = run("/usr/sbin/screencapture", ["-i", "-x", path.clone()])
+    if !is_file(path) { return .None }
+    let s = read_picture(path, one_line)
+    delete_file(path)
+    .Some(s)
+}
+/// Takes a picture the macOS way: `how` is `-i` for an area, `-iW` for a window or "" for everything. To the clipboard, or
+/// to a dated file on the desktop. Returns false when nothing was taken.
+pub fn take_picture(how: str, to_clipboard: bool) -> bool needs { Rt } {
+    let args: Vec<str> = []
+    if how != "" { args.push(how.clone()) }
+    if to_clipboard {
+        args.push("-c")
+        let before = copies(clipboard())
+        return run("/usr/sbin/screencapture", args) == 0 && copies(clipboard()) != before
+    }
+    let day = new(c"NSDateFormatter")
+    Rt.v_o(day, Rt.sel(c"setDateFormat:"), ns("yyyy-MM-dd HH.mm.ss"))
+    let path = text(Rt.o(ns("~/Desktop/Screenshot ${text(Rt.o_o(day, Rt.sel(c"stringFromDate:"), Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date"))))}.png"), Rt.sel(c"stringByExpandingTildeInPath")))
+    args.push(path.clone())
+    let _ = run("/usr/sbin/screencapture", args)
+    is_file(path)
+}

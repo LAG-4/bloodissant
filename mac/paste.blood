@@ -26,7 +26,7 @@ fn plain(b: Obj) -> Option<str> needs { Rt } {
         if is_any(t, ["public.rtf", "com.apple.rtfd", "com.apple.flat-rtfd"]) { rich = true }
     }
     let s = read_text(b, TEXT)
-    if media { return if s.ok() && text(s).trim() != "" && (rich || !names_media(text(s))) { .Some(text(s)) } else { .None } }
+    if media { return if s.ok() && core.scan.bare(text(s)) != "" && (rich || !names_media(text(s))) { .Some(text(s)) } else { .None } }
     if s.ok() { return .Some(text(s)) }
     for (kind, how) in [("public.rtf", c"initWithRTF:documentAttributes:"), ("public.html", c"initWithHTML:documentAttributes:")] {
         let d = Rt.o_o(b, Rt.sel(c"dataForType:"), ns(kind))
@@ -41,7 +41,7 @@ fn plain(b: Obj) -> Option<str> needs { Rt } {
 }
 /// Whether text beside a picture only names it: one link or one media file name.
 fn names_media(s: str) -> bool needs { Rt } {
-    let t = s.trim()
+    let t = core.scan.bare(s)
     for c in t.chars() { if std.text.is_whitespace(c) { return false } }
     let low = std.text.lower(t)
     if low.starts_with("data:") || low.starts_with("blob:") || low.contains("://") { return true }
@@ -69,6 +69,9 @@ fn press_paste(code: i64) -> bool needs { Ax, Ev } {
     }
     true
 }
+
+/// Pastes the clipboard as it is.
+pub fn paste_now(code: i64) needs { Ax, Ev } { let _ = press_paste(code) }
 
 /// Every item with all its data, to be put back later.
 fn snapshot(b: Obj) -> Vec<Obj> needs { Rt } {

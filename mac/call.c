@@ -21,3 +21,7 @@ void bl_forward(void *target, void *method, void *value) {
 // The address of the trackpad callback, which is registered through a function found with dlsym.
 int bl_touch(word device, word data, int count, double time, int frame, word user);
 word bl_touch_address(void) { return (word)bl_touch; }
+
+// Display brightness goes through functions found with dlsym that take a float. -1 when the display has none.
+int bl_set_brightness(int (*f)(unsigned, float), unsigned display, float level) { return f(display, level); }
+float bl_brightness(int (*f)(unsigned, float *), unsigned display) { float v = -1; return f(display, &v) == 0 ? v : -1; }

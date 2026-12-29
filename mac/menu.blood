@@ -177,8 +177,11 @@ pub fn every(seconds: f64, tolerance: f64, target: Obj, method: std.ffi.CStr) ->
 }
 pub fn timer_stop(t: Obj) needs { Rt } { if t.ok() { Rt.v(t, Rt.sel(c"invalidate")) } }
 
-/// Opens a menu in the top left corner of the screen and waits until it closes.
-pub fn menu_open(m: Obj) needs { Rt } { let _ = Rt.b_open(m, Rt.sel(c"popUpMenuPositioningItem:atLocation:inView:"), NIL, 80.0, 900.0, NIL) }
+/// Opens a menu at the pointer, or in the top left corner of the screen, and waits until it closes.
+pub fn menu_open(m: Obj, at_pointer: bool) needs { Rt, Win } {
+    let at = if at_pointer { Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation")) } else { Point { x: 80.0, y: 900.0 } }
+    let _ = Rt.b_open(m, Rt.sel(c"popUpMenuPositioningItem:atLocation:inView:"), NIL, at.x, at.y, NIL)
+}
 
 /// The process's own arguments, for `--menus` and `--show`.
 pub fn argument(i: i64) -> str needs { Rt } {
