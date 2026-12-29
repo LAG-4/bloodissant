@@ -1,13 +1,13 @@
 # Bloodissant
 
 A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS menu bar toolkit to the
-[Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: there is no Swift or
-Objective-C source in this repository.
+[Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: the app contains no Swift
+or Objective-C. The only Swift here is the [test oracle](docs/PARITY.md), which runs Vorssaint's code to compare results.
 
 > **Early work in progress.** The foundation is being built and no Vorssaint feature is finished yet.
 > For a working app today, use the original.
 
-[Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Credits and license](NOTICE.md)
+[Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Credits and license](NOTICE.md)
 
 ## Build
 
@@ -21,7 +21,7 @@ blood build app.main -o build/bloodissant
 ./build/bloodissant
 ```
 
-At this stage the program shows a menu bar item for two seconds and quits. It exists to prove the AppKit layer.
+For now the program shows a menu bar item for two seconds and quits. It exists to prove the AppKit layer.
 
 ## License
 

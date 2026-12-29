@@ -1,0 +1,48 @@
+namespace parity
+
+fn int(f: Vec<str>, i: u64) -> i64 { std.num.parse_i64(f[i]) ?? -999999 }
+fn real(s: str) -> f64 { std.f64.from_bits(std.num.parse_u64(s) ?? 0) }
+fn axis(f: Vec<str>, i: u64) -> core.wheel.Axis { core.wheel.Axis { line: int(f, i), point: int(f, i + 1), fixed: real(f[i + 2]) } }
+fn key(n: i64) -> Option<core.wheel.Key> {
+    if n == 0 { return .Some(.Shift) }
+    if n == 1 { return .Some(.Option) }
+    if n == 2 { return .Some(.Control) }
+    if n == 3 { .Some(.Command) } else { .None }
+}
+/// CGEvent keeps the fixed-point delta as a saturating 16.16 integer.
+fn stored(x: f64) -> f64 { std.f64.clamp(std.f64.trunc(x * 65536.0), -2147483648.0, 2147483647.0) / 65536.0 }
+fn same(a: core.wheel.Axis, b: core.wheel.Axis) -> bool {
+    a.line == b.line && a.point == b.point && stored(a.fixed) == b.fixed
+}
+
+pub fn scroll(text: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    let carry = core.wheel.Carry {}
+    for line in text.lines() {
+        let f = line.split(" ")
+        if f.len() < 30 { continue }
+        n += 1
+        let w = core.wheel.Wheel { continuous: int(f, 0) == 1, v: axis(f, 1), h: axis(f, 4), flags: int(f, 7).to_u64() }
+        let p = core.wheel.Prefs {
+            flip_v: int(f, 8) == 1, flip_h: int(f, 9) == 1, sideways: key(int(f, 10)), zoom: key(int(f, 11)), fast: key(int(f, 12))
+            times: core.wheel.speed(int(f, 13)), linear: if int(f, 14) == 1 { core.wheel.lines(int(f, 15)) } else { 0 }
+        }
+        let spot = core.wheel.Spot { no_direction: int(f, 16) == 1, no_linear: int(f, 17) == 1, no_speed: int(f, 18) == 1, own_window: int(f, 19) == 1 }
+        let verdict = core.wheel.apply(mut w, p, spot, mut carry)
+        let want = f[20].clone()
+        let ok = match verdict {
+            .Pass => want == "P" && same(w.v, axis(f, 21)) && same(w.h, axis(f, 24)) && w.flags == int(f, 27).to_u64()
+            .Drop => want == "D"
+            .Zoom { delta, .. } => want.starts_with("Z") && delta == real(want[1..want.len()])
+        }
+        if !ok || carry.v != real(f[28]) || carry.h != real(f[29]) {
+            bad += 1
+            if bad <= 5 { std.sys.Stdio.eprintln("case $n: $line\n  got $verdict v=${w.v} h=${w.h} flags=${w.flags}") }
+        }
+        // Follow the oracle after a mismatch, so one fault is counted once.
+        carry = core.wheel.Carry { v: real(f[28]), h: real(f[29]) }
+    }
+    std.sys.Stdio.eprintln("scroll: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

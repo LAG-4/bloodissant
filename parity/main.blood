@@ -1,0 +1,10 @@
+namespace parity
+
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let a = std.os.args()
+        if a.len() == 2 && a[0] == "scroll" { return if scroll(std.sys.Fs.read_text(a[1])?) == 0 { 0 } else { 1 } }
+        std.sys.Stdio.eprintln("usage: parity scroll FILE")
+        2
+    }
+}

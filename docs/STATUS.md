@@ -20,13 +20,13 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `scrollInverter` | Not started |
-| `scrollHorizontal` | Not started |
-| `scrollZoom` | Not started |
+| `scrollInverter` | Rules ported and compared; not connected to input yet |
+| `scrollHorizontal` | Rules ported and compared; not connected to input yet |
+| `scrollZoom` | Rules ported and compared; not connected to input yet |
 | `focusFollowsMouse` | Not started |
-| `smoothScroll` | Not started |
-| `linearScroll` | Not started |
-| `scrollSpeed` | Not started |
+| `smoothScroll` | Glide math ported, not compared yet |
+| `linearScroll` | Rules ported and compared; not connected to input yet |
+| `scrollSpeed` | Rules ported and compared; not connected to input yet |
 | `mouseAcceleration` | Not started |
 | `mouseNavigation` | Not started |
 | `mouseButtonShortcuts` | Not started |

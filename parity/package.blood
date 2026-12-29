@@ -1,0 +1,2 @@
+/// `parity`: replays the cases printed by `oracle/` and reports any difference from Vorssaint.
+Package { name: "parity", entry: "parity.main", deps: [Dep { name: "core" }] }
