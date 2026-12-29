@@ -32,6 +32,10 @@ swiftc -O oracle/snippets/main.swift build/oracle/snippets.swift -o build/oracle
 snippets=$!
 swiftc -O oracle/search/main.swift build/oracle/search.swift -o build/oracle/search &
 search=$!
+swiftc -O oracle/calc/main.swift build/oracle/search.swift "$src"/CommandBar/CommandBar{Calculator,Expressions,UnitCatalog}.swift -o build/oracle/calc &
+calc=$!
+swiftc -O oracle/colors/main.swift "$src"/../Core/ColorValue.swift "$src"/CommandBar/CommandBar{Colors,Expressions,UnitCatalog}.swift build/oracle/search.swift -o build/oracle/colors &
+colors=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -44,9 +48,11 @@ wait $buttons
 wait $windows
 wait $snippets
 wait $search
+wait $calc
+wait $colors
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

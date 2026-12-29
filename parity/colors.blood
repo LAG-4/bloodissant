@@ -1,0 +1,21 @@
+namespace parity
+
+pub fn colors(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    let read: u64 = 0
+    for line in all.lines() {
+        let f = line.split(" ")
+        n += 1
+        let s = unhex(f[0])
+        let to = if core.color.convert(s) is .Some(c) { c.1.clone() } else { "-" }
+        let own = if core.color.parse(s) is .Some(c) { "${core.color.write(c, "hex", false, true)}${core.color.format(c.r, c.g, c.b, "hsl", false)}" } else { "-" }
+        if to != "-" || own != "-" { read += 1 }
+        if to != unhex(f[1]) || own != unhex(f[2]) {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("differs: '$s' wanted ${unhex(f[1])} ${unhex(f[2])} got $to $own") }
+        }
+    }
+    std.sys.Stdio.eprintln("colors: $n cases, $read read, $bad differ")
+    if n == 0 { 1 } else { bad }
+}
