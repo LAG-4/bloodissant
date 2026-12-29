@@ -1,0 +1,44 @@
+/// How often and how lately something was chosen, so the panel can put it nearer the top. What was typed is never kept.
+namespace core.usage
+
+@derive(std.Json, Eq, Copy) @std.Json(rename_all: "camelCase")
+pub struct Use { pub count: i64, pub last_used: f64 }
+const MOST: u64 = 200
+
+pub fn read(s: str) -> Map<str, Use> { if s == "" { Map.new() } else { std.json.decode<Map<str, Use>>(s) ?? Map.new() } }
+pub fn write(m: Map<str, Use>) -> str { std.json.encode(m) }
+/// Adds one use, and forgets the oldest when there are too many.
+pub fn add(mut m: Map<str, Use>, id: str, now: f64) {
+    let n = if m.get_cloned(id) is .Some(u) { u.count } else { 0 }
+    m.insert(id.clone(), Use { count: std.num.min(n + 1, 999), last_used: now })
+    while m.len() > MOST {
+        let old = ""
+        let when = std.f64.INFINITY
+        for (k, u) in m.entries() {
+            if u.last_used < when {
+                when = u.last_used
+                old = k.clone()
+            }
+        }
+        let _ = m.remove(old)
+    }
+}
+/// Points added to a row that matches. Lately counts for more than long ago.
+pub fn boost(u: Use, now: f64) -> i64 {
+    let hours = std.f64.max(0.0, now - u.last_used) / 3600.0
+    std.num.min(u.count, 40) * if hours < 2.0 { 12 } else if hours < 48.0 { 8 } else if hours < 336.0 { 5 } else { 2 }
+}
+test "lately counts for more" {
+    let m = read("")
+    for i in 0..3 { add(mut m, "launch", 1000.0 * i.to_f64()) }
+    let u = m.get_cloned("launch") ?? Use { count: 0, last_used: 0.0 }
+    assert u.count == 3
+    assert boost(u, 2000.0) == 36
+    assert boost(u, 2000.0 + 3600.0 * 24.0) == 24
+    assert boost(u, 1e9) == 6
+    let back = read(write(m))
+    assert (back.get_cloned("launch") ?? Use { count: 0, last_used: 0.0 }) == u
+    for i in 0..300 { add(mut m, "x$i", 5000.0 + i.to_f64()) }
+    assert m.len() == 200
+    assert !m.contains("launch")
+}
