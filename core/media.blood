@@ -375,7 +375,7 @@ pub fn moment(s: str) -> Option<f64> {
 
 test "media" {
     assert moment(" 1:05,5 ") == .Some(65.5) && moment("90") == .Some(90.0) && moment("1:x") == .None
-    assert stamps(1798655702) == ("20261230", "181502")
+    assert stamps(1798655702) == ("20261230", "183502")
     assert renamed("{name}-{index:03}", "/a/b.c.jpg", 7, 0, Size { w: 1.0, h: 1.0 }, "jpeg") == "b.c-007"
     assert fitted(Size { w: 1920.0, h: 1080.0 }, 1280) == Size { w: 1280.0, h: 720.0 }
     assert along("\ravconvert progress:  0.00% complete\ravconvert progress:  37.50% complete") == .Some(0.375)
