@@ -1,0 +1,22 @@
+/// Whether Music opened because of a media key rather than because someone asked for it.
+namespace core.music
+
+pub const PLAY: i64 = 16
+/// The media key a system event stands for, when it is one that wakes Music: play, next, previous, forward or back.
+pub fn key(subtype: i64, data: i64) -> Option<i64> {
+    if subtype != 8 || data >> 8 & 0xFF != 10 || data & 1 != 0 { return .None }
+    let k = data >> 16 & 0xFFFF
+    if k >= PLAY && k <= 20 { .Some(k) } else { .None }
+}
+/// `idle` is how long ago anyone last clicked or typed. A click after the media key means the app was opened by hand.
+pub fn unasked(since_key: f64, idle: f64) -> bool { since_key >= 0.0 && since_key <= 2.0 && idle > since_key }
+test "media keys" {
+    assert key(8, 16 << 16 | 10 << 8) == .Some(16)
+    assert key(8, 16 << 16 | 10 << 8 | 1) == .None
+    assert key(8, 16 << 16 | 11 << 8) == .None
+    assert key(8, 21 << 16 | 10 << 8) == .None
+    assert key(7, 16 << 16 | 10 << 8) == .None
+    assert unasked(0.5, 3.0)
+    assert !unasked(0.5, 0.2)
+    assert !unasked(2.5, 9.0)
+}

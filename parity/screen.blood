@@ -1,0 +1,51 @@
+namespace parity
+
+fn real_of(s: str) -> f64 { std.f64.from_bits(std.num.parse_u64(s) ?? 0) }
+/// Brightness steps, the unlock count, media keys and new file names.
+pub fn screen(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    let boost = core.bright.Boost {}
+    let unlock = core.clean.Unlock {}
+    for line in all.lines() {
+        let f = line.split(" ")
+        let want = ""
+        let got = ""
+        match f[0] {
+            "R" => { boost = core.bright.Boost {} }
+            "F" => { unlock = core.clean.Unlock {} }
+            "B" => {
+                let p = core.bright.panel(unhex(f[1]))
+                let (level, now, most) = (real_of(f[2]), real_of(f[3]), real_of(f[4]))
+                want = "${f[6]} ${f[7]} ${f[10]}"
+                if f[5] == "1" {
+                    let _ = boost.step(level, now, most, p)
+                    boost.jump(level, now, most, p)
+                } else { let _ = boost.step(level, now, most, p) }
+                got = "${std.f64.to_bits(core.bright.wanted(level, now, most, p))} ${std.f64.to_bits(boost.shown)} ${if core.bright.supported(unhex(f[1]), unhex(f[8]), real_of(f[9])) { "1" } else { "0" }}"
+            }
+            "U" => {
+                want = "${f[4]} ${f[5]}"
+                let done = unlock.press(std.num.parse_i64(f[2]) ?? 0, f[3] == "1", std.num.parse_u64(f[1]) ?? 0)
+                got = "${unlock.done} ${if done { "1" } else { "0" }}"
+            }
+            "M" => {
+                want = "${f[3]} ${f[6]}"
+                got = "${core.music.key(std.num.parse_i64(f[1]) ?? 0, std.num.parse_i64(f[2]) ?? 0) ?? -1} ${if core.music.unasked(real_of(f[4]), real_of(f[5])) { "1" } else { "0" }}"
+            }
+            _ => {
+                want = line[line.len() - (if f.len() > 6 { f[5].len() + f[6].len() + f[7].len() + 2 } else { 1 })..line.len()].clone()
+                let i = core.newfile.Item { id: "own", title: unhex(f[1]), filename: unhex(f[2]), suffix: unhex(f[3]), built_in: if f[4] == "-" { .None } else { .Some(f[4].clone()) } }
+                got = if core.newfile.tidy(i) is .Some(t) { "${t.id} ${hexed(t.title)} ${hexed(t.file())}" } else { "-" }
+            }
+        }
+        if want == "" { continue }
+        n += 1
+        if want != got {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("differs: '$line' got $got") }
+        }
+    }
+    std.sys.Stdio.eprintln("screen: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

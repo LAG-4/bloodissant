@@ -1,0 +1,45 @@
+/// How much brighter than white the screen may be driven. Panels that only pretend to have the room are left alone.
+namespace core.bright
+
+/// Shown until macOS turns the extra range on.
+const NUDGE: f64 = 1.1
+const ROOM: f64 = 1.05
+/// Panels that dim everything else to fake it report exactly 2.
+const REAL: f64 = 2.05
+/// The 14 and 16 inch MacBook Pros. These five to a line are the ones with 500 nits of white; the others have 600.
+const DIMMER: str = "MacBookPro18,1 MacBookPro18,2 MacBookPro18,3 MacBookPro18,4 Mac14,5 Mac14,6 Mac14,9 Mac14,10"
+const BRIGHTER: str = "Mac15,3 Mac15,6 Mac15,7 Mac15,8 Mac15,9 Mac15,10 Mac15,11 Mac16,1 Mac16,5 Mac16,6 Mac16,7 Mac16,8 Mac17,2 Mac17,6 Mac17,7 Mac17,8 Mac17,9"
+
+fn among(list: str, model: str) -> bool {
+    for m in list.split(" ") { if m == model { return true } }
+    false
+}
+pub fn supported(model: str, name: str, potential: f64) -> bool { among(DIMMER, model) || among(BRIGHTER, model) || potential > REAL || std.text.lower(name).contains("xdr") }
+
+/// The range a panel should grant, and how much of it is used at most.
+@derive(Copy)
+pub struct Panel { pub range: f64, pub most: f64 }
+pub fn panel(model: str) -> Panel { if among(DIMMER, model) { Panel { range: 3.2, most: 0.58 } } else { Panel { range: 2.66, most: 0.48 } } }
+
+fn factor(level: f64, granted: f64, p: Panel) -> f64 { 1.0 + std.f64.min(std.f64.max(level, 0.0), 1.0) * p.most * std.f64.min(std.f64.max(granted, 0.0) / p.range, 1.0) }
+/// What to multiply the picture by, from the range in use now and the most the display's mode has.
+pub fn wanted(level: f64, now: f64, potential: f64, p: Panel) -> f64 {
+    if potential <= ROOM { return 1.0 }
+    if now <= ROOM { return std.f64.min(NUDGE, factor(level, p.range, p)) }
+    std.f64.min(factor(level, now, p), std.f64.max(now, 1.0))
+}
+
+/// Moves in small steps, as macOS keeps changing how much it grants while HDR video plays.
+@derive(Copy)
+pub struct Boost { pub shown: f64 = 1.0, dark: i64 = 0 }
+pub fn Boost.step(mut b: Boost, level: f64, now: f64, potential: f64, p: Panel) -> f64 {
+    let engaged = now > ROOM
+    b.dark = if engaged { 0 } else { b.dark + 1 }
+    let to = wanted(level, now, potential, p)
+    // A range that vanished a moment ago is probably coming back.
+    if !engaged && b.dark <= 3 { to = std.f64.max(to, b.shown) }
+    b.shown = if to > b.shown { std.f64.min(b.shown + 0.03, to) } else if to < b.shown { std.f64.max(b.shown - std.f64.max((b.shown - to) * 0.25, 0.01), to) } else { b.shown }
+    b.shown
+}
+/// For the slider, which should be felt at once.
+pub fn Boost.jump(mut b: Boost, level: f64, now: f64, potential: f64, p: Panel) { b.shown = wanted(level, now, potential, p) }

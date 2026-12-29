@@ -32,3 +32,12 @@ mkdir -p build/oracle
     echo "import Foundation"
     sed -n '/^struct CommandBarCandidate/,/^}/p;/^enum CommandBarSearch/,/^}/p' "$src"/CommandBar/CommandBarSupport.swift
 } > build/oracle/search.swift
+{
+    echo "import Foundation"
+    sed -n '/^struct CleaningUnlockCounter/,/^}/p' "$src"/CleaningMode/CleaningUnlockCounter.swift
+    # Titles in other languages aren't needed to check names.
+    sed -n '/^enum FinderNewFileKind/,/static let defaultSelection/p;/    var itemID: UUID/,/^    }/p' "$src"/../Core/FinderNewFileSupport.swift
+    echo "}"
+    sed -n '/^struct FinderNewFileItem/,/static let maximum /p;/    var normalized: Self/,/    var outputName/p' "$src"/../Core/FinderNewFileSupport.swift | sed '/func displayName/,/^    }/d;/func menuTitle/,/^    }/d;/var symbol: String/d'
+    echo "}"
+} > build/oracle/screen.swift

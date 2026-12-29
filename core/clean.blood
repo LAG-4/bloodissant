@@ -1,0 +1,34 @@
+/// Giving the keyboard back after it was locked for cleaning: Escape five times in a row.
+namespace core.clean
+
+pub const PRESSES: i64 = 5
+const ESCAPE: i64 = 53
+/// Presses further apart than this start over.
+const GAP_NS: u64 = 6000000000
+
+@derive(Copy)
+pub struct Unlock { pub done: i64 = 0, last: u64 = 0 }
+/// Takes a key press. True once the keyboard should be given back.
+pub fn Unlock.press(mut u: Unlock, code: i64, repeat: bool, now: u64) -> bool {
+    if repeat { return false }
+    if code != ESCAPE {
+        u.done = 0
+        return false
+    }
+    u.done = if u.done > 0 && now >= u.last && now - u.last <= GAP_NS { u.done + 1 } else { 1 }
+    u.last = now
+    u.done >= PRESSES
+}
+test "five in a row" {
+    let u = Unlock {}
+    for i in 1..5 { assert !u.press(53, false, i * 1000000000) }
+    assert !u.press(53, true, 4500000000)
+    assert u.press(53, false, 5000000000)
+    u = Unlock {}
+    for i in 1..5 { assert !u.press(53, false, i) }
+    assert !u.press(0, false, 5)
+    assert u.done == 0
+    assert !u.press(53, false, 6)
+    assert !u.press(53, false, 6000000007)
+    assert u.done == 1
+}

@@ -1,0 +1,89 @@
+/// Kinds of new file, as the person arranged them. Stored in Vorssaint's own format.
+namespace core.newfile
+
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Template { pub id: str, pub name: str }
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Item { pub id: str, pub title: str = "", pub filename: str = "Untitled", pub suffix: str = "", pub built_in: Option<str> = .None, pub template: Option<Template> = .None, pub enabled: Option<bool> = .None, pub use_built_in_content: Option<bool> = .None }
+
+/// Ending, name, symbol and whether it starts on.
+const KINDS: [(str, str, str, bool); 9] = [("txt", "Text", "doc.text", true), ("md", "Markdown", "doc.text", true), ("json", "JSON", "curlybraces", false), ("docx", "Word", "doc.richtext", true), ("xlsx", "Excel", "tablecells", true), ("pptx", "PowerPoint", "rectangle.on.rectangle", true), ("pages", "Pages", "doc.richtext", false), ("numbers", "Numbers", "tablecells", false), ("key", "Keynote", "rectangle.on.rectangle", false)]
+
+fn kind_id(i: u64) -> str { "00000000-0000-4000-8000-00000000000${i + 1}" }
+pub fn Item.on(i: Item) -> bool { i.enabled ?? true }
+pub fn Item.own(i: Item) -> bool { i.built_in.is_none() }
+pub fn Item.name(i: Item) -> str {
+    if i.title != "" { return i.title.clone() }
+    for k in KINDS { if i.built_in == .Some(k.0.clone()) { return k.1.clone() } }
+    ""
+}
+pub fn Item.symbol(i: Item) -> str {
+    for k in KINDS { if k.0 == std.text.lower(i.suffix) { return k.2.clone() } }
+    "doc"
+}
+pub fn Item.file(i: Item) -> str { if i.suffix == "" { i.filename.clone() } else { "${i.filename}.${i.suffix}" } }
+
+/// No control characters or invisible marks, except the one that joins emoji.
+fn plain(s: str) -> bool {
+    for ch in s.chars() {
+        let c = ch + 0
+        if c < 0x20 || c >= 0x7F && c < 0xA0 || c == 0xAD || c == 0x61C || c == 0x180E || c >= 0x200B && c <= 0x200F && c != 0x200D || c >= 0x202A && c <= 0x202E || c >= 0x2060 && c <= 0x206F || c == 0xFEFF || c >= 0xFFF9 && c <= 0xFFFB || c >= 0xE0001 && c <= 0xE007F { return false }
+    }
+    true
+}
+fn part(s: str) -> bool { s != "" && s != "." && s != ".." && !s.contains("/") && !s.contains(":") && plain(s) }
+fn blank(c: u32) -> bool { c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c <= 0x200B || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+/// Without blanks of any kind at either end.
+fn trimmed(s: str) -> str {
+    let out = ""
+    let held = ""
+    for c in s.chars() {
+        if blank(c + 0) { if out != "" { held.push_char(c) } } else {
+            out.push(held)
+            held = ""
+            out.push_char(c)
+        }
+    }
+    out
+}
+/// The item with its fields tidied, or nothing when no file could be called that.
+pub fn tidy(i: Item) -> Option<Item> {
+    let o = i.clone()
+    o.title = trimmed(i.title)
+    o.filename = trimmed(i.filename)
+    let s = trimmed(i.suffix)
+    o.suffix = if s.starts_with(".") { s[1..s.len()].clone() } else { s }
+    for k in 0..KINDS.len() { if o.built_in == .Some(KINDS[k].0.clone()) { o.id = kind_id(k) } }
+    if o.title == "" && o.own() || o.title.len() > 120 || !plain(o.title) || !part(o.filename) || o.filename.ends_with(".") { return .None }
+    if o.suffix != "" && (!part(o.suffix) || o.suffix.starts_with(".") || o.suffix.ends_with(".")) || o.file().len() > 220 { return .None }
+    .Some(o)
+}
+/// What is stored, with any kind the store doesn't know about yet at the end.
+pub fn items(stored: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let seen: Map<str, bool> = Map.new()
+    let own: u64 = 0
+    let list: Vec<Item> = if stored == "" { [] } else { std.json.decode<Vec<Item>>(stored) ?? [] }
+    for i in list {
+        if tidy(i) is .Some(t) {
+            if seen.contains(t.id) || t.own() && own == 32 { continue }
+            if t.own() { own += 1 }
+            seen.insert(t.id.clone(), true)
+            out.push(t)
+        }
+    }
+    for k in 0..KINDS.len() { if !seen.contains(kind_id(k)) { out.push(Item { id: kind_id(k), suffix: KINDS[k].0.clone(), built_in: .Some(KINDS[k].0.clone()), enabled: .Some(KINDS[k].3), use_built_in_content: .Some(true) }) } }
+    out
+}
+pub fn write(list: Vec<Item>) -> str { std.json.encode(list) }
+test "new files" {
+    let all = items("")
+    assert all.len() == 9
+    assert all[0].file() == "Untitled.txt"
+    assert all[0].name() == "Text"
+    assert items(write(all)) == all
+    let mine = items("[{\"id\":\"x\",\"title\":\" Notes \",\"filename\":\"Log\",\"suffix\":\".log\"},{\"id\":\"y\",\"title\":\"Bad\",\"filename\":\"a/b\"}]")
+    assert mine.len() == 10
+    assert mine[0].file() == "Log.log"
+    assert mine[0].on() && mine[0].own()
+}
