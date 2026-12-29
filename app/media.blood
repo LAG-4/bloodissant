@@ -1,0 +1,568 @@
+/// Shrinking videos, making GIFs, converting pictures and reading their text.
+namespace app
+
+const REELS: str = "Media"
+/// How many pictures are converted at once. Films and text go one at a time: macOS already spreads those over the whole chip.
+const LANES: u64 = 4
+const REEL_W: f64 = 472.0
+const REEL_H: f64 = 160.0
+
+struct Kept { path: str, out: str, before: i64, after: i64, bad: str }
+struct Reels {
+    files: Vec<str> = []
+    /// The first picture's size, once it is known.
+    size: Option<core.media.Size> = .None
+    /// The film's length, and the part of it to use. An end of 0 is the film's own.
+    length: f64 = 0.0
+    from: f64 = 0.0
+    to: f64 = 0.0
+    out: str = ""
+    by_hand: bool = false
+    more: bool = false
+    /// Counts runs. Answers that carry another number come from one that was stopped.
+    run: u64 = 0
+    going: bool = false
+    share: f64 = 0.0
+    began: f64 = 0.0
+    took: f64 = 0.0
+    next: u64 = 0
+    waiting: Vec<Option<mac.Made>> = []
+    done: Vec<Kept> = []
+    words: str = ""
+    bad: str = ""
+    /// The pictures on the page, and what was asked for last.
+    pictures: mac.Obj = mac.NIL
+    asked: str = ""
+}
+layer OnDisk: core.media.Space needs { mac.Mac } { fn taken(path: str) -> bool { mac.is_file(path) } }
+
+fn reel_tool() -> str needs { mac.Mac } {
+    let t = core.settings.Store.text("mediaLastTool") ?? ""
+    if core.media.is_tool(t) { t } else { "videoCompressor" }
+}
+/// A stored number with its limits and what it is when nobody set it.
+fn reel_int(key: str) -> i64 needs { mac.Mac } {
+    let (lo, hi, usual) = reel_limits(key)
+    std.num.max(lo, std.num.min(hi, core.settings.Store.int(key) ?? usual))
+}
+fn reel_limits(key: str) -> (i64, i64, i64) {
+    match key {
+        "mediaVideoMaxDimension" => (640, 3840, 1280)
+        "mediaVideoTargetMegabytes" => (1, 512, 20)
+        "mediaGIFTargetMegabytes" => (1, 512, 10)
+        "mediaGIFWidth" => (160, 1600, 720)
+        "mediaImageMaxDimension" => (64, 20000, 1600)
+        "mediaImageResizeWidth" => (1, 20000, 1600)
+        "mediaImageResizeHeight" => (1, 20000, 1200)
+        _ => (0, 2000, 32)
+    }
+}
+fn reel_real(key: str, usual: f64) -> f64 needs { mac.Mac } { std.num.parse_f64(core.settings.Store.text(key) ?? "") ?? usual }
+fn reel_text(key: str, usual: str) -> str needs { mac.Mac } { core.settings.Store.text(key) ?? usual.clone() }
+fn by_size(key: str) -> bool needs { mac.Mac } { reel_text(key, "") == "targetSize" }
+fn reel_picture() -> core.media.Picture needs { mac.Mac } {
+    core.media.picture(core.media.Picture {
+        quality: reel_real("mediaImageQuality", 0.72), max_dimension: reel_int("mediaImageMaxDimension"), format: reel_text("mediaImageFormat", "jpeg"), strip_metadata: core.settings.on("mediaImageStripMetadata")
+        resize_mode: core.media.Resize { kind: reel_text("mediaImageResizeKind", "maxDimension"), max_dimension: reel_int("mediaImageMaxDimension"), width: reel_int("mediaImageResizeWidth"), height: reel_int("mediaImageResizeHeight"), exact_mode: reel_text("mediaImageExactResizeMode", "stretch") }
+        watermark: core.media.Mark { kind: reel_text("mediaImageWatermarkKind", "off"), text: reel_text("mediaImageWatermarkText", ""), logo_path: reel_text("mediaImageWatermarkLogoPath", ""), position: reel_text("mediaImageWatermarkPosition", "bottomRight"), opacity: reel_real("mediaImageWatermarkOpacity", 0.45), margin: reel_int("mediaImageWatermarkMargin"), scale: reel_real("mediaImageWatermarkScale", 0.18) }
+        rename_pattern: core.media.Pattern { raw_value: reel_text("mediaImageRenamePattern", "") }, background: reel_text("mediaImageBackground", "transparent"), preserve_modification_date: core.settings.on("mediaImagePreserveModificationDate")
+    })
+}
+fn save_picture_rules(p: core.media.Picture) needs { mac.Mac } {
+    for (k, v) in [("mediaImageQuality", p.quality), ("mediaImageWatermarkOpacity", p.watermark.opacity), ("mediaImageWatermarkScale", p.watermark.scale)] { mac.save_real(k, v) }
+    for (k, v) in [("mediaImageMaxDimension", p.resize_mode.max_dimension), ("mediaImageResizeWidth", p.resize_mode.width), ("mediaImageResizeHeight", p.resize_mode.height), ("mediaImageWatermarkMargin", p.watermark.margin)] { mac.save_int(k, v) }
+    for (k, v) in [("mediaImageFormat", p.format.clone()), ("mediaImageResizeKind", p.resize_mode.kind.clone()), ("mediaImageExactResizeMode", p.resize_mode.exact_mode.clone()), ("mediaImageWatermarkKind", p.watermark.kind.clone()), ("mediaImageWatermarkText", p.watermark.text.clone()), ("mediaImageWatermarkLogoPath", p.watermark.logo_path.clone()), ("mediaImageWatermarkPosition", p.watermark.position.clone()), ("mediaImageRenamePattern", p.rename_pattern.raw_value.clone()), ("mediaImageBackground", p.background.clone())] { mac.save_text(k, v) }
+    mac.save_flag("mediaImageStripMetadata", p.strip_metadata)
+    mac.save_flag("mediaImagePreserveModificationDate", p.preserve_modification_date)
+}
+fn reel_profiles() -> Vec<core.media.Profile> needs { mac.Mac } { core.media.profiles(reel_text("mediaImageProfiles", "[]"), { i => "set-$i" }) }
+
+fn reel_order(a: App, i: u64) -> mac.Order needs { mac.Mac } {
+    let tool = reel_tool()
+    let gif = tool == "gifMaker"
+    let target: i64 = 0
+    if tool == "videoCompressor" && by_size("mediaVideoSizing") { target = core.media.bytes(reel_int("mediaVideoTargetMegabytes")) }
+    if gif && by_size("mediaGIFSizing") { target = core.media.bytes(reel_int("mediaGIFTargetMegabytes")) }
+    mac.Order {
+        tool, path: a.reel.files[i].clone(), folder: if a.reel.files.len() > 1 { reel_folder(a) } else { core.media.folder(a.reel.out) }, picture: reel_picture(), from: a.reel.from, to: a.reel.to
+        quality: if gif { 0.74 } else { reel_real("mediaVideoQuality", 0.68) }, most: if gif { reel_int("mediaGIFWidth") } else { reel_int("mediaVideoMaxDimension") }
+        fps: reel_real("mediaGIFFPS", 12.0), loops: core.settings.on("mediaGIFLoops"), target, careful: core.settings.on("mediaTextAccurate")
+    }
+}
+/// Where a batch goes.
+fn reel_folder(a: App) -> str needs { mac.Mac } { if core.settings.on("mediaImageSaveInSubfolder") { "${a.reel.out}/Converted" } else { a.reel.out.clone() } }
+/// Works out where the result goes, unless the person said so.
+fn place_reel(mut a: App) needs { mac.Mac } {
+    if a.reel.files.is_empty() {
+        a.reel.out = ""
+        return
+    }
+    provide { OnDisk } {
+        let p = reel_picture()
+        let many = a.reel.files.len() > 1
+        if a.reel.by_hand {
+            if !many && reel_tool() == "imageCompressor" { a.reel.out = core.media.retyped(a.reel.out, core.media.ending(p.format)) }
+            return
+        }
+        a.reel.out = if many { core.media.folder(a.reel.files[0]) } else { core.media.placed(reel_tool(), a.reel.files[0], p, a.reel.size ?? core.media.Size { w: 1600.0, h: 1200.0 }, mac.now_seconds().to_i64()) }
+    }
+}
+fn take_reels(mut a: App, files: Vec<str>) -> bool needs { mac.Mac } {
+    if a.reel.going { return false }
+    let tool = reel_tool()
+    let fits = mac.suits(tool, files)
+    clear_reel(mut a)
+    if !fits {
+        a.reel.bad = "kind"
+        return false
+    }
+    a.reel.files = files.clone()
+    if tool == "imageCompressor" { a.reel.size = mac.picture_size(files[0]) }
+    place_reel(mut a)
+    true
+}
+fn clear_reel(mut a: App) needs { mac.Mac } {
+    let old = std.mem.replace(mut a.reel, Reels {})
+    let _ = mac.keep_list(old.pictures, mac.NIL)
+    a.reel.run = old.run
+    a.reel.more = old.more
+}
+/// Files dropped anywhere on the window. The tool changes when they need another one.
+fn drop_reels(mut a: App, files: Vec<str>) -> bool needs { mac.Mac } {
+    if a.reel.going { return a.tool == room_of(REELS) }
+    let tool = reel_tool()
+    if !mac.suits(tool, files) {
+        let other = if mac.suits("imageCompressor", files) { "imageCompressor" } else if mac.suits("videoCompressor", files) { "videoCompressor" } else { "" }
+        if other != "" { mac.save_text("mediaLastTool", other) } else if a.tool != room_of(REELS) { return false }
+    }
+    let _ = take_reels(mut a, files)
+    true
+}
+
+fn start_reel(mut a: App) needs { mac.Mac } {
+    if a.reel.going || a.reel.files.is_empty() { return }
+    a.reel.bad = ""
+    a.reel.done = []
+    a.reel.words = ""
+    if !mac.suits(reel_tool(), a.reel.files) {
+        let _ = take_reels(mut a, a.reel.files.clone())
+        return
+    }
+    if a.reel.files.len() == 1 && mac.same_file(a.reel.files[0], a.reel.out) {
+        a.reel.bad = "same"
+        return
+    }
+    if a.reel.files.len() > 1 && !mac.make_folder(reel_folder(a)) {
+        a.reel.bad = "place"
+        return
+    }
+    a.reel.run += 1
+    mac.media_run(a.reel.run)
+    a.reel.going = true
+    a.reel.share = 0.0
+    a.reel.next = 0
+    a.reel.began = mac.now_seconds()
+    a.reel.waiting = []
+    for _ in a.reel.files { a.reel.waiting.push(.None) }
+    feed_reel(mut a)
+}
+/// Keeps a few files on the go. None starts too far ahead of the one to be saved next, so little waits on the disk.
+fn feed_reel(mut a: App) needs { mac.Mac } {
+    while a.reel.next < a.reel.files.len() && a.reel.next < a.reel.done.len() + LANES {
+        send(a, "media|make|${a.reel.run}|${a.reel.next}|${std.json.encode(reel_order(a, a.reel.next))}")
+        a.reel.next += 1
+    }
+}
+fn stop_reel(mut a: App) needs { mac.Mac } {
+    if !a.reel.going { return }
+    a.reel.run += 1
+    mac.media_run(a.reel.run)
+    a.reel.going = false
+    for m in a.reel.waiting { if m is .Some(x) { mac.forget_staged(x.staged) } }
+    a.reel.waiting = []
+}
+/// Before the app closes, so that no half-made film is left behind.
+fn end_reel(mut a: App) needs { mac.Mac } {
+    if !a.reel.going { return }
+    stop_reel(mut a)
+    mac.pause(600000)
+}
+fn reel_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
+    let start = 8 + f[1].len() + f[2].len()
+    if f[1] == "look" {
+        let read: Option<mac.Order> = try std.json.decode<mac.Order>(job[start..job.len()].clone())
+        if read is .Some(q) { mac.look_at_media(target, job, q, REEL_W, REEL_H) }
+        return ""
+    }
+    let run = std.num.parse_u64(f[2]) ?? 0
+    let read: Option<mac.Order> = try std.json.decode<mac.Order>(job[start + 1 + f[3].len()..job.len()].clone())
+    let made = if read is .Some(q) { mac.make_media(target, run, q) } else { mac.Made { bad: "kind" } }
+    "media|made|$run|${f[3]}|${std.json.encode(made)}"
+}
+fn on_reels(a: App) -> bool needs { mac.Mac } { a.tools.shown() && a.tool == room_of(REELS) }
+fn reel_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("media|") { return false }
+    let f = result.split("|")
+    let live = a.reel.going && f[2] == "${a.reel.run}"
+    match f[1] {
+        "share" => if live { a.reel.share = real(f[3]) / 100.0 }
+        "said" => if live { if core.media.along(result) is .Some(s) { a.reel.share = s } }
+        _ => {
+            let read: Option<mac.Made> = try std.json.decode<mac.Made>(result[13 + f[2].len() + f[3].len()..result.len()].clone())
+            let made = read ?? mac.Made { bad: "kind" }
+            let i = number(f[3]).to_u64()
+            if !live || i >= a.reel.waiting.len() {
+                mac.forget_staged(made.staged)
+                return true
+            }
+            a.reel.waiting[i] = .Some(made)
+            save_ready(mut a)
+        }
+    }
+    if on_reels(a) { fill_tools(mut a, true) }
+    true
+}
+/// Moves what is ready into place, in the order of the files, so names and numbers don't depend on which was quickest.
+fn save_ready(mut a: App) needs { mac.Mac } {
+    let many = a.reel.files.len() > 1
+    let p = reel_picture()
+    while a.reel.done.len() < a.reel.files.len() {
+        let i = a.reel.done.len()
+        let m = if a.reel.waiting[i] is .Some(m) { m.clone() } else { break }
+        a.reel.waiting[i] = .None
+        let path = a.reel.files[i].clone()
+        let out = if many { provide { OnDisk } { core.media.free(reel_folder(a), core.media.renamed(p.rename_pattern.raw_value, path, i.to_i64() + 1, mac.now_seconds().to_i64(), core.media.Size { w: m.w, h: m.h }, p.format), core.media.ending(p.format)) } } else { a.reel.out.clone() }
+        let bad = m.bad.clone()
+        if bad == "" { if !mac.put_in_place(m.staged, out) { bad = "place" } else if reel_tool() == "imageCompressor" && p.preserve_modification_date { mac.same_day(path, out) } }
+        if !many { a.reel.words = m.words.clone() }
+        a.reel.done.push(Kept { path, out, before: m.before, after: m.after, bad })
+    }
+    if many { a.reel.share = a.reel.done.len().to_f64() / a.reel.files.len().to_f64() }
+    if a.reel.done.len() < a.reel.files.len() {
+        feed_reel(mut a)
+        return
+    }
+    a.reel.going = false
+    a.reel.took = mac.now_seconds() - a.reel.began
+    let good = false
+    for k in a.reel.done { if k.bad == "" { good = true } }
+    if !good {
+        a.reel.bad = a.reel.done[0].bad.clone()
+        a.reel.done = []
+    }
+}
+fn reel_pictured(mut a: App, list: mac.Obj) needs { mac.Mac } {
+    if mac.list_text(list, 0) != a.reel.asked { return }
+    a.reel.pictures = mac.keep_list(a.reel.pictures, list)
+    a.reel.length = mac.list_real(list, 1)
+    if on_reels(a) { fill_tools(mut a, true) }
+}
+
+fn reel_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    let rest = if f.len() > 2 { command[6 + f[1].len()..command.len()].clone() } else { "" }
+    match f[1] {
+        "stop" => {
+            stop_reel(mut a)
+            a.reel.bad = "stopped"
+            a.reel.done = []
+        }
+        "show" => {
+            let all: Vec<str> = []
+            for k in a.reel.done { if k.bad == "" { all.push(k.out.clone()) } }
+            mac.reveal_all(all)
+        }
+        "copy" => mac.copy_text(a.reel.words)
+        "copy-list" => mac.copy_text(reel_summary(a.reel.done))
+        // The rest would change what is being worked on.
+        _ => if !a.reel.going { reel_setting(mut a, f, rest) }
+    }
+}
+fn reel_setting(mut a: App, f: Vec<str>, rest: str) needs { mac.Mac } {
+    match f[1] {
+        "tool" => {
+            mac.save_text("mediaLastTool", rest)
+            let files = a.reel.files.clone()
+            clear_reel(mut a)
+            if mac.suits(rest, files) { let _ = take_reels(mut a, files) }
+            return
+        }
+        "files" => {
+            let _ = take_reels(mut a, rest.split("\n"))
+            return
+        }
+        "clear" => {
+            clear_reel(mut a)
+            return
+        }
+        "go" => {
+            start_reel(mut a)
+            return
+        }
+        "out" => {
+            a.reel.out = rest.clone()
+            a.reel.by_hand = true
+            return
+        }
+        "more" => {
+            a.reel.more = !a.reel.more
+            return
+        }
+        "from" => { a.reel.from = std.f64.max(0.0, core.media.moment(rest) ?? a.reel.from) }
+        "to" => { a.reel.to = std.f64.max(0.0, core.media.moment(rest) ?? 0.0) }
+        "text" => mac.save_text(f[2], rest[f[2].len() + 1..rest.len()])
+        "real" => mac.save_real(f[2], real(f[3]))
+        "int" => {
+            let n: Option<i64> = try std.num.parse_i64(core.media.tidy(f[3]))
+            let (lo, hi, _) = reel_limits(f[2])
+            if n is .Some(v) { mac.save_int(f[2], std.num.max(lo, std.num.min(hi, v))) }
+        }
+        "flip" => mac.save_flag(f[2], !core.settings.on(f[2]))
+        "add" => mac.save_text("mediaImageRenamePattern", "${reel_text("mediaImageRenamePattern", "")}$rest")
+        "preset" => save_picture_rules(core.media.preset(rest))
+        "profile" => {
+            mac.save_text("mediaImageSelectedProfileID", rest)
+            for p in reel_profiles() { if p.id == rest { save_picture_rules(core.media.picture(p.options)) } }
+        }
+        "keep" | "rename" | "update" | "forget" => keep_profile(f[1], core.media.tidy(rest))
+        _ => {}
+    }
+    a.reel.done = []
+    a.reel.bad = ""
+    a.reel.words = ""
+    if reel_tool() == "imageCompressor" { place_reel(mut a) }
+}
+fn keep_profile(what: str, name: str) needs { mac.Mac } {
+    let chosen = reel_text("mediaImageSelectedProfileID", "")
+    let all = reel_profiles()
+    if what == "keep" {
+        if name == "" { return }
+        chosen = mac.new_id()
+        all.push(core.media.Profile { id: chosen.clone(), name: name.clone(), options: reel_picture() })
+    }
+    let left: Vec<core.media.Profile> = []
+    for p in all {
+        if p.id == chosen && what == "forget" { continue }
+        let q = p.clone()
+        if q.id == chosen && what == "rename" && name != "" { q.name = name.clone() }
+        if q.id == chosen && what == "update" { q.options = reel_picture() }
+        left.push(q)
+    }
+    mac.save_text("mediaImageSelectedProfileID", if what == "forget" { "" } else { chosen })
+    mac.save_text("mediaImageProfiles", core.media.profiles_text(left))
+}
+
+fn why_not(bad: str) -> str {
+    if bad.starts_with("!") { return bad[1..bad.len()].clone() }
+    match bad.split("|")[0] {
+        "kind" => "This tool can't read that"
+        "film" => "There is no video in this file"
+        "large" => "That picture is too large to convert"
+        "logo" => "The logo isn't there any more"
+        "same" => "Pick another name, or the original would be replaced"
+        "small" => "It doesn't fit in so few megabytes. Allow more, or trim it."
+        "long" => "At this rate a GIF holds ${bad.split("|")[1]} seconds. Trim it, or use fewer frames."
+        "place" => "It couldn't be saved there"
+        "stopped" => "Stopped. Nothing was saved."
+        _ => bad.clone()
+    }
+}
+fn reel_change(before: i64, after: i64) -> str needs { mac.Mac } {
+    let much = if before <= 0 || before == after { "" } else {
+        let share = std.f64.round((after - before).to_f64() / before.to_f64() * 100.0).to_i64()
+        if share == 0 { "" } else if share < 0 { "  ·  ${-share}% smaller" } else { "  ·  $share% larger" }
+    }
+    "${mac.size_text(before)} → ${mac.size_text(after)}$much"
+}
+fn reel_summary(all: Vec<Kept>) -> str needs { mac.Mac } {
+    let lines: Vec<str> = []
+    for k in all { lines.push(if k.bad == "" { "${core.media.leaf(k.path)} → ${core.media.leaf(k.out)}  (${reel_change(k.before, k.after)})" } else { "${core.media.leaf(k.path)}: ${why_not(k.bad)}" }) }
+    std.text.join(lines, "\n")
+}
+/// What came of the last run.
+fn fill_result(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let r = a.reel
+    let t = a.target
+    if r.bad != "" {
+        p.item([mac.view_of(mac.tile(if r.bad == "stopped" { "xmark" } else { "exclamationmark" }, if r.bad == "stopped" { "gray" } else { "orange" }, 26.0), 26.0)], why_not(r.bad), "", [], 0.0)
+        p.end()
+    }
+    if r.done.is_empty() || r.going { return }
+    let before: i64 = 0
+    let after: i64 = 0
+    let good: u64 = 0
+    for k in r.done { if k.bad == "" {
+        before += k.before
+        after += k.after
+        good += 1
+    } }
+    let title = if r.done.len() == 1 { core.media.leaf(r.done[0].out) } else if good == r.done.len() { "$good pictures in ${reel_time(r.took)}" } else { "$good of ${r.done.len()} pictures in ${reel_time(r.took)}" }
+    let controls: Vec<(mac.Obj, f64, f64)> = []
+    if reel_tool() == "textExtractor" && r.words != "" { controls.push(mac.button(t, "reel|copy", "Copy text")) }
+    if r.done.len() > 1 { controls.push(mac.button(t, "reel|copy-list", "Copy list")) }
+    controls.push(mac.button(t, "reel|show", "Show in Finder"))
+    p.item([mac.view_of(mac.tile("checkmark", if good == r.done.len() { "green" } else { "orange" }, 28.0), 28.0)], title, if reel_tool() == "textExtractor" { if r.words == "" { "No text found" } else { "${r.words.split("\n").len()} lines" } } else { "${reel_change(before, after)}${if r.done.len() == 1 { "  ·  ${reel_time(r.took)}" } else { "" }}" }, controls, 0.0)
+    let shown: u64 = 0
+    for k in r.done { if k.bad != "" && shown < 3 {
+        p.item([mac.space(28.0)], core.media.leaf(k.path), why_not(k.bad), [], 0.0)
+        shown += 1
+    } }
+    if r.words != "" { p.wide(mac.log_view(r.words), 120.0) }
+    p.end()
+}
+fn reel_time(s: f64) -> str { if s < 10.0 { "${std.f64.round(s * 10.0) / 10.0} s" } else if s < 60.0 { "${std.f64.round(s).to_i64()} s" } else { "${(s / 60.0).to_i64()} min ${(s % 60.0).to_i64()} s" } }
+
+fn reel_pick(t: mac.Obj, key: str, now: str, all: Vec<(str, str)>, width: f64) -> (mac.Obj, f64, f64) needs { mac.Mac } {
+    let items: Vec<(str, str, bool)> = []
+    for (v, title) in all { items.push((title.clone(), "reel|text|$key|$v", v == now)) }
+    mac.choices(t, items, width)
+}
+fn reel_number(t: mac.Obj, key: str) -> (mac.Obj, f64, f64) needs { mac.Mac } { mac.entry(t, "reel|int|$key", "${reel_int(key)}", "", 64.0) }
+/// Three levels of quality, as the nearest to what is stored.
+fn quality_pick(t: mac.Obj, key: str, now: f64) -> (mac.Obj, f64, f64) needs { mac.Mac } {
+    let items: Vec<(str, str, bool)> = []
+    let levels: Vec<(str, f64, f64, f64)> = [("Smallest", 0.28, 0.0, 0.48), ("Balanced", 0.68, 0.48, 0.78), ("Sharpest", 0.88, 0.78, 9.0)]
+    for (title, v, lo, hi) in levels { items.push((title.clone(), "reel|real|$key|$v", now >= lo && now < hi)) }
+    mac.choices(t, items, 270.0)
+}
+fn fill_reels(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    let tool = reel_tool()
+    let items: Vec<(str, str, bool)> = []
+    for (id, title, _, _) in core.media.TOOLS { items.push((title.clone(), "reel|tool|$id", id == tool)) }
+    p.bar([mac.choices(t, items, mac.PAGE_W - 44.0)])
+    let film = tool == "videoCompressor" || tool == "gifMaker"
+    if a.reel.files.is_empty() {
+        fill_result(mut p, a)
+        p.drop_here(t, "reel|choose|$tool", if film { "film" } else { "photo" }, if film { "Drop a video here" } else if tool == "imageCompressor" { "Drop pictures here" } else { "Drop a picture here" })
+        return ("", [])
+    }
+    // Ask for new pictures when something they show has changed.
+    let q = reel_order(a, 0)
+    q.folder = ""
+    if !film && tool != "imageCompressor" { q.picture = core.media.preset("web") }
+    let ask = "media|look|0|${std.json.encode(q)}"
+    if ask != a.reel.asked && !a.reel.going {
+        a.reel.asked = ask.clone()
+        send(a, ask)
+    }
+    p.pictures(a.reel.pictures, 2, REEL_H)
+    let many = a.reel.files.len() > 1
+    let size = if a.reel.size is .Some(s) {
+        let to = q.picture.resize_mode.target(s)
+        if many { "The first one becomes ${side_text(to)}" } else { "${side_text(s)} → ${side_text(to)}" }
+    } else if film && a.reel.length > 0.0 { "${clock(a.reel.length)} long" } else { "" }
+    let name = core.media.leaf(a.reel.files[0])
+    p.item([], if many { "$name and ${a.reel.files.len() - 1} more" } else { name }, size, if a.reel.going { [] } else { [mac.button(t, "reel|choose|$tool", "Change…"), mac.button(t, "reel|clear", "Clear")] }, 0.0)
+    p.end()
+    if a.reel.going {
+        if tool == "textExtractor" {
+            p.bar([mac.spinner(), mac.status("Reading", "dim")])
+            return ("", [mac.button(t, "reel|stop", "Stop")])
+        }
+        p.progress(a.reel.share)
+        return ("${std.f64.round(a.reel.share * 100.0).to_i64()}%${if many { "  ·  ${a.reel.done.len()} of ${a.reel.files.len()}" } else { "" }}", [mac.button(t, "reel|stop", "Stop")])
+    }
+    fill_result(mut p, a)
+    if film { fill_film(mut p, a, tool) } else if tool == "imageCompressor" { fill_picture(mut p, a, q.picture) } else {
+        p.row("Reading", [mac.choices(t, [("Careful", "reel|flip|mediaTextAccurate", core.settings.on("mediaTextAccurate")), ("Quick", "reel|flip|mediaTextAccurate", !core.settings.on("mediaTextAccurate"))], 180.0)], false)
+        p.end()
+    }
+    if many {
+        p.row("Save in ${mac.tidy_path(a.reel.out)}", [mac.button(t, "reel|folder", "Choose…")], false)
+        p.row("In a new folder called Converted", [mac.switch_(t, "reel|flip|mediaImageSaveInSubfolder", core.settings.on("mediaImageSaveInSubfolder"), "In a new folder called Converted")], true)
+    } else { p.row("Save as ${core.media.leaf(a.reel.out)}", [mac.button(t, "reel|save|${a.reel.out}", "Choose…")], false) }
+    p.end()
+    let go = match tool { "videoCompressor" => "Shrink", "gifMaker" => "Make GIF", "textExtractor" => "Read text", _ => if many { "Convert ${a.reel.files.len()}" } else { "Convert" } }
+    ("", [mac.main_button(t, "reel|go", go, true)])
+}
+fn side_text(s: core.media.Size) -> str { "${s.w.to_i64()} × ${s.h.to_i64()}" }
+/// "1:05.5" for 65.5 seconds.
+fn clock(s: f64) -> str {
+    let tenths = std.f64.round(s * 10.0).to_i64()
+    let whole = tenths / 10
+    let end = if tenths % 10 == 0 { "" } else { ".${tenths % 10}" }
+    "${whole / 60}:${if whole % 60 < 10 { "0" } else { "" }}${whole % 60}$end"
+}
+fn fill_film(mut p: mac.Page, a: App, tool: str) needs { mac.Mac } {
+    let t = a.target
+    let gif = tool == "gifMaker"
+    let sizing = if gif { "mediaGIFSizing" } else { "mediaVideoSizing" }
+    let small = by_size(sizing)
+    p.row("From", [mac.entry(t, "reel|from", clock(a.reel.from), "0:00", 80.0), mac.status("to", "dim"), mac.entry(t, "reel|to", if a.reel.to > 0.0 { clock(a.reel.to) } else { clock(a.reel.length) }, "The end", 80.0)], false)
+    p.row("Aim for", [reel_pick(t, sizing, if small { "targetSize" } else { "resolution" }, [("resolution", "A picture size"), ("targetSize", "A file size")], 230.0)], false)
+    if small { p.row("At most", [reel_number(t, if gif { "mediaGIFTargetMegabytes" } else { "mediaVideoTargetMegabytes" }), mac.status("MB", "dim")], true) } else if gif {
+        p.row("Width", [reel_number(t, "mediaGIFWidth"), mac.status("px", "dim")], true)
+        let fps = core.media.rate(reel_real("mediaGIFFPS", 12.0), 12.0, 30.0)
+        p.row("Frames a second", [mac.slider(t, "reel|real|mediaGIFFPS", fps, 1.0, 30.0, "Frames a second", 170.0), mac.status("${fps.to_i64()}", "dim")], true)
+    } else {
+        p.row("Quality", [quality_pick(t, "mediaVideoQuality", reel_real("mediaVideoQuality", 0.68))], true)
+        p.row("Longest side", [reel_number(t, "mediaVideoMaxDimension"), mac.status("px", "dim")], true)
+    }
+    if gif { p.row("Play it over and over", [mac.switch_(t, "reel|flip|mediaGIFLoops", core.settings.on("mediaGIFLoops"), "Play it over and over")], false) }
+    p.end()
+}
+fn fill_picture(mut p: mac.Page, a: App, o: core.media.Picture) needs { mac.Mac } {
+    let t = a.target
+    p.row("Ready-made", [mac.button(t, "reel|preset|web", "For the web"), mac.button(t, "reel|preset|social", "For posting"), mac.button(t, "reel|preset|docs", "For documents")], false)
+    p.row("Format", [reel_pick(t, "mediaImageFormat", o.format, [("jpeg", "JPEG"), ("png", "PNG"), ("heic", "HEIC"), ("pdf", "PDF")], 270.0)], false)
+    // PNG keeps every pixel, so there is nothing to choose.
+    if o.format != "png" { p.row("Quality", [quality_pick(t, "mediaImageQuality", o.quality)], false) }
+    let kinds: Vec<(str, str, bool)> = []
+    for (v, title) in [("none", "Keep it"), ("maxDimension", "By its longest side"), ("width", "By width"), ("height", "By height"), ("exact", "Width and height")] { kinds.push((title.clone(), "reel|text|mediaImageResizeKind|$v", v == o.resize_mode.kind)) }
+    let boxes: Vec<(mac.Obj, f64, f64)> = [mac.popup(t, kinds, 170.0)]
+    let mode = o.resize_mode.kind.clone()
+    if mode == "maxDimension" { boxes.push(reel_number(t, "mediaImageMaxDimension")) }
+    if mode == "width" || mode == "exact" { boxes.push(reel_number(t, "mediaImageResizeWidth")) }
+    if mode == "exact" { boxes.push(mac.status("×", "dim")) }
+    if mode == "height" || mode == "exact" { boxes.push(reel_number(t, "mediaImageResizeHeight")) }
+    if mode != "none" { boxes.push(mac.status("px", "dim")) }
+    p.row("Size", boxes, false)
+    if mode == "exact" { p.row("When the shape differs", [reel_pick(t, "mediaImageExactResizeMode", o.resize_mode.exact_mode, [("stretch", "Stretch"), ("fit", "Fit"), ("fill", "Crop")], 210.0)], true) }
+    p.end()
+    p.row("More choices", [mac.button(t, "reel|more", if a.reel.more { "Hide" } else { "Show" })], false)
+    if !a.reel.more {
+        p.end()
+        return
+    }
+    // A PDF never carries them.
+    if o.format != "pdf" { p.row("Leave out where and how it was taken", [mac.switch_(t, "reel|flip|mediaImageStripMetadata", o.strip_metadata, "Leave out where and how it was taken")], false) }
+    p.row("Keep the original's date", [mac.switch_(t, "reel|flip|mediaImagePreserveModificationDate", o.preserve_modification_date, "Keep the original's date")], false)
+    p.row("Behind clear parts", [reel_pick(t, "mediaImageBackground", o.background, [("transparent", "Nothing"), ("white", "White"), ("black", "Black")], 210.0)], false)
+    let marks: Vec<(str, str, bool)> = []
+    for m in core.media.MARKS { marks.push((m.clone(), "reel|add|$m", false)) }
+    p.row("Name", [mac.entry(t, "reel|text|mediaImageRenamePattern", o.rename_pattern.raw_value, "{name}-{index:03}", 200.0), mac.picks(t, "Add", marks, 80.0)], false)
+    p.end()
+    p.heading("Watermark")
+    let w = o.watermark
+    p.row("Put on every picture", [reel_pick(t, "mediaImageWatermarkKind", w.kind, [("off", "Nothing"), ("text", "Words"), ("logo", "Logo"), ("textAndLogo", "Both")], 270.0)], false)
+    if w.kind == "text" || w.kind == "textAndLogo" { p.row("Words", [mac.entry(t, "reel|text|mediaImageWatermarkText", w.text, "© Your name", 270.0)], true) }
+    if w.kind == "logo" || w.kind == "textAndLogo" { p.row(if w.logo_path == "" { "No logo yet" } else { core.media.leaf(w.logo_path) }, [mac.button(t, "choose-file|reel|text|mediaImageWatermarkLogoPath", "Choose…")], true) }
+    if w.kind != "off" {
+        let corners: Vec<(str, str, bool)> = []
+        for (v, title) in [("topLeft", "Top left"), ("topRight", "Top right"), ("center", "Middle"), ("bottomLeft", "Bottom left"), ("bottomRight", "Bottom right")] { corners.push((title.clone(), "reel|text|mediaImageWatermarkPosition|$v", v == w.position)) }
+        p.row("Place", [mac.popup(t, corners, 130.0), reel_number(t, "mediaImageWatermarkMargin"), mac.status("px from the edge", "dim")], true)
+        p.row("Strength", [mac.slider(t, "reel|real|mediaImageWatermarkOpacity", w.opacity, 0.1, 1.0, "Strength", 170.0), mac.status("${std.f64.round(w.opacity * 100.0).to_i64()}%", "dim")], true)
+        if w.kind != "text" { p.row("Logo size", [mac.slider(t, "reel|real|mediaImageWatermarkScale", w.scale, 0.05, 0.8, "Logo size", 170.0), mac.status("${std.f64.round(w.scale * 100.0).to_i64()}%", "dim")], true) }
+    }
+    p.heading("Your own sets")
+    let chosen = reel_text("mediaImageSelectedProfileID", "")
+    let sets: Vec<(str, str, bool)> = [("None", "reel|profile|", chosen == "")]
+    let changed = false
+    let own = ""
+    for x in reel_profiles() {
+        sets.push((x.name.clone(), "reel|profile|${x.id}", x.id == chosen))
+        if x.id == chosen {
+            own = x.name.clone()
+            changed = core.media.picture(x.options) != o
+        }
+    }
+    if sets.len() > 1 { p.row("Use", [mac.popup(t, sets, 200.0)], false) }
+    if own != "" {
+        let controls: Vec<(mac.Obj, f64, f64)> = [mac.entry(t, "reel|rename", own, "Name", 150.0)]
+        if changed { controls.push(mac.button(t, "reel|update", "Update")) }
+        controls.push(mac.button(t, "reel|forget", "Delete"))
+        p.row("Its name", controls, true)
+    }
+    p.row("Keep all this as a new set", [mac.entry(t, "reel|keep", "", "Name", 200.0)], false)
+    p.end()
+}

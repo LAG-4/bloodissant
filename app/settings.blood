@@ -25,7 +25,7 @@ fn tabs() -> Vec<Tab> {
 }
 
 fn open_settings(mut a: App) needs { mac.Mac } {
-    a.settings.open("Bloodissant Settings")
+    a.settings.open("Bloodissant Settings", 540.0)
     fill_settings(a, false)
     a.settings.front()
 }

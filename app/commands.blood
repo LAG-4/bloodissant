@@ -27,12 +27,23 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "leave" => leave_command(mut a, command, f)
         "brew" => brew_command(mut a, command, f)
         "news" => news_command(mut a, command, f)
+        "reel" => reel_command(mut a, command, f)
         "reveal" => mac.reveal(command[7..command.len()])
         // Return in a search field.
         "find" => if f[1] == "brew" { brew_search(mut a) }
         "drop" => {
-            let _ = take_leave(mut a, command[5..command.len()].clone(), "")
-            a.tool = room_of(REMOVE)
+            let given = command[5..command.len()].clone()
+            let files = given.split("\n")
+            let one = files[0].clone()
+            for p in files { if std.text.lower(p).ends_with(".app") {
+                one = p.clone()
+                break
+            } }
+            // Pictures and films belong on their own page, wherever they were dropped.
+            if a.tools.shown() && !std.text.lower(one).ends_with(".app") && drop_reels(mut a, files) { a.tool = room_of(REELS) } else {
+                let _ = take_leave(mut a, one, "")
+                a.tool = room_of(REMOVE)
+            }
             open_tools(mut a)
         }
         "keys" => new_keys(mut a, f)
@@ -129,6 +140,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "end" | "finder" | "eject" | "display" => send(a, command)
         // Hand the taps back before the process goes, so no event waits on them.
         "quit" => {
+            end_reel(mut a)
             stop_input(std.mem.replace(mut a.input, .None))
             disengage(mut a)
             mac.watch_stop(a.watch)
@@ -146,6 +158,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
+    if f[0] == "media" { return reel_work(mac.NIL, job, f) }
     if f[0] == "leave" { return leave_work(mac.NIL, job, f) }
     if finder_work(f) is .Some(result) { return result }
     if extra_work(job, f) is .Some(result) { return result }
@@ -210,7 +223,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
-    if sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

@@ -111,6 +111,10 @@ void bl_take_turn(void) { pthread_mutex_lock(&turn); }
 void bl_give_turn(void) { pthread_mutex_unlock(&turn); }
 void bl_set_stopping(word on) { stopping = on; }
 word bl_stopping(void) { return stopping; }
+// The run of the media tools that may go on.
+static volatile word reel;
+void bl_set_reel(word n) { reel = n; }
+word bl_reel(void) { return reel; }
 // Something worked out once and kept.
 static char *kept;
 void bl_keep(const char *s) { free(kept); kept = strdup(s); }
@@ -274,30 +278,23 @@ word bl_watch_folders(void *target, void *folders) {
     return 0;
 }
 
-// Files dragged onto a window: `command:` of the target gets "drop|path", an app first when there is one.
+// Files dragged onto a window: `command:` of the target gets "drop|" and their paths, with \n between.
 static word over_window(void *self, void *cmd, void *info) { return 1; }
 static signed char dropped(void *self, void *cmd, void *info) {
     void *board = SEND(void *, void *, void *)(info, SEL_("draggingPasteboard"));
     void *kinds = SEND(void *, void *, void *, void *)(objc_getClass("NSArray"), SEL_("arrayWithObject:"), objc_getClass("NSURL"));
     void *urls = SEND(void *, void *, void *, void *, void *)(board, SEL_("readObjectsForClasses:options:"), kinds, 0);
     word n = SEND(word, void *, void *)(urls, SEL_("count"));
-    const char *best = 0;
+    void *line = SEND(void *, void *, void *, void *)(objc_getClass("NSMutableString"), SEL_("stringWithString:"), text("drop|"));
+    int some = 0;
     for (word i = 0; i < n; i++) {
-        void *u = SEND(void *, void *, void *, word)(urls, SEL_("objectAtIndex:"), i);
-        void *p = SEND(void *, void *, void *)(u, SEL_("path"));
-        const char *s = p ? SEND(const char *, void *, void *)(p, SEL_("UTF8String")) : 0;
-        if (!s) continue;
-        size_t k = strlen(s);
-        int app = k > 4 && !strcasecmp(s + k - 4, ".app");
-        if (!best || app) best = s;
-        if (app) break;
+        void *p = SEND(void *, void *, void *)(SEND(void *, void *, void *, word)(urls, SEL_("objectAtIndex:"), i), SEL_("path"));
+        if (!p) continue;
+        if (some++) SEND(void, void *, void *, void *)(line, SEL_("appendString:"), text("\n"));
+        SEND(void, void *, void *, void *)(line, SEL_("appendString:"), p);
     }
-    if (!best) return 0;
-    char *line = malloc(strlen(best) + 6);
-    if (!line) return 0;
-    strcpy(stpcpy(line, "drop|"), best);
-    tell(objc_getAssociatedObject(self, &tag), "command:", text(line));
-    free(line);
+    if (!some) return 0;
+    tell(objc_getAssociatedObject(self, &tag), "command:", line);
     return 1;
 }
 void bl_take_drops(void *window, void *target) {

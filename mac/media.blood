@@ -1,0 +1,680 @@
+/// Converting media: pictures through Core Graphics, films through AVFoundation. What is made waits in a folder of its own on the
+/// same disk until the app moves it into place, so a file is never half written and stopping leaves nothing behind.
+namespace mac
+
+@derive(Copy) @repr(C)
+pub struct Time { pub value: i64, pub scale: i32, pub flags: u32, pub epoch: i64 }
+@derive(Copy) @repr(C)
+pub struct Span { pub start: Time, pub length: Time }
+@derive(Copy) @repr(C)
+pub struct Turn { pub a: f64, pub b: f64, pub c: f64, pub d: f64, pub x: f64, pub y: f64 }
+
+pub extern service Lab {
+    fn open(url: Obj, options: Obj) -> Obj = "CGImageSourceCreateWithURL";
+    fn open_data(data: Obj, options: Obj) -> Obj = "CGImageSourceCreateWithData";
+    fn about(source: Obj, i: u64, options: Obj) -> Obj = "CGImageSourceCopyPropertiesAtIndex";
+    fn thumbnail(source: Obj, i: u64, options: Obj) -> Obj = "CGImageSourceCreateThumbnailAtIndex";
+    fn image(source: Obj, i: u64, options: Obj) -> Obj = "CGImageSourceCreateImageAtIndex";
+    fn create(url: Obj, kind: Obj, n: u64, options: Obj) -> Obj = "CGImageDestinationCreateWithURL";
+    fn create_data(data: Obj, kind: Obj, n: u64, options: Obj) -> Obj = "CGImageDestinationCreateWithData";
+    fn describe(to: Obj, properties: Obj) -> () = "CGImageDestinationSetProperties";
+    fn add(to: Obj, image: Obj, properties: Obj) -> () = "CGImageDestinationAddImage";
+    fn finish(to: Obj) -> bool = "CGImageDestinationFinalize";
+    fn wide(image: Obj) -> u64 = "CGImageGetWidth";
+    fn high(image: Obj) -> u64 = "CGImageGetHeight";
+    fn rgb() -> Obj = "CGColorSpaceCreateDeviceRGB";
+    fn canvas(data: u64, w: u64, h: u64, bits: u64, row: u64, space: Obj, info: u32) -> Obj = "CGBitmapContextCreate";
+    fn taken(canvas: Obj) -> Obj = "CGBitmapContextCreateImage";
+    fn smooth(canvas: Obj, quality: i32) -> () = "CGContextSetInterpolationQuality";
+    fn scale(canvas: Obj, x: f64, y: f64) -> () = "CGContextScaleCTM";
+    fn fill_color(canvas: Obj, r: f64, g: f64, b: f64, a: f64) -> () = "CGContextSetRGBFillColor";
+    fn fill(canvas: Obj, x: f64, y: f64, w: f64, h: f64) -> () = "CGContextFillRect";
+    fn draw(canvas: Obj, x: f64, y: f64, w: f64, h: f64, image: Obj) -> () = "CGContextDrawImage";
+    fn faded(canvas: Obj, alpha: f64) -> () = "CGContextSetAlpha";
+    fn pdf(url: Obj, box: core.layout.Rect, about: Obj) -> Obj = "CGPDFContextCreateWithURL";
+    fn pdf_page(canvas: Obj, about: Obj) -> () = "CGPDFContextBeginPage";
+    fn pdf_turn(canvas: Obj) -> () = "CGPDFContextEndPage";
+    fn pdf_end(canvas: Obj) -> () = "CGPDFContextClose";
+    fn release(o: Obj) -> () = "CFRelease";
+    /// The run that may go on. Any other stops at its next step.
+    fn set_run(n: u64) -> () = "bl_set_reel";
+    fn run_now() -> u64 = "bl_reel";
+    fn time(seconds: f64, scale: i32) -> Time = "CMTimeMakeWithSeconds";
+    fn seconds(move t: Time) -> f64 = "CMTimeGetSeconds";
+    fn order(move a: Time, move b: Time) -> i32 = "CMTimeCompare";
+    fn when(sample: Obj) -> Time = "CMSampleBufferGetPresentationTimeStamp";
+    fn t(r: Obj, s: Sel) -> Time = "objc_msgSend";
+    fn v_t(r: Obj, s: Sel, move a: Time) -> () = "objc_msgSend";
+    fn v_span(r: Obj, s: Sel, move a: Span) -> () = "objc_msgSend";
+    fn turn(r: Obj, s: Sel) -> Turn = "objc_msgSend";
+    fn v_turn(r: Obj, s: Sel, move a: Turn) -> () = "objc_msgSend";
+    fn frame(r: Obj, s: Sel, move at: Time, actual: u64, mut err: Obj) -> Obj = "objc_msgSend";
+    fn o_om(r: Obj, s: Sel, a: Obj, mut err: Obj) -> Obj = "objc_msgSend";
+    fn o_oom(r: Obj, s: Sel, a: Obj, b: Obj, mut err: Obj) -> Obj = "objc_msgSend";
+    fn v_oi(r: Obj, s: Sel, a: Obj, i: i64) -> () = "objc_msgSend";
+    fn rate(r: Obj, s: Sel) -> f32 = "objc_msgSend";
+    fn rename(from: std.ffi.CStr, to: std.ffi.CStr) -> i32 = "rename";
+}
+
+fn table(all: Vec<(str, Obj)>) -> Obj needs { Rt } {
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    for (k, v) in all { Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), v, ns(k)) }
+    d
+}
+fn yes(on: bool) -> Obj needs { Rt } { boxed(if on { 1 } else { 0 }) }
+fn why(e: Obj, or: str) -> str needs { Rt } {
+    let w = if e.ok() { text(Rt.o(e, Rt.sel(c"localizedDescription"))) } else { "" }
+    if w == "" { or.clone() } else { w }
+}
+
+/// What to do with a file. `target` is a file size to stay under, or 0 to go by the other settings.
+@derive(std.Json, Eq)
+pub struct Order { pub tool: str, pub path: str, pub folder: str, pub picture: core.media.Picture, pub from: f64 = 0.0, pub to: f64 = 0.0, pub quality: f64 = 0.7, pub most: i64 = 1280, pub fps: f64 = 12.0, pub loops: bool = true, pub target: i64 = 0, pub careful: bool = true }
+/// What came of it: a file waiting at `staged`, or why not. A `bad` that starts with ! is macOS's own words.
+@derive(std.Json, Eq)
+pub struct Made { pub staged: str = "", pub w: f64 = 0.0, pub h: f64 = 0.0, pub before: i64 = 0, pub after: i64 = 0, pub words: str = "", pub bad: str = "" }
+
+pub fn media_run(n: u64) needs { Lab } { Lab.set_run(n) }
+fn going(run: u64) -> bool needs { Lab } { Lab.run_now() == run }
+fn bytes_of(path: str) -> i64 needs { Rt } { number(field(Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0), "NSFileSize")) ?? 0 }
+/// A new folder to work in, on the disk that `folder` is on.
+fn bench_in(folder: str) -> str needs { Rt } { text(Rt.o(Rt.o_iiobe(files(), Rt.sel(c"URLForDirectory:inDomain:appropriateForURL:create:error:"), 99, 1, file_url(folder), true, 0), Rt.sel(c"path"))) }
+/// Whether two paths are one file.
+pub fn same_file(a: str, b: str) -> bool needs { Rt } {
+    let x = file_mark(a)
+    if x != "" { x == file_mark(b) } else { real_path(file_url(a)) == real_path(file_url(b)) }
+}
+/// Moves a finished file into place, over what is there.
+pub fn put_in_place(staged: str, to: str) -> bool needs { Rt, Lab } {
+    let done = staged != "" && provide { std.mem.Arena } { Lab.rename(std.ffi.CStr.from_str(staged) ?? c"", std.ffi.CStr.from_str(to) ?? c"") == 0 }
+    forget_staged(staged)
+    done
+}
+pub fn forget_staged(staged: str) needs { Rt } { if staged != "" { delete_file(parent(staged)) } }
+pub fn same_day(from: str, to: str) needs { Rt } {
+    let d = field(Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(from), 0), "NSFileModificationDate")
+    if d.ok() { let _ = Rt.b_ooe(files(), Rt.sel(c"setAttributes:ofItemAtPath:error:"), table([("NSFileModificationDate", d)]), ns(to), 0) }
+}
+pub fn make_folder(path: str) -> bool needs { Rt } { Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(path), true, 0, 0) }
+/// Whether every file is of a kind the tool takes. A link counts as what it leads to.
+pub fn suits(tool: str, paths: Vec<str>) -> bool needs { Rt } {
+    if paths.is_empty() || paths.len() > 1 && tool != "imageCompressor" { return false }
+    for p in paths {
+        let real = real_path(file_url(p))
+        if file_mark(real) == "" { return false }
+        let kind = Rt.o_oe(workspace(), Rt.sel(c"typeOfFile:error:"), ns(real), 0)
+        let ok = false
+        for k in core.media.takes(tool) { if kind.ok() && Rt.b_oo(workspace(), Rt.sel(c"type:conformsToType:"), kind, ns(k)) { ok = true } }
+        if !ok { return false }
+    }
+    true
+}
+
+fn shown_size(about: Obj) -> Option<core.media.Size> needs { Rt } {
+    let w = (number(field(about, "PixelWidth")) ?? 0).to_f64()
+    let h = (number(field(about, "PixelHeight")) ?? 0).to_f64()
+    if w <= 0.0 || h <= 0.0 { return .None }
+    let o = number(field(about, "Orientation")) ?? 1
+    .Some(if o >= 5 && o <= 8 { core.media.Size { w: h, h: w } } else { core.media.Size { w, h } })
+}
+/// A picture's size as it is shown, without reading the picture.
+pub fn picture_size(path: str) -> Option<core.media.Size> needs { Rt, Lab } {
+    let s = Lab.open(file_url(path), NIL)
+    if !s.ok() { return .None }
+    let about = Lab.about(s, 0, NIL)
+    let out: Option<core.media.Size> = if about.ok() { shown_size(about) } else { .None }
+    if about.ok() { Lab.release(about) }
+    Lab.release(s)
+    out
+}
+/// The picture upright, at most `most` pixels along its longest side. The caller releases it.
+fn upright(source: Obj, most: i64) -> Obj needs { Rt, Lab } { Lab.thumbnail(source, 0, table([("kCGImageSourceCreateThumbnailFromImageAlways", yes(true)), ("kCGImageSourceCreateThumbnailWithTransform", yes(true)), ("kCGImageSourceShouldCacheImmediately", yes(true)), ("kCGImageSourceThumbnailMaxPixelSize", boxed(most))])) }
+fn picture_at(path: str, most: i64) -> Obj needs { Rt, Lab } {
+    let s = Lab.open(file_url(path), NIL)
+    if !s.ok() { return NIL }
+    let i = upright(s, most)
+    Lab.release(s)
+    i
+}
+fn letters(words: str, size: f64, alpha: f64, blur: f64) -> Obj needs { Rt, Draw } {
+    let shadow = new(c"NSShadow")
+    Rt.v_f(shadow, Rt.sel(c"setShadowBlurRadius:"), blur)
+    Draw.size(shadow, Rt.sel(c"setShadowOffset:"), 0.0, -1.0)
+    Rt.v_o(shadow, Rt.sel(c"setShadowColor:"), Rt.o_f(Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"blackColor")), Rt.sel(c"colorWithAlphaComponent:"), 0.45 * alpha))
+    let white = Rt.o_f(Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"whiteColor")), Rt.sel(c"colorWithAlphaComponent:"), alpha)
+    Rt.o(Rt.o_oo(alloc(Rt.cls(c"NSAttributedString")), Rt.sel(c"initWithString:attributes:"), ns(words), table([("NSFont", font(size, true)), ("NSColor", white), ("NSShadow", shadow)])), Rt.sel(c"autorelease"))
+}
+/// Draws the watermark on a canvas of `size`. `canvas` may show it smaller; its own scale takes care of that.
+fn stamp(canvas: Obj, size: core.media.Size, m: core.media.Mark, logo: Obj) needs { Rt, Draw, Win, Lab } {
+    let side = std.f64.max(1.0, std.f64.min(size.w, size.h))
+    let margin = m.margin.to_f64()
+    let gap = std.f64.max(6.0, side * 0.015)
+    let lw = 0.0
+    let lh = 0.0
+    let has_logo = m.has_logo() && logo.ok()
+    if has_logo {
+        let most = std.f64.max(12.0, side * m.scale)
+        let w = Lab.wide(logo).to_f64()
+        let h = Lab.high(logo).to_f64()
+        let s = std.f64.min(most / w, most / h)
+        lw = w * s
+        lh = h * s
+    }
+    let has_text = m.has_text()
+    if !has_logo && !has_text { return }
+    let words = core.media.tidy(m.text)
+    let points = std.f64.max(12.0, std.f64.min(96.0, side * 0.045))
+    let t = letters(words, points, m.opacity, std.f64.max(2.0, points * 0.14))
+    let measured = if has_text { Win.size(t, Rt.sel(c"size")) } else { Point { x: 0.0, y: 0.0 } }
+    let between = if has_logo && has_text { gap } else { 0.0 }
+    let room = std.f64.max(1.0, size.w - margin * 2.0)
+    let shrink = room / (lw + between + measured.x)
+    if shrink < 1.0 {
+        lw = lw * shrink
+        lh = lh * shrink
+        if has_text {
+            t = letters(words, std.f64.max(8.0, points * shrink), m.opacity, std.f64.max(1.0, points * shrink * 0.14))
+            measured = Win.size(t, Rt.sel(c"size"))
+        }
+    }
+    let high = std.f64.max(lh, measured.y)
+    let (x, y) = core.media.mark_at(m.position, core.media.Size { w: lw + between + measured.x, h: high }, size, margin)
+    if has_logo {
+        Lab.faded(canvas, m.opacity)
+        Lab.draw(canvas, x, y + (high - lh) / 2.0, lw, lh, logo)
+        Lab.faded(canvas, 1.0)
+    }
+    if has_text { Draw.size(t, Rt.sel(c"drawAtPoint:"), x + lw + between, y + (high - measured.y) / 2.0) }
+}
+/// The finished picture: background, picture and watermark. Drawn `shrunk` times as large, for a preview. The caller releases it.
+fn drawn(image: Obj, size: core.media.Size, p: core.media.Picture, logo: Obj, shrunk: f64) -> Obj needs { Rt, Draw, Win, Lab } {
+    let space = Lab.rgb()
+    // 1 is colour, then opacity, already multiplied.
+    let c = Lab.canvas(0, std.f64.max(1.0, std.f64.round(size.w * shrunk)).to_u64(), std.f64.max(1.0, std.f64.round(size.h * shrunk)).to_u64(), 8, 0, space, 1)
+    Lab.release(space)
+    if !c.ok() { return NIL }
+    Lab.smooth(c, 3)
+    if shrunk != 1.0 { Lab.scale(c, shrunk, shrunk) }
+    let opaque = p.format == "jpeg" || p.format == "pdf"
+    if p.background != "transparent" || opaque {
+        let v = if p.background == "black" { 0.0 } else { 1.0 }
+        Lab.fill_color(c, v, v, v, 1.0)
+        Lab.fill(c, 0.0, 0.0, size.w, size.h)
+    }
+    let (x, y, w, h) = core.media.drawn_at(core.media.Size { w: Lab.wide(image).to_f64(), h: Lab.high(image).to_f64() }, size, p.resize_mode)
+    Lab.draw(c, x, y, w, h, image)
+    if p.watermark.has_text() || p.watermark.has_logo() {
+        let pen = Rt.cls(c"NSGraphicsContext")
+        Rt.v(pen, Rt.sel(c"saveGraphicsState"))
+        Rt.v_o(pen, Rt.sel(c"setCurrentContext:"), Rt.o_ob(pen, Rt.sel(c"graphicsContextWithCGContext:flipped:"), c, false))
+        stamp(c, size, p.watermark, logo)
+        Rt.v(pen, Rt.sel(c"restoreGraphicsState"))
+    }
+    let out = Lab.taken(c)
+    Lab.release(c)
+    out
+}
+/// What a picture will look like, no larger than the box, as an NSImage.
+pub fn media_preview(path: str, p: core.media.Picture, w: f64, h: f64) -> Option<(Obj, f64, f64)> needs { Rt, Draw, Win, Lab } {
+    let from = picture_size(path)
+    let size = p.resize_mode.target(if from is .Some(f) { f } else { return .None })
+    let s = std.f64.min(1.0, std.f64.min(w / size.w, h / size.h))
+    // A thin strip would be squeezed out of sight.
+    let small = picture_at(path, (std.f64.max(w, h) * 2.0).to_i64())
+    if !small.ok() { return .None }
+    let logo = if p.watermark.has_logo() { picture_at(core.media.tidy(p.watermark.logo_path), 512) } else { NIL }
+    let i = drawn(small, size, p, logo, s * 2.0)
+    Lab.release(small)
+    if logo.ok() { Lab.release(logo) }
+    if !i.ok() { return .None }
+    let out = Rt.o(Draw.pictured(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithCGImage:size:"), i, std.f64.max(1.0, size.w * s), std.f64.max(1.0, size.h * s)), Rt.sel(c"autorelease"))
+    Lab.release(i)
+    .Some((out, std.f64.max(1.0, size.w * s), std.f64.max(1.0, size.h * s)))
+}
+/// Writes one picture. False when macOS can't.
+fn write_picture(image: Obj, about: Obj, to: str, p: core.media.Picture) -> bool needs { Rt, Lab } {
+    let quality = ("kCGImageDestinationLossyCompressionQuality", number_of(p.quality))
+    if p.format == "pdf" {
+        // Asked for a PDF directly, macOS ignores the quality. A JPEG drawn into one is kept as it is.
+        let data = Rt.o(Rt.cls(c"NSMutableData"), Rt.sel(c"data"))
+        let d = Lab.create_data(data, ns("public.jpeg"), 1, NIL)
+        if !d.ok() { return false }
+        Lab.add(d, image, table([quality]))
+        let done = Lab.finish(d)
+        Lab.release(d)
+        let s = if done { Lab.open_data(data, NIL) } else { NIL }
+        if !s.ok() { return false }
+        let i = Lab.image(s, 0, NIL)
+        Lab.release(s)
+        if !i.ok() { return false }
+        let w = Lab.wide(i).to_f64()
+        let h = Lab.high(i).to_f64()
+        let c = Lab.pdf(file_url(to), core.layout.Rect { x: 0.0, y: 0.0, w, h }, NIL)
+        if c.ok() {
+            Lab.pdf_page(c, NIL)
+            Lab.draw(c, 0.0, 0.0, w, h, i)
+            Lab.pdf_turn(c)
+            Lab.pdf_end(c)
+            Lab.release(c)
+        }
+        Lab.release(i)
+        return c.ok()
+    }
+    let d = Lab.create(file_url(to), ns("public.${p.format}"), 1, NIL)
+    if !d.ok() { return false }
+    let all = table([])
+    if !p.strip_metadata && about.ok() {
+        Rt.v_o(all, Rt.sel(c"addEntriesFromDictionary:"), about)
+        Rt.v_o(all, Rt.sel(c"removeObjectForKey:"), ns("Orientation"))
+        Rt.v_oo(all, Rt.sel(c"setObject:forKey:"), boxed(Lab.wide(image).to_i64()), ns("PixelWidth"))
+        Rt.v_oo(all, Rt.sel(c"setObject:forKey:"), boxed(Lab.high(image).to_i64()), ns("PixelHeight"))
+    }
+    Rt.v_oo(all, Rt.sel(c"setObject:forKey:"), quality.1, ns(quality.0))
+    Lab.add(d, image, all)
+    let done = Lab.finish(d)
+    Lab.release(d)
+    done
+}
+fn convert_picture(q: Order, to: str) -> Made needs { Rt, Draw, Win, Lab } {
+    let p = core.media.picture(q.picture)
+    let r = Made {}
+    let logo = if p.watermark.has_logo() { picture_at(core.media.tidy(p.watermark.logo_path), 2048) } else { NIL }
+    if p.watermark.has_logo() && !logo.ok() { return Made { bad: "logo" } }
+    let s = Lab.open(file_url(q.path), table([("kCGImageSourceShouldCache", yes(false))]))
+    let about = if s.ok() { Lab.about(s, 0, NIL) } else { NIL }
+    let from: Option<core.media.Size> = if about.ok() { shown_size(about) } else { .None }
+    if from is .Some(f) {
+        let want = p.resize_mode.target(f)
+        let most: Option<i64> = if core.media.drawable(want) { core.media.read_at(f, want, p.resize_mode) } else { .None }
+        if most is .Some(n) {
+            let i = upright(s, n)
+            if i.ok() {
+                let size = p.resize_mode.target(core.media.Size { w: Lab.wide(i).to_f64(), h: Lab.high(i).to_f64() })
+                let out = if core.media.drawable(size) { drawn(i, size, p, logo, 1.0) } else { NIL }
+                Lab.release(i)
+                if out.ok() {
+                    if write_picture(out, about, to, p) { r = Made { staged: to.clone(), w: size.w, h: size.h } } else { r.bad = "kind" }
+                    Lab.release(out)
+                } else { r.bad = "large" }
+            } else { r.bad = "kind" }
+        } else { r.bad = "large" }
+    } else { r.bad = "kind" }
+    if about.ok() { Lab.release(about) }
+    if s.ok() { Lab.release(s) }
+    if logo.ok() { Lab.release(logo) }
+    r
+}
+
+/// A film as macOS describes it.
+struct Reel { asset: Obj, video: Obj, sound: Obj, natural: core.media.Size, shown: core.media.Size, turn: Turn, fps: f64, length: f64 }
+fn film_at(path: str) -> Obj needs { Rt } { Rt.o_oo(Rt.cls(c"AVURLAsset"), Rt.sel(c"URLAssetWithURL:options:"), file_url(path), NIL) }
+pub fn film_length(path: str) -> f64 needs { Rt, Lab } {
+    let v = Lab.seconds(Lab.t(film_at(path), Rt.sel(c"duration")))
+    if std.f64.is_finite(v) { v } else { 0.0 }
+}
+fn reel(path: str) -> Option<Reel> needs { Rt, Win, Lab } {
+    let asset = film_at(path)
+    let videos = Rt.o_o(asset, Rt.sel(c"tracksWithMediaType:"), ns("vide"))
+    if count(videos) == 0 { return .None }
+    let v = at(videos, 0)
+    let n = Win.size(v, Rt.sel(c"naturalSize"))
+    let t = Lab.turn(v, Rt.sel(c"preferredTransform"))
+    .Some(Reel { asset, video: v, sound: Rt.o_o(asset, Rt.sel(c"tracksWithMediaType:"), ns("soun")), natural: core.media.Size { w: n.x, h: n.y }, shown: core.media.Size { w: std.f64.abs(n.x * t.a) + std.f64.abs(n.y * t.c), h: std.f64.abs(n.x * t.b) + std.f64.abs(n.y * t.d) }, turn: t, fps: Lab.rate(v, Rt.sel(c"nominalFrameRate")).to_f64(), length: Lab.seconds(Lab.t(asset, Rt.sel(c"duration"))) })
+}
+/// Tells the app how far along a run is, when that changed enough to see.
+fn tell_share(target: Obj, run: u64, share: f64, mut last: i64) needs { Rt } {
+    let n = (std.f64.max(0.0, std.f64.min(1.0, share)) * 100.0).to_i64()
+    if n == last { return }
+    last = n
+    if target.ok() { on_main(target, c"done:", ns("media|share|$run|$n")) }
+}
+fn shrink_film(target: Obj, run: u64, q: Order, r: Reel, to: str) -> str needs { Rt, Win, Lab, Ev, Beside } {
+    let (from, end) = core.media.trim(q.from, q.to, r.length)
+    if end <= from { return "kind" }
+    if q.target > 0 {
+        let scale = 1.0
+        for pass in 0..3 {
+            let plan = if core.media.film(q.target, end - from, r.natural, r.fps, count(r.sound) > 0, scale) is .Some(p) { p } else { return "small" }
+            let bad = encode(target, run, r, from, end - from, plan, to)
+            if bad != "" { return bad }
+            let made = bytes_of(to)
+            if made <= q.target { return "" }
+            scale = core.media.again(scale, made, q.target) ?? 1.0
+        }
+        return "small"
+    }
+    let args: Vec<str> = ["--source", q.path.clone(), "--preset", core.media.preset_for(r.shown, q.most, q.quality), "--output", to.clone(), "--replace", "--progress", "--start", thousandths(from), "--duration", thousandths(end - from)]
+    if q.quality >= 0.82 { args.push("--multiPass") }
+    let s = listen_to("/usr/bin/avconvert", args, own_environment(), false, Patience { run }, .Some((target, "media|said|$run|")))
+    if !going(run) { return "stopped" }
+    if s.code == 0 && bytes_of(to) > 0 { return "" }
+    let words = core.media.tidy(core.brew.kept(s.words, 2000))
+    if words == "" { "kind" } else { "!$words" }
+}
+fn thousandths(v: f64) -> str {
+    let n = std.f64.round(v * 1000.0).to_i64()
+    let part = "${n % 1000}"
+    while part.len() < 3 { part = "0$part" }
+    "${n / 1000}.$part"
+}
+/// One pass at a chosen rate. Returns what went wrong, or "".
+fn encode(target: Obj, run: u64, r: Reel, from: f64, length: f64, plan: core.media.Film, to: str) -> str needs { Rt, Lab, Ev } {
+    delete_file(to)
+    let err = NIL
+    let reader = Lab.o_om(Rt.cls(c"AVAssetReader"), Rt.sel(c"assetReaderWithAsset:error:"), r.asset, mut err)
+    let writer = Lab.o_oom(Rt.cls(c"AVAssetWriter"), Rt.sel(c"assetWriterWithURL:fileType:error:"), file_url(to), ns("public.mpeg-4"), mut err)
+    if !reader.ok() || !writer.ok() { return "kind" }
+    let start = Lab.time(from, 600)
+    Lab.v_span(reader, Rt.sel(c"setTimeRange:"), Span { start, length: Lab.time(length, 600) })
+    // It exists to be sent somewhere, so it can be played while it arrives.
+    Rt.v_b(writer, Rt.sel(c"setShouldOptimizeForNetworkUse:"), true)
+    let seen = Rt.o_oo(Rt.cls(c"AVAssetReaderTrackOutput"), Rt.sel(c"assetReaderTrackOutputWithTrack:outputSettings:"), r.video, table([("PixelFormatType", boxed(1111970369))]))
+    Rt.v_b(seen, Rt.sel(c"setAlwaysCopiesSampleData:"), false)
+    if !Rt.b_o(reader, Rt.sel(c"canAddOutput:"), seen) { return "kind" }
+    Rt.v_o(reader, Rt.sel(c"addOutput:"), seen)
+    let heard = NIL
+    if count(r.sound) > 0 {
+        let h = Rt.o_oo(Rt.cls(c"AVAssetReaderAudioMixOutput"), Rt.sel(c"assetReaderAudioMixOutputWithAudioTracks:audioSettings:"), r.sound, table([("AVFormatIDKey", boxed(1819304813)), ("AVLinearPCMBitDepthKey", boxed(32)), ("AVLinearPCMIsFloatKey", yes(true)), ("AVLinearPCMIsNonInterleaved", yes(false)), ("AVLinearPCMIsBigEndianKey", yes(false))]))
+        Rt.v_b(h, Rt.sel(c"setAlwaysCopiesSampleData:"), false)
+        if Rt.b_o(reader, Rt.sel(c"canAddOutput:"), h) {
+            Rt.v_o(reader, Rt.sel(c"addOutput:"), h)
+            heard = h
+        }
+    }
+    let how = table([("AverageBitRate", boxed(plan.video)), ("ExpectedFrameRate", boxed(core.media.rate(r.fps, 30.0, 60.0).to_i64())), ("MaxKeyFrameIntervalDuration", boxed(4)), ("AllowFrameReordering", yes(true)), ("ProfileLevel", ns("H264_High_AutoLevel"))])
+    let settings = table([("AVVideoCodecKey", ns("avc1")), ("AVVideoWidthKey", boxed(plan.size.w.to_i64())), ("AVVideoHeightKey", boxed(plan.size.h.to_i64())), ("AVVideoScalingModeKey", ns("AVVideoScalingModeResizeAspectFill")), ("AVVideoCompressionPropertiesKey", how)])
+    if !Rt.b_oo(writer, Rt.sel(c"canApplyOutputSettings:forMediaType:"), settings, ns("vide")) { return "kind" }
+    let film = Rt.o_oo(Rt.cls(c"AVAssetWriterInput"), Rt.sel(c"assetWriterInputWithMediaType:outputSettings:"), ns("vide"), settings)
+    Rt.v_b(film, Rt.sel(c"setExpectsMediaDataInRealTime:"), false)
+    // Frames stay as the camera took them, and the turn travels beside them.
+    Lab.v_turn(film, Rt.sel(c"setTransform:"), r.turn)
+    if !Rt.b_o(writer, Rt.sel(c"canAddInput:"), film) { return "kind" }
+    Rt.v_o(writer, Rt.sel(c"addInput:"), film)
+    let sound = NIL
+    if heard.ok() {
+        let i = Rt.o_oo(Rt.cls(c"AVAssetWriterInput"), Rt.sel(c"assetWriterInputWithMediaType:outputSettings:"), ns("soun"), table([("AVFormatIDKey", boxed(1633772320)), ("AVSampleRateKey", boxed(48000)), ("AVNumberOfChannelsKey", boxed(2)), ("AVEncoderBitRateKey", boxed(plan.sound))]))
+        Rt.v_b(i, Rt.sel(c"setExpectsMediaDataInRealTime:"), false)
+        if Rt.b_o(writer, Rt.sel(c"canAddInput:"), i) {
+            Rt.v_o(writer, Rt.sel(c"addInput:"), i)
+            sound = i
+        }
+    }
+    if !Rt.b(reader, Rt.sel(c"startReading")) || !Rt.b(writer, Rt.sel(c"startWriting")) { return "!${why(Rt.o(writer, Rt.sel(c"error")), "macOS has no encoder free.")}" }
+    Lab.v_t(writer, Rt.sel(c"startSessionAtSourceTime:"), start)
+    let next = Rt.sel(c"copyNextSampleBuffer")
+    let ready = Rt.sel(c"isReadyForMoreMediaData")
+    let append = Rt.sel(c"appendSampleBuffer:")
+    let frames = std.f64.max(1.0, std.f64.round(length * std.f64.max(1.0, r.fps)))
+    let done: f64 = 0.0
+    let shown: i64 = -1
+    let picture = Rt.o(seen, next)
+    let wave = if heard.ok() { Rt.o(heard, next) } else { NIL }
+    let bad = ""
+    // Whichever comes first in time goes in first, but a part that has no room is never waited for while the other has.
+    while (picture.ok() || wave.ok()) && bad == "" {
+        if !going(run) {
+            bad = "stopped"
+            break
+        }
+        let pool = Rt.pool()
+        let first = picture.ok() && (!wave.ok() || Lab.order(Lab.when(picture), Lab.when(wave)) <= 0)
+        let film_ready = picture.ok() && Rt.b(film, ready)
+        let sound_ready = wave.ok() && sound.ok() && Rt.b(sound, ready)
+        if film_ready && (first || !sound_ready) {
+            if !Rt.b_o(film, append, picture) { bad = "write" }
+            Lab.release(picture)
+            done += 1.0
+            tell_share(target, run, std.f64.min(0.99, done / frames), mut shown)
+            picture = Rt.o(seen, next)
+        } else if sound_ready {
+            if !Rt.b_o(sound, append, wave) { bad = "write" }
+            Lab.release(wave)
+            wave = Rt.o(heard, next)
+        } else if wave.ok() && !sound.ok() {
+            Lab.release(wave)
+            wave = NIL
+        } else if Rt.i(writer, Rt.sel(c"status")) != 1 { bad = "write" } else { let _ = Ev.usleep(1000) }
+        Rt.drain(pool)
+    }
+    if picture.ok() { Lab.release(picture) }
+    if wave.ok() { Lab.release(wave) }
+    if bad == "" && Rt.i(reader, Rt.sel(c"status")) == 3 { bad = "!${why(Rt.o(reader, Rt.sel(c"error")), "The film couldn't be read.")}" }
+    if bad == "write" { bad = "!${why(Rt.o(writer, Rt.sel(c"error")), "The film couldn't be written.")}" }
+    if bad != "" {
+        Rt.v(reader, Rt.sel(c"cancelReading"))
+        Rt.v(writer, Rt.sel(c"cancelWriting"))
+        return bad
+    }
+    Rt.v(film, Rt.sel(c"markAsFinished"))
+    if sound.ok() { Rt.v(sound, Rt.sel(c"markAsFinished")) }
+    if Rt.b(writer, Rt.sel(c"finishWriting")) { "" } else { "!${why(Rt.o(writer, Rt.sel(c"error")), "The film couldn't be written.")}" }
+}
+fn make_gif(target: Obj, run: u64, q: Order, r: Reel, to: str) -> str needs { Rt, Draw, Lab } {
+    let (from, end) = core.media.trim(q.from, q.to, r.length)
+    if end <= from { return "kind" }
+    let (wide, fps) = if q.target > 0 { core.media.first_gif(end - from, r.shown.w) } else { (q.most, core.media.rate(q.fps, 12.0, 30.0)) }
+    for pass in 0..4 {
+        let bad = write_gif(target, run, q, r, from, end, wide, fps, to)
+        if bad != "" { return bad }
+        if q.target <= 0 || bytes_of(to) <= q.target { return "" }
+        if core.media.next_gif(wide, fps, bytes_of(to), q.target) is .Some(n) {
+            wide = n.0
+            fps = n.1
+        } else { return "small" }
+    }
+    "small"
+}
+fn write_gif(target: Obj, run: u64, q: Order, r: Reel, from: f64, end: f64, wide: i64, fps: f64, to: str) -> str needs { Rt, Draw, Lab } {
+    let n = if core.media.frames(end - from, fps) is .Some(k) { k } else { return "long|${core.media.longest_gif(fps)}" }
+    let g = Rt.o_o(Rt.cls(c"AVAssetImageGenerator"), Rt.sel(c"assetImageGeneratorWithAsset:"), r.asset)
+    Rt.v_b(g, Rt.sel(c"setAppliesPreferredTrackTransform:"), true)
+    let exact = Time { value: 0, scale: 1, flags: 1, epoch: 0 }
+    Lab.v_t(g, Rt.sel(c"setRequestedTimeToleranceBefore:"), exact)
+    Lab.v_t(g, Rt.sel(c"setRequestedTimeToleranceAfter:"), exact)
+    Draw.size(g, Rt.sel(c"setMaximumSize:"), std.num.max(1, wide).to_f64(), std.num.max(1, wide).to_f64())
+    delete_file(to)
+    let d = Lab.create(file_url(to), ns("com.compuserve.gif"), n.to_u64(), NIL)
+    if !d.ok() { return "kind" }
+    if q.loops { Lab.describe(d, table([("{GIF}", table([("LoopCount", boxed(0))]))])) }
+    let each = table([("{GIF}", table([("DelayTime", number_of(1.0 / fps))])), ("kCGImageDestinationLossyCompressionQuality", number_of(core.media.quality(q.quality)))])
+    let bad = ""
+    let shown: i64 = -1
+    for i in 0..n {
+        if !going(run) {
+            bad = "stopped"
+            break
+        }
+        let pool = Rt.pool()
+        let err = NIL
+        let f = Lab.frame(g, Rt.sel(c"copyCGImageAtTime:actualTime:error:"), Lab.time(std.f64.min(end, from + i.to_f64() / fps), 600), 0, mut err)
+        if f.ok() {
+            let small = resized(f, wide)
+            Lab.add(d, small, each)
+            Lab.release(small)
+        } else { bad = "!${why(err, "A frame couldn't be read.")}" }
+        tell_share(target, run, (i + 1).to_f64() / n.to_f64(), mut shown)
+        Rt.drain(pool)
+        if bad != "" { break }
+    }
+    if bad == "" && !Lab.finish(d) { bad = "kind" }
+    Lab.release(d)
+    bad
+}
+/// The image in even numbers no larger than `most`. Takes the image over and gives one back.
+fn resized(image: Obj, most: i64) -> Obj needs { Lab } {
+    let w = Lab.wide(image)
+    let h = Lab.high(image)
+    let to = core.media.fitted(core.media.Size { w: w.to_f64(), h: h.to_f64() }, most)
+    if to.w.to_u64() == w && to.h.to_u64() == h { return image }
+    let space = Lab.rgb()
+    let c = Lab.canvas(0, to.w.to_u64(), to.h.to_u64(), 8, 0, space, 1)
+    Lab.release(space)
+    if !c.ok() { return image }
+    Lab.smooth(c, 3)
+    Lab.draw(c, 0.0, 0.0, to.w, to.h, image)
+    let out = Lab.taken(c)
+    Lab.release(c)
+    if !out.ok() { return image }
+    Lab.release(image)
+    out
+}
+
+/// Does an order away from the main thread. The result waits beside the place it is for.
+pub fn make_media(target: Obj, run: u64, q: Order) -> Made needs { Rt, Draw, Win, Lab, Ev, Beside } {
+    let folder = bench_in(q.folder)
+    if folder == "" { return Made { bad: "place" } }
+    let end = match q.tool { "videoCompressor" => "mp4", "gifMaker" => "gif", "textExtractor" => "txt", _ => core.media.ending(core.media.picture(q.picture).format) }
+    let to = joined(folder, "Output.$end")
+    let r = Made {}
+    if q.tool == "imageCompressor" { r = convert_picture(q, to) } else if q.tool == "textExtractor" {
+        let size = picture_size(q.path)
+        if size is .Some(s) { if core.media.drawable(s) {
+            let lines = lines_in(q.path, if q.careful { 0 } else { 1 }, true)
+            r.words = core.scan.join(lines, false)
+            if !Rt.b_oie(Rt.o_i(ns(r.words), Rt.sel(c"dataUsingEncoding:"), 4), Rt.sel(c"writeToFile:options:error:"), ns(to), 0, 0) { r.bad = "place" }
+        } else { r.bad = "large" } } else { r.bad = "kind" }
+    } else if reel(q.path) is .Some(f) { r.bad = if q.tool == "gifMaker" { make_gif(target, run, q, f, to) } else { shrink_film(target, run, q, f, to) } } else { r.bad = "film" }
+    r.before = bytes_of(q.path)
+    if r.bad == "" && going(run) {
+        r.staged = to.clone()
+        r.after = bytes_of(to)
+    } else {
+        delete_file(folder)
+        r.staged = ""
+        if r.bad == "" { r.bad = "stopped" }
+    }
+    r
+}
+
+/// Pictures for the page: what a converted picture will look like, or the first and last frame that stay of a film. Made away from
+/// the main thread, and handed over as a list that starts with `key`.
+pub fn look_at_media(target: Obj, key: str, q: Order, w: f64, h: f64) needs { Rt, Draw, Win, Lab } {
+    let out: Vec<Obj> = [ns(key)]
+    if q.tool == "videoCompressor" || q.tool == "gifMaker" {
+        let length = film_length(q.path)
+        out.push(number_of(length))
+        let asset = film_at(q.path)
+        let (from, end) = core.media.trim(q.from, q.to, length)
+        for at in [from, std.f64.max(from, end - 0.05)] {
+            let g = Rt.o_o(Rt.cls(c"AVAssetImageGenerator"), Rt.sel(c"assetImageGeneratorWithAsset:"), asset)
+            Rt.v_b(g, Rt.sel(c"setAppliesPreferredTrackTransform:"), true)
+            Draw.size(g, Rt.sel(c"setMaximumSize:"), w, h * 2.0)
+            let err = NIL
+            let i = Lab.frame(g, Rt.sel(c"copyCGImageAtTime:actualTime:error:"), Lab.time(at, 600), 0, mut err)
+            if i.ok() { out.push(image_in(i, (w - 16.0) / 2.0, h)) }
+        }
+    } else {
+        out.push(number_of(0.0))
+        let shown: Option<(Obj, f64, f64)> = if q.tool == "imageCompressor" { media_preview(q.path, q.picture, w, h) } else { .None }
+        if shown is .Some((i, _, _)) { out.push(i) } else if q.tool == "textExtractor" {
+            let i = picture_at(q.path, (std.f64.max(w, h) * 2.0).to_i64())
+            if i.ok() { out.push(image_in(i, w, h)) }
+        }
+    }
+    on_main(target, c"pictured:", array(out))
+}
+/// An NSImage that fits the box. Takes the image over.
+fn image_in(i: Obj, w: f64, h: f64) -> Obj needs { Rt, Draw, Lab } {
+    let iw = Lab.wide(i).to_f64()
+    let ih = Lab.high(i).to_f64()
+    let s = std.f64.min(0.5, std.f64.min(w / iw, h / ih))
+    let out = Rt.o(Draw.pictured(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithCGImage:size:"), i, std.f64.max(1.0, iw * s), std.f64.max(1.0, ih * s)), Rt.sel(c"autorelease"))
+    Lab.release(i)
+    out
+}
+/// Asks for files a tool takes, then for a place to save.
+pub fn choose_files(tool: str) -> Vec<str> needs { Rt } {
+    let p = Rt.o(Rt.cls(c"NSOpenPanel"), Rt.sel(c"openPanel"))
+    let kinds: Vec<Obj> = []
+    for k in core.media.takes(tool) { kinds.push(ns(k)) }
+    Rt.v_o(p, Rt.sel(c"setAllowedFileTypes:"), array(kinds))
+    Rt.v_b(p, Rt.sel(c"setAllowsMultipleSelection:"), tool == "imageCompressor")
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    if Rt.i(p, Rt.sel(c"runModal")) != 1 { return [] }
+    let all = Rt.o(p, Rt.sel(c"URLs"))
+    let out: Vec<str> = []
+    for i in 0..count(all) { out.push(text(Rt.o(at(all, i), Rt.sel(c"path")))) }
+    out
+}
+pub fn choose_save(path: str) -> str needs { Rt } {
+    let p = Rt.o(Rt.cls(c"NSSavePanel"), Rt.sel(c"savePanel"))
+    Rt.v_o(p, Rt.sel(c"setAllowedFileTypes:"), array([ns(core.media.end_of(core.media.leaf(path)))]))
+    Rt.v_o(p, Rt.sel(c"setDirectoryURL:"), file_url(core.media.folder(path)))
+    Rt.v_o(p, Rt.sel(c"setNameFieldStringValue:"), ns(core.media.leaf(path)))
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    if Rt.i(p, Rt.sel(c"runModal")) != 1 { return "" }
+    text(Rt.o(Rt.o(p, Rt.sel(c"URL")), Rt.sel(c"path")))
+}
+pub fn reveal_all(paths: Vec<str>) needs { Rt } {
+    let all: Vec<Obj> = []
+    for p in paths { all.push(file_url(p)) }
+    Rt.v_o(workspace(), Rt.sel(c"activateFileViewerSelectingURLs:"), array(all))
+}
+/// A list kept past this turn of the event loop. The one before it is let go.
+pub fn keep_list(old: Obj, new_: Obj) -> Obj needs { Rt } {
+    if old.ok() { Rt.v(old, Rt.sel(c"release")) }
+    if new_.ok() { Rt.o(new_, Rt.sel(c"retain")) } else { NIL }
+}
+pub fn list_text(l: Obj, i: u64) -> str needs { Rt } { if l.ok() && i.to_i64() < count(l) { text(at(l, i.to_i64())) } else { "" } }
+pub fn list_real(l: Obj, i: u64) -> f64 needs { Rt } { if l.ok() && i.to_i64() < count(l) { Rt.f(at(l, i.to_i64()), Rt.sel(c"doubleValue")) } else { 0.0 } }
+
+/// The pictures from place `from` on, side by side in the middle of a panel that is always as high, so that the page keeps still.
+pub fn Page.pictures(mut p: Page, all: Obj, from: i64, h: f64) needs { Rt, Draw, Win } {
+    p.begin()
+    let sizes: Vec<Point> = []
+    let w = 0.0
+    if all.ok() { for i in from..count(all) {
+        let z = Win.size(at(all, i), Rt.sel(c"size"))
+        w += z.x + (if i > from { 16.0 } else { 0.0 })
+        sizes.push(z)
+    } }
+    let x = (p.w - w) / 2.0
+    for i in 0..sizes.len() {
+        let (v, _, _) = view_of(at(all, from + i.to_i64()), 10.0)
+        Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
+        Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+        place(p, v, x, p.y + 14.0 + (h - sizes[i].y) / 2.0, sizes[i].x, sizes[i].y)
+        x += sizes[i].x + 16.0
+    }
+    p.y += h + 28.0
+}
+/// One of a few, all in sight. Each has its own command.
+pub fn choices(target: Obj, all: Vec<(str, str, bool)>, width: f64) -> (Obj, f64, f64) needs { Rt, Draw, Lab } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSSegmentedControl")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(v, Rt.sel(c"setSegmentCount:"), all.len().to_i64())
+    Rt.v_i(v, Rt.sel(c"setTrackingMode:"), 0)
+    Rt.v_i(v, Rt.sel(c"setSegmentDistribution:"), 2)
+    let commands: Vec<str> = []
+    for i in 0..all.len() {
+        let (title, command, on) = all[i]
+        Lab.v_oi(v, Rt.sel(c"setLabel:forSegment:"), ns(title), i.to_i64())
+        if on { Rt.v_i(v, Rt.sel(c"setSelectedSegment:"), i.to_i64()) }
+        commands.push(command.clone())
+    }
+    send_to(v, target, std.text.join(commands, "\n"))
+    (v, width, 26.0)
+}
+/// A value to drag. It sends its command with the value once it is let go.
+pub fn slider(target: Obj, command: str, v: f64, lo: f64, hi: f64, says: str, width: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let s = Rt.o(Rt.o(alloc(Rt.cls(c"NSSlider")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_f(s, Rt.sel(c"setMinValue:"), lo)
+    Rt.v_f(s, Rt.sel(c"setMaxValue:"), hi)
+    Rt.v_f(s, Rt.sel(c"setDoubleValue:"), v)
+    Rt.v_b(s, Rt.sel(c"setContinuous:"), false)
+    Rt.v_o(s, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(s, target, command)
+    (s, width, 24.0)
+}
+/// An empty panel that says what to drop on the window, with a button for those who'd rather look.
+pub fn Page.drop_here(mut p: Page, target: Obj, command: str, symbol: str, words: str) needs { Rt, Draw, Win } {
+    p.begin()
+    let (v, _, _) = view_of(tile(symbol, "purple", 56.0), 56.0)
+    place(p, v, (p.w - 56.0) / 2.0, p.y + 64.0, 56.0, 56.0)
+    let l = label(words, 15.0, true, "")
+    Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
+    place(p, l, EDGE + 14.0, p.y + 134.0, p.w - EDGE * 2.0 - 28.0, 20.0)
+    let (b, w, h) = button(target, command, "Choose…")
+    place(p, b, (p.w - w) / 2.0, p.y + 168.0, w, h)
+    p.y += 260.0
+    p.end()
+}

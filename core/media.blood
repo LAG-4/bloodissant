@@ -1,0 +1,384 @@
+/// Converting media: what the settings mean, how big things come out, what files are called, and how to land on a file size.
+namespace core.media
+
+pub const TOOLS: [(str, str, str, str); 4] = [("videoCompressor", "Shrink video", "film", "purple"), ("gifMaker", "Make GIF", "square.stack.3d.down.right.fill", "pink"), ("imageCompressor", "Convert images", "photo.fill", "blue"), ("textExtractor", "Read text", "text.viewfinder", "teal")]
+/// What a file may be for a tool, as macOS names kinds.
+pub fn takes(tool: str) -> Vec<str> { if tool == "videoCompressor" || tool == "gifMaker" { ["public.movie", "public.video", "public.mpeg-4", "com.apple.quicktime-movie"] } else { ["public.image"] } }
+pub fn is_tool(t: str) -> bool {
+    for k in TOOLS { if k.0 == t { return true } }
+    false
+}
+
+@derive(Copy, Eq)
+pub struct Size { pub w: f64, pub h: f64 }
+fn within(v: f64, lo: f64, hi: f64) -> f64 { std.f64.min(hi, std.f64.max(lo, v)) }
+fn one_of(v: str, all: Vec<str>, or: str) -> str { if all.contains(v) { v.clone() } else { or.clone() } }
+/// To the nearest whole, halves away from zero.
+fn whole(v: f64) -> f64 { if v < 0.0 { -std.f64.floor(0.5 - v) } else {
+    let f = std.f64.floor(v)
+    if v - f >= 0.5 { f + 1.0 } else { f }
+} }
+
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Resize { pub kind: str = "maxDimension", pub max_dimension: i64 = 1600, pub width: i64 = 1600, pub height: i64 = 1200, pub exact_mode: str = "stretch" }
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Mark { pub kind: str, pub text: str, pub logo_path: str, pub position: str, pub opacity: f64, pub margin: i64, pub scale: f64 }
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Pattern { pub raw_value: str }
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Picture { pub quality: f64, pub max_dimension: i64, pub format: str, pub strip_metadata: bool, pub resize_mode: Resize, pub watermark: Mark, pub rename_pattern: Pattern, pub background: str, pub preserve_modification_date: bool }
+/// Named settings, stored in Vorssaint's own format.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Profile { pub id: str, pub name: str, pub options: Picture }
+
+pub fn no_mark() -> Mark { Mark { kind: "off", text: "", logo_path: "", position: "bottomRight", opacity: 0.45, margin: 32, scale: 0.18 } }
+fn side(v: i64, or: i64) -> i64 { std.num.min(20000, std.num.max(1, if v > 0 { v } else { or })) }
+pub fn quality(v: f64) -> f64 { if !std.f64.is_finite(v) { 0.7 } else { within(v, 0.1, 1.0) } }
+pub fn resize(r: Resize) -> Resize { Resize { kind: one_of(r.kind, ["none", "maxDimension", "width", "height", "exact"], "maxDimension"), max_dimension: side(r.max_dimension, 1600), width: side(r.width, 1600), height: side(r.height, 1200), exact_mode: one_of(r.exact_mode, ["stretch", "fit", "fill"], "stretch") } }
+pub fn mark(m: Mark) -> Mark { Mark { kind: one_of(m.kind, ["off", "text", "logo", "textAndLogo"], "off"), text: m.text.clone(), logo_path: m.logo_path.clone(), position: one_of(m.position, ["topLeft", "topRight", "center", "bottomLeft", "bottomRight"], "bottomRight"), opacity: if !std.f64.is_finite(m.opacity) { 0.45 } else { within(m.opacity, 0.1, 1.0) }, margin: std.num.min(2000, std.num.max(0, m.margin)), scale: if !std.f64.is_finite(m.scale) { 0.18 } else { within(m.scale, 0.05, 0.8) } } }
+pub fn picture(p: Picture) -> Picture { Picture { quality: quality(p.quality), max_dimension: side(p.max_dimension, 1600), format: one_of(p.format, ["jpeg", "heic", "png", "pdf"], "jpeg"), strip_metadata: p.strip_metadata, resize_mode: resize(p.resize_mode), watermark: mark(p.watermark), rename_pattern: p.rename_pattern.clone(), background: one_of(p.background, ["transparent", "white", "black"], "transparent"), preserve_modification_date: p.preserve_modification_date } }
+pub fn Mark.has_text(m: Mark) -> bool { (m.kind == "text" || m.kind == "textAndLogo") && tidy(m.text) != "" }
+pub fn Mark.has_logo(m: Mark) -> bool { (m.kind == "logo" || m.kind == "textAndLogo") && tidy(m.logo_path) != "" }
+pub fn ending(format: str) -> str { if format == "jpeg" { "jpg" } else { format.clone() } }
+
+/// The three ready-made settings.
+pub fn preset(name: str) -> Picture {
+    let p = Picture { quality: 0.72, max_dimension: 1600, format: "jpeg", strip_metadata: true, resize_mode: Resize {}, watermark: no_mark(), rename_pattern: Pattern { raw_value: "{name}-web" }, background: "transparent", preserve_modification_date: false }
+    if name == "social" {
+        p.quality = 0.82
+        p.max_dimension = 2048
+        p.resize_mode.max_dimension = 2048
+        p.format = "png"
+        p.rename_pattern.raw_value = "{name}-social"
+    } else if name == "docs" {
+        p.quality = 0.7
+        p.format = "pdf"
+        p.rename_pattern.raw_value = ""
+        p.background = "white"
+        p.preserve_modification_date = true
+    }
+    p
+}
+/// Profiles as stored. A list that can't be read is empty, and a missing or repeated id gets a new one from `fresh`.
+pub fn profiles(stored: str, fresh: fn(u64) -> str) -> Vec<Profile> {
+    let read: Option<Vec<Profile>> = try std.json.decode<Vec<Profile>>(stored)
+    let out: Vec<Profile> = []
+    let seen: Vec<str> = []
+    for p in read ?? [] {
+        // The two choices with a fixed set of words refuse any other; the rest are put right.
+        if !["jpeg", "heic", "png", "pdf"].to_vec().contains(p.options.format) || !["transparent", "white", "black"].to_vec().contains(p.options.background) || p.options.watermark != mark(p.options.watermark) && mark(p.options.watermark).kind != p.options.watermark.kind || mark(p.options.watermark).position != p.options.watermark.position { return [] }
+        let id = tidy(p.id)
+        if id == "" || seen.contains(id) { id = fresh(out.len()) }
+        seen.push(id.clone())
+        let name = tidy(p.name)
+        let o = p.options.clone()
+        o.resize_mode = resize(o.resize_mode)
+        out.push(Profile { id, name: if name == "" { "Profile ${out.len() + 1}" } else { name }, options: o })
+    }
+    out
+}
+pub fn profiles_text(all: Vec<Profile>) -> str { std.json.encode(all) }
+
+/// How big a picture comes out.
+pub fn Resize.target(r: Resize, from: Size) -> Size {
+    let w = std.f64.max(1.0, std.f64.abs(from.w))
+    let h = std.f64.max(1.0, std.f64.abs(from.h))
+    match r.kind {
+        "none" => Size { w: whole(w), h: whole(h) }
+        "maxDimension" => {
+            let s = std.f64.min(1.0, std.num.max(1, r.max_dimension).to_f64() / std.f64.max(w, h))
+            integral(w * s, h * s)
+        }
+        "width" => {
+            let to = std.num.max(1, r.width).to_f64()
+            integral(to, to * h / w)
+        }
+        "height" => {
+            let to = std.num.max(1, r.height).to_f64()
+            integral(to * w / h, to)
+        }
+        _ => Size { w: std.num.max(1, r.width).to_f64(), h: std.num.max(1, r.height).to_f64() }
+    }
+}
+fn integral(w: f64, h: f64) -> Size { Size { w: std.f64.max(1.0, whole(w)), h: std.f64.max(1.0, whole(h)) } }
+/// Sizes that can be drawn without running out of memory.
+pub fn drawable(s: Size) -> bool { s.w >= 1.0 && s.h >= 1.0 && s.w <= 20000.0 && s.h <= 20000.0 && s.w * s.h <= 67108864.0 }
+/// How many pixels along its longest side a picture has to be read at to fill `to`. Nothing when that is too many.
+pub fn read_at(from: Size, to: Size, r: Resize) -> Option<i64> {
+    let w = std.f64.max(1.0, std.f64.abs(from.w))
+    let h = std.f64.max(1.0, std.f64.abs(from.h))
+    if r.kind != "exact" { return if drawable(to) { .Some(std.f64.ceil(std.f64.max(to.w, to.h)).to_i64()) } else { .None } }
+    let across = std.f64.max(1.0, to.w) / w
+    let down = std.f64.max(1.0, to.h) / h
+    let s = std.f64.min(1.0, if r.exact_mode == "fit" { std.f64.min(across, down) } else { std.f64.max(across, down) })
+    if !drawable(Size { w: w * s, h: h * s }) { return .None }
+    .Some(std.num.max(1, std.f64.ceil(std.f64.max(w, h) * s).to_i64()))
+}
+/// Where the picture goes on its canvas: x, y, width, height.
+pub fn drawn_at(from: Size, to: Size, r: Resize) -> (f64, f64, f64, f64) {
+    if r.kind != "exact" || r.exact_mode == "stretch" { return (0.0, 0.0, to.w, to.h) }
+    let across = to.w / std.f64.max(1.0, from.w)
+    let down = to.h / std.f64.max(1.0, from.h)
+    let s = if r.exact_mode == "fit" { std.f64.min(across, down) } else { std.f64.max(across, down) }
+    let w = std.f64.max(1.0, from.w) * s
+    let h = std.f64.max(1.0, from.h) * s
+    ((to.w - w) / 2.0, (to.h - h) / 2.0, w, h)
+}
+/// Where a watermark's lower left corner goes, counting up from the bottom.
+pub fn mark_at(position: str, content: Size, canvas: Size, margin: f64) -> (f64, f64) {
+    let right = std.f64.max(margin, canvas.w - content.w - margin)
+    let top = std.f64.max(margin, canvas.h - content.h - margin)
+    match position {
+        "topLeft" => (margin, top)
+        "topRight" => (right, top)
+        "center" => (std.f64.max(margin, (canvas.w - content.w) / 2.0), std.f64.max(margin, (canvas.h - content.h) / 2.0))
+        "bottomLeft" => (margin, margin)
+        _ => (right, margin)
+    }
+}
+fn even(v: i64) -> i64 { std.num.max(2, v) / 2 * 2 }
+/// Fits inside a square of `most`, in even numbers, as video needs. Never grows.
+pub fn fitted(from: Size, most: i64) -> Size {
+    let w = std.f64.max(1.0, std.f64.abs(from.w))
+    let h = std.f64.max(1.0, std.f64.abs(from.h))
+    let s = std.f64.min(1.0, std.num.max(2, most).to_f64() / std.f64.max(w, h))
+    Size { w: even(whole(w * s).to_i64()).to_f64(), h: even(whole(h * s).to_i64()).to_f64() }
+}
+
+/// The part of a film to use, in seconds.
+pub fn trim(from: f64, to: f64, length: f64) -> (f64, f64) {
+    if !std.f64.is_finite(length) || length <= 0.0 { return (0.0, 0.0) }
+    let a = if std.f64.is_finite(from) { within(from, 0.0, length) } else { 0.0 }
+    let b = if std.f64.is_finite(to) && to > 0.0 { to } else { length }
+    (a, std.f64.max(a, std.f64.min(b, length)))
+}
+/// A film's length to a tenth of a second, or nothing when it has none.
+pub fn tenths(length: f64) -> Option<f64> {
+    if !std.f64.is_finite(length) { return .None }
+    let r = whole(length * 10.0) / 10.0
+    if r > 0.0 { .Some(r) } else { .None }
+}
+pub fn rate(v: f64, or: f64, most: f64) -> f64 { if !std.f64.is_finite(v) || v <= 0.0 { or } else { std.f64.min(most, std.f64.max(1.0, whole(v))) } }
+/// What `avconvert` is asked for.
+pub fn preset_for(from: Size, most: i64, quality_: f64) -> str {
+    let to = fitted(from, most)
+    let longest = std.num.max(std.num.max(16, to.w.to_i64() / 16 * 16), std.num.max(16, to.h.to_i64() / 16 * 16))
+    let q = quality(quality_)
+    if q < 0.4 { "PresetLowQuality" } else if q >= 0.82 { "PresetHighestQuality" } else if q < 0.58 { "PresetMediumQuality" } else if longest <= 640 { "Preset640x480" } else if longest <= 960 { "Preset960x540" } else if longest <= 1280 { "Preset1280x720" } else if longest <= 1920 { "Preset1920x1080" } else { "PresetHighestQuality" }
+}
+/// How far along `avconvert` says it is, from the end of what it wrote.
+pub fn along(words: str) -> Option<f64> {
+    let out: Option<f64> = .None
+    for part in words.split("progress:") {
+        let t = std.text.trim(part)
+        let i: Option<u64> = try t.find("%")
+        if i is .Some(n) { if parsed(t[0..n].clone()) is .Some(v) { out = .Some(v / 100.0) } }
+    }
+    out
+}
+pub fn parsed(s: str) -> Option<f64> {
+    let v: Option<f64> = try std.num.parse_f64(std.text.trim(s).replace(",", "."))
+    if v is .Some(x) { if std.f64.is_finite(x) { return .Some(x) } }
+    .None
+}
+
+/// Aiming a little low is what makes the first try land under the limit.
+const ROOM: f64 = 0.94
+pub const FRAMES: i64 = 300
+pub fn megabytes(v: i64) -> i64 { std.num.min(512, std.num.max(1, v)) }
+pub fn bytes(mb: i64) -> i64 { megabytes(mb) * 1000000 }
+@derive(Copy, Eq)
+pub struct Film { pub size: Size, pub video: i64, pub sound: i64 }
+/// How to spend a file size on a film: a size is a rate held for a time, and the rate says how many pixels are worth keeping.
+/// Nothing when it is too little to be watchable.
+pub fn film(target: i64, seconds: f64, from: Size, fps: f64, has_sound: bool, scale: f64) -> Option<Film> {
+    if target <= 0 || !std.f64.is_finite(seconds) || seconds <= 0.0 || !(from.w > 0.0) || !(from.h > 0.0) || !std.f64.is_finite(scale) || scale <= 0.0 { return .None }
+    let sound = if !has_sound { 0 } else if target.to_f64() * 8.0 / seconds < 1200000.0 { 64000 } else { 128000 }
+    let budget = std.f64.floor(target.to_f64() * 8.0 * ROOM / seconds).to_i64() - sound
+    let video = (budget.to_f64() * std.f64.min(1.0, scale)).to_i64()
+    if video < 240000 { return .None }
+    // Fewer bits per pixel than this and H.264 smears detail, so fewer pixels are kept instead.
+    let pixels = video.to_f64() / (rate(fps, 30.0, 60.0) * 0.07)
+    let longest = std.f64.max(from.w, from.h)
+    let ratio = std.f64.max(std.f64.min(1.0, std.f64.sqrt(pixels / (from.w * from.h))), std.f64.min(1.0, 480.0 / longest))
+    .Some(Film { size: fitted(from, whole(longest * ratio).to_i64()), video, sound })
+}
+/// The scale for another try after one that came out too big.
+pub fn again(scale: f64, made: i64, target: i64) -> Option<f64> {
+    if !(scale > 0.0) || !std.f64.is_finite(scale) || made <= 0 || target <= 0 || made <= target { return .None }
+    let next = scale * target.to_f64() / made.to_f64() * ROOM
+    if next > 0.0 { .Some(std.f64.min(scale * 0.9, next)) } else { .None }
+}
+/// How many frames a GIF needs, or nothing when that is too many.
+pub fn frames(seconds: f64, fps: f64) -> Option<i64> {
+    let n = std.f64.ceil(seconds * fps)
+    if !(seconds > 0.0) || !(fps > 0.0) || !std.f64.is_finite(n) || n < 1.0 || n > FRAMES.to_f64() { .None } else { .Some(n.to_i64()) }
+}
+pub fn longest_gif(fps: f64) -> i64 { if !std.f64.is_finite(fps) || fps <= 0.0 { 1 } else { std.num.max(1, std.f64.floor(FRAMES.to_f64() / fps).to_i64()) } }
+/// Width and frames a second for the first try at a GIF of a chosen file size.
+pub fn first_gif(seconds: f64, w: f64) -> (i64, f64) {
+    let fps = if !std.f64.is_finite(seconds) || seconds <= 0.0 { 15.0 } else { std.f64.max(6.0, std.f64.min(15.0, std.f64.floor(FRAMES.to_f64() / seconds))) }
+    (if !std.f64.is_finite(w) || w <= 0.0 { 1600 } else { std.num.max(160, std.num.min(1600, whole(w).to_i64())) }, fps)
+}
+/// The next try after one that came out too big. Frames go first: motion survives fewer of them better than detail survives fewer pixels.
+pub fn next_gif(width: i64, fps: f64, made: i64, target: i64) -> Option<(i64, f64)> {
+    if made <= 0 || target <= 0 || made <= target { return .None }
+    let w = std.num.max(1, width)
+    let f = rate(fps, 12.0, 30.0)
+    let ratio = std.f64.min(0.9, target.to_f64() * ROOM / made.to_f64())
+    let to = std.f64.max(6.0, whole(f * ratio))
+    let left = std.f64.min(1.0, ratio / (to / f))
+    let wide = std.num.max(160, whole(w.to_f64() * std.f64.sqrt(left)).to_i64())
+    if wide < w || to < f { .Some((wide, to)) } else { .None }
+}
+
+fn blank(c: u32) -> bool { c >= 9 && c <= 13 || c == 32 || c == 0x85 || c == 0xA0 || c == 0x1680 || c >= 0x2000 && c <= 0x200B || c == 0x2028 || c == 0x2029 || c == 0x202F || c == 0x205F || c == 0x3000 }
+fn stripped(s: str, drop: fn(u32) -> bool) -> str {
+    let out = ""
+    let held = ""
+    for c in s.chars() {
+        if drop(c + 0) { if out != "" { held.push_char(c) } } else {
+            out.push(held)
+            held = ""
+            out.push_char(c)
+        }
+    }
+    out
+}
+pub fn tidy(s: str) -> str { stripped(s, { c => blank(c) }) }
+fn unseen(c: u32) -> bool { c < 0x20 || c >= 0x7F && c < 0xA0 || c == 0xAD || c >= 0x600 && c <= 0x605 || c == 0x61C || c == 0x6DD || c == 0x70F || c == 0x890 || c == 0x891 || c == 0x8E2 || c == 0x180E || c >= 0x200B && c <= 0x200F || c >= 0x2028 && c <= 0x202E || c >= 0x2060 && c <= 0x206F && c != 0x2065 || c == 0xFEFF || c >= 0xFFF9 && c <= 0xFFFB || c == 0x110BD || c == 0x110CD || c >= 0x13430 && c <= 0x1343F || c >= 0x1BCA0 && c <= 0x1BCA3 || c >= 0x1D173 && c <= 0x1D17A || c == 0xE0001 || c >= 0xE0020 && c <= 0xE007F }
+/// A name any disk takes, without its ending. `spare` leaves room for a number behind it.
+pub fn file_name(s: str, end: str, spare: u64) -> str {
+    let joined = ""
+    for c in s.chars() { if c == '/' || c == ':' || c == '\\' || unseen(c + 0) { joined.push("-") } else { joined.push_char(c) } }
+    let clean = stripped(tidy(joined), { c => c == '.' || c == '-' || c == ' ' })
+    if clean == "" { clean = "Output" }
+    let most = 255 - (if end == "" { 0 } else { end.len() + 1 }) - spare
+    if clean.len() <= most { return clean }
+    let at: u64 = 0
+    while at < clean.len() {
+        let next = std.text.next_grapheme(clean, at)
+        if next > most { break }
+        at = next
+    }
+    let short = stripped(clean[0..at].clone(), { c => c == '.' || c == '-' || c == ' ' })
+    if short == "" { "Output" } else { short }
+}
+pub fn leaf(path: str) -> str {
+    let f = path.split("/")
+    f[f.len() - 1].clone()
+}
+pub fn folder(path: str) -> str {
+    let n = path.len() - leaf(path).len()
+    if n <= 1 { "/" } else { path[0..n - 1].clone() }
+}
+/// Where a name's ending starts, as macOS sees it: not in a name that begins with its last dot, nor when nothing follows.
+fn dot(name: str) -> Option<u64> {
+    let i: Option<u64> = try name.rfind(".")
+    if i is .Some(n) {
+        let stem = name[0..n]
+        if n + 1 < name.len() && stem != "" && stem != "." && stem != ".." { return .Some(n) }
+    }
+    .None
+}
+/// Its ending, or "" when it has none. What macOS cuts off may hold a space, but isn't an ending then.
+pub fn end_of(name: str) -> str { if dot(name) is .Some(n) { if !name[n + 1..name.len()].contains(" ") { return name[n + 1..name.len()].clone() } }
+    "" }
+fn without_end(name: str) -> str { if dot(name) is .Some(n) { name[0..n].clone() } else { name.clone() } }
+/// What a file made from this one is called to begin with.
+pub fn base(path: str) -> str {
+    let t = tidy(without_end(leaf(path)))
+    let from: u64 = 0
+    while from < t.len() && t.byte(from) == '.' { from += 1 }
+    if from == t.len() { "Output" } else { t[from..t.len()].clone() }
+}
+/// Two digits, or as many as asked for.
+fn padded(n: i64, digits: u64) -> str {
+    let s = "$n"
+    while s.len() < digits { s = "0$s" }
+    s
+}
+/// Day and time in UTC as `20261230` and `181502`.
+fn stamps(at: i64) -> (str, str) {
+    let days = at / 86400
+    let left = at % 86400
+    // Counts from 1 March in 400-year rounds.
+    let z = days + 719468
+    let era = z / 146097
+    let d = z - era * 146097
+    let y = (d - d / 1460 + d / 36524 - d / 146096) / 365
+    let n = d - (365 * y + y / 4 - y / 100)
+    let m = (5 * n + 2) / 153
+    let month = if m < 10 { m + 3 } else { m - 9 }
+    ("${padded(y + era * 400 + (if month <= 2 { 1 } else { 0 }), 4)}${padded(month, 2)}${padded(n - (153 * m + 2) / 5 + 1, 2)}", "${padded(left / 3600, 2)}${padded(left % 3600 / 60, 2)}${padded(left % 60, 2)}")
+}
+pub const MARKS: [str; 9] = ["{name}", "{index}", "{index:03}", "{date}", "{time}", "{datetime}", "{width}", "{height}", "{format}"]
+/// A picture's new name, without its ending.
+pub fn renamed(pattern: str, path: str, index: i64, at: i64, size: Size, format: str) -> str {
+    let own = base(path)
+    let (day, time) = stamps(at)
+    let n = std.num.max(1, index)
+    let out = if tidy(pattern) == "" { "{name}" } else { pattern.clone() }
+    for (m, v) in [("{name}", own.clone()), ("{date}", day.clone()), ("{time}", time.clone()), ("{datetime}", "$day-$time"), ("{width}", "${std.num.max(1, whole(size.w).to_i64())}"), ("{height}", "${std.num.max(1, whole(size.h).to_i64())}"), ("{format}", ending(format)), ("{ext}", ending(format)), ("{index}", "$n"), ("{counter}", "$n")] { out = out.replace(m, v) }
+    for d in 2..7 { for w in ["index", "counter"] { out = out.replace("{$w:0$d}", padded(n, d)) } }
+    file_name(out, "", 0)
+}
+/// Whether a path is free.
+pub service Space { fn taken(path: str) -> bool }
+/// A path in `folder` that nothing uses yet.
+pub fn free(folder_: str, name: str, end: str) -> str needs { Space } {
+    let to = if folder_ == "/" { "" } else { folder_.clone() }
+    let first = file_name(name, end, 4)
+    let path = "$to/$first.$end"
+    let i: i64 = 2
+    while Space.taken(path) {
+        path = "$to/${file_name(first, end, " $i".len())} $i.$end"
+        i += 1
+    }
+    path
+}
+/// The same path with another ending, numbered when that is taken.
+pub fn retyped(path: str, end: str) -> str needs { Space } {
+    let e = end_of(leaf(path))
+    if std.text.lower(e) == std.text.lower(end) { return path.clone() }
+    let first = without_end(leaf(path))
+    let to = folder(path)
+    let up = if to == "/" { "" } else { to }
+    let out = "$up/$first.$end"
+    let i: i64 = 2
+    while Space.taken(out) {
+        out = "$up/${file_name(first, end, " $i".len())} $i.$end"
+        i += 1
+    }
+    out
+}
+/// Where a tool puts what it makes when nobody chose.
+pub fn placed(tool: str, path: str, options: Picture, from: Size, at: i64) -> str needs { Space } {
+    let f = folder(path)
+    match tool {
+        "videoCompressor" => free(f, "${base(path)}-compressed", "mp4")
+        "gifMaker" => free(f, base(path), "gif")
+        "textExtractor" => free(f, "${base(path)}-text", "txt")
+        _ => free(f, renamed(options.rename_pattern.raw_value, path, 1, at, options.resize_mode.target(from), options.format), ending(options.format))
+    }
+}
+
+/// "1:05.5", "65.5" or "65,5" as seconds.
+pub fn moment(s: str) -> Option<f64> {
+    let out: f64 = 0.0
+    for part in tidy(s).replace(",", ".").split(":") {
+        let v: Option<f64> = try std.num.parse_f64(part)
+        if v is .Some(n) { if !std.f64.is_finite(n) || n < 0.0 { return .None } else { out = out * 60.0 + n } } else { return .None }
+    }
+    .Some(out)
+}
+
+test "media" {
+    assert moment(" 1:05,5 ") == .Some(65.5) && moment("90") == .Some(90.0) && moment("1:x") == .None
+    assert stamps(1798655702) == ("20261230", "181502")
+    assert renamed("{name}-{index:03}", "/a/b.c.jpg", 7, 0, Size { w: 1.0, h: 1.0 }, "jpeg") == "b.c-007"
+    assert fitted(Size { w: 1920.0, h: 1080.0 }, 1280) == Size { w: 1280.0, h: 720.0 }
+    assert along("\ravconvert progress:  0.00% complete\ravconvert progress:  37.50% complete") == .Some(0.375)
+    assert frames(10.0, 30.0) == .Some(300) && frames(10.1, 30.0) == .None
+    assert preset_for(Size { w: 1920.0, h: 1080.0 }, 1280, 0.68) == "Preset1280x720"
+}

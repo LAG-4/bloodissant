@@ -11,6 +11,7 @@ pub extern service Beside {
     fn give_turn() -> () = "bl_give_turn";
     fn set_stopping(on: u64) -> () = "bl_set_stopping";
     fn stopping() -> u64 = "bl_stopping";
+    fn reel() -> u64 = "bl_reel";
     fn keep(s: Obj) -> () = "bl_keep";
     fn kept() -> std.ffi.CStr = "bl_kept";
     fn shell() -> std.ffi.CStr = "bl_login_shell";
@@ -25,8 +26,9 @@ pub extern service Beside {
 fn c_words(s: str) -> Obj needs { Rt } { Rt.o(ns(s), Rt.sel(c"UTF8String")) }
 /// What a program printed and how it ended; -1 when it couldn't start or was stopped.
 pub struct Said { pub code: i32, pub words: str }
-/// How long a program may take: in all, and between two things it says. Zero is no limit.
-struct Patience { whole: f64 = 0.0, silence: f64 = 0.0, may_stop: bool = false }
+/// How long a program may take: in all, and between two things it says. Zero is no limit. One of the media tools' runs stops
+/// when another starts.
+struct Patience { whole: f64 = 0.0, silence: f64 = 0.0, may_stop: bool = false, run: u64 = 0 }
 fn listen_to(path: str, args: Vec<str>, environment: str, apart: bool, p: Patience, each: Option<(Obj, str)>) -> Said needs { Rt, Beside } {
     let line = path.clone()
     for a in args { line.push("\u{1}$a") }
@@ -50,7 +52,7 @@ fn listen_to(path: str, args: Vec<str>, environment: str, apart: bool, p: Patien
             if each is .Some((target, lead)) { on_main(target, c"done:", ns("$lead$part")) }
         }
         Rt.drain(pool)
-        if p.whole > 0.0 && now - began > p.whole || p.silence > 0.0 && now - last > p.silence || p.may_stop && Beside.stopping() == 1 {
+        if p.whole > 0.0 && now - began > p.whole || p.silence > 0.0 && now - last > p.silence || p.may_stop && Beside.stopping() == 1 || p.run != 0 && Beside.reel() != p.run {
             stop = true
             break
         }

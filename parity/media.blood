@@ -1,0 +1,94 @@
+namespace parity
+
+fn wide(s: str) -> core.media.Size {
+    let f = s.split(",")
+    core.media.Size { w: dec(f[0]), h: dec(f[1]) }
+}
+fn wide_text(s: core.media.Size) -> str { "${s.w},${s.h}" }
+fn dec(s: str) -> f64 { if s == "nan" { 0.0 / 0.0 } else { std.num.parse_f64(s) ?? -9.0 } }
+/// As close as the last digits of a sum can be expected to come.
+fn alike(a: str, b: str) -> bool {
+    let x = a.split(",")
+    let y = b.split(",")
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() {
+        if x[i] == y[i] { continue }
+        let p: Option<f64> = try std.num.parse_f64(x[i])
+        let q: Option<f64> = try std.num.parse_f64(y[i])
+        if p is .Some(v) { if q is .Some(w) { if std.f64.abs(v - w) <= 0.000000001 * std.f64.max(1.0, std.f64.abs(v)) { continue } } }
+        return false
+    }
+    true
+}
+fn fitting(s: str) -> core.media.Resize {
+    let f = s.split(",")
+    core.media.resize(core.media.Resize { kind: f[0].clone(), max_dimension: number(f[1]), width: number(f[2]), height: number(f[3]), exact_mode: f[4].clone() })
+}
+layer Taken(have: Vec<str>): core.media.Space { fn taken(path: str) -> bool { have.contains(path) } }
+
+fn media_case(f: Vec<str>) -> str {
+    match f[0] {
+        "size" => {
+            let from = wide(f[1])
+            let r = fitting(f[2])
+            let to = r.target(from)
+            let (x, y, w, h) = core.media.drawn_at(from, to, r)
+            "size ${f[1]} ${f[2]} ${wide_text(to)} ${core.media.drawable(to)} ${core.media.read_at(from, to, r) ?? -1} $x,$y,$w,$h"
+        }
+        "mark" => {
+            let (x, y) = core.media.mark_at(f[1], wide(f[2]), wide(f[3]), dec(f[4]))
+            "mark ${f[1]} ${f[2]} ${f[3]} ${f[4]} $x,$y"
+        }
+        "film" => {
+            let p = core.media.film(number(f[1]), dec(f[2]), wide(f[3]), dec(f[4]), f[5] == "true", dec(f[6]))
+            "film ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${if p is .Some(k) { "${wide_text(k.size)},${k.video},${k.sound}" } else { "-" }} ${f[8]} ${if core.media.again(dec(f[6]), number(f[8]), number(f[1])) is .Some(s) { "$s" } else { "-" }}"
+        }
+        "gif" => {
+            let fps = dec(f[2])
+            let (w, first) = core.media.first_gif(dec(f[6]), dec(f[1]))
+            "gif ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${if core.media.next_gif(number(f[1]), fps, number(f[3]), number(f[4])) is .Some(p) { "${p.0},${p.1}" } else { "-" }} ${f[6]} ${core.media.frames(dec(f[6]), fps) ?? -1} ${core.media.longest_gif(fps)} $first $w ${core.media.rate(fps, 12.0, 30.0)}"
+        }
+        "trim" => {
+            let (a, b) = core.media.trim(dec(f[1]), dec(f[2]), dec(f[3]))
+            "trim ${f[1]} ${f[2]} ${f[3]} $a,$b ${if core.media.tenths(dec(f[3])) is .Some(t) { "$t" } else { "-" }}"
+        }
+        "preset" => "preset ${f[1]} ${f[2]} ${f[3]} ${core.media.preset_for(wide(f[1]), number(f[2]), dec(f[3]))}"
+        "name" => "name ${f[1]} ${f[2]} ${f[3]} ${f[4]} ${f[5]} ${f[6]} ${hex_of(core.media.base(plain_of(f[1])))} ${hex_of(core.media.renamed(plain_of(f[2]), plain_of(f[1]), number(f[3]), number(f[4]), wide(f[5]), f[6]))}"
+        "free" => {
+            let have: Vec<str> = []
+            for h in f[7].split(",") { if h != "" { have.push(plain_of(h)) } }
+            provide { Taken(have.clone()) } {
+                let out = core.media.free(plain_of(f[1]), plain_of(f[2]), f[3])
+                "free ${f[1]} ${f[2]} ${f[3]} ${hex_of(out)} ${f[5]} ${hex_of(core.media.retyped(out, f[5]))} ${f[7]}"
+            }
+        }
+        _ => {
+            let out = ""
+            for p in core.media.profiles(plain_of(f[1]), { _ => "new" }) {
+                let o = p.options.clone()
+                let w = o.watermark.clone()
+                let r = o.resize_mode.clone()
+                out.push("${hex_of(std.text.join([p.id.clone(), p.name.clone(), "${o.quality}", "${o.max_dimension}", o.format.clone(), "${o.strip_metadata}", "${r.kind},${r.max_dimension},${r.width},${r.height},${r.exact_mode}", w.kind.clone(), w.text.clone(), w.logo_path.clone(), w.position.clone(), "${w.opacity}", "${w.margin}", "${w.scale}", o.rename_pattern.raw_value.clone(), o.background.clone(), "${o.preserve_modification_date}", "${w.has_text()}", "${w.has_logo()}"], "\u{1}"))},")
+            }
+            "kept ${f[1]} ${if out == "" { "," } else { out }}"
+        }
+    }
+}
+pub fn media(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    for line in all.lines() {
+        n += 1
+        let now = media_case(line.split(" "))
+        let was = line.split(" ")
+        let is_ = now.split(" ")
+        let same = was.len() == is_.len()
+        if same { for i in 0..was.len() { if !alike(was[i], is_[i]) { same = false } } }
+        if !same {
+            bad += 1
+            if bad <= 24 { std.sys.Stdio.eprintln("was ${readable(line.split(" "))}\nnow ${readable(now.split(" "))}") }
+        }
+    }
+    std.sys.Stdio.eprintln("media: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

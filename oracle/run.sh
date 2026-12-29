@@ -46,6 +46,10 @@ swiftc -O oracle/brew/main.swift "$src"/Homebrew/Homebrew{Support,Environment}.s
 brew=$!
 swiftc -O oracle/releases/main.swift "$src"/AppUpdates/AppUpdate{sSupport,FeedSupport}.swift "$src"/Homebrew/Homebrew{Support,Environment}.swift "$src"/BoundedProcessRunner.swift -o build/oracle/releases &
 releases=$!
+# The service's own drawing rules, without the rest of it.
+{ print "import AppKit\nenum Cut {"; for f in imageDrawRect watermarkOrigin avconvertPreset; do sed -n "/    private func $f(/,/^    }/p" "$src"/Media/MediaService.swift | sed 's/private func/static func/'; done; print "}"; } > build/oracle/media.swift
+swiftc -O oracle/media/main.swift build/oracle/media.swift "$src"/Media/MediaSupport.swift -o build/oracle/media &
+media=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -65,9 +69,10 @@ wait $hyper
 wait $trace
 wait $brew
 wait $releases
+wait $media
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media; do
     # The update rules are worked out for a home folder called /Users/x.
     CFFIXED_USER_HOME=/Users/x build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1

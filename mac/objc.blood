@@ -141,4 +141,4 @@ pub fn boxed(n: i64) -> Obj needs { Rt } { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"
 pub fn unboxed(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"integerValue")) }
 
 /// Everything the app may ask of macOS.
-pub bundle Mac = { Rt, Dust, Seal, Beside, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot, Draw, Typist, Pick, Folds, Sorted, Seek, Quiet, Lens, Metal, Keys }
+pub bundle Mac = { Rt, Dust, Seal, Beside, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot, Draw, Typist, Pick, Folds, Sorted, Seek, Quiet, Lens, Metal, Keys, Lab }

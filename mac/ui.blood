@@ -13,6 +13,7 @@ pub extern service Draw {
     fn frame(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";
     fn size(r: Obj, s: Sel, w: f64, h: f64) -> () = "objc_msgSend";
     fn sized(r: Obj, s: Sel, w: f64, h: f64) -> Obj = "objc_msgSend";
+    fn pictured(r: Obj, s: Sel, image: Obj, w: f64, h: f64) -> Obj = "objc_msgSend";
     fn round(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, a: f64, b: f64) -> Obj = "objc_msgSend";
     fn reveal(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> bool = "objc_msgSend";
     fn paint(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";
@@ -222,7 +223,15 @@ fn recorded(v: Obj, event: Obj) needs { Rt } {
     on_main(Obj { raw: Rt.attached(v, Rt.sel(c"bl_target")) }, c"command:", ns("${control_command(v)}|$words"))
 }
 
-pub fn control_command(v: Obj) -> str needs { Rt } { text(Rt.o(v, Rt.sel(c"identifier"))) }
+/// What a control asks for. A slider adds its value, and a row of choices holds a command for each.
+pub fn control_command(v: Obj) -> str needs { Rt } {
+    let c = text(Rt.o(v, Rt.sel(c"identifier")))
+    if Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSSlider")) { return "$c|${Rt.f(v, Rt.sel(c"doubleValue"))}" }
+    if !Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSSegmentedControl")) { return c }
+    let all = c.split("\n")
+    let i = Rt.i(v, Rt.sel(c"selectedSegment"))
+    if i >= 0 && i.to_u64() < all.len() { all[i.to_u64()].clone() } else { "" }
+}
 /// A menu that shows its choice. Its items send `choose:`, as a menu's do.
 pub fn popup(target: Obj, items: Vec<(str, str, bool)>, width: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
     let v = Rt.o(Draw.popup(alloc(Rt.cls(c"NSPopUpButton")), Rt.sel(c"initWithFrame:pullsDown:"), 0.0, 0.0, width, 26.0, false), Rt.sel(c"autorelease"))
@@ -323,10 +332,10 @@ fn scroller(x: f64, w: f64, h: f64, sizing: i64) -> Obj needs { Rt, Win } {
     Rt.v_i(s, Rt.sel(c"setAutoresizingMask:"), sizing)
     s
 }
-pub fn Settings.open(mut s: Settings, title: str) needs { Rt, Win, Draw } {
+pub fn Settings.open(mut s: Settings, title: str, high: f64) needs { Rt, Win, Draw } {
     if s.window.ok() { return }
     // Titled, closable, minimizable, resizable, and the content reaches under the title.
-    let w = Draw.window(alloc(Rt.cls(c"NSWindow")), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, WIDE, TALL, 1 | 2 | 4 | 8 | 1 << 15, 2, false)
+    let w = Draw.window(alloc(Rt.cls(c"NSWindow")), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, WIDE, high, 1 | 2 | 4 | 8 | 1 << 15, 2, false)
     Rt.v_b(w, Rt.sel(c"setReleasedWhenClosed:"), false)
     Rt.v_b(w, Rt.sel(c"setTitlebarAppearsTransparent:"), true)
     Rt.v_i(w, Rt.sel(c"setTitleVisibility:"), 1)
@@ -334,12 +343,12 @@ pub fn Settings.open(mut s: Settings, title: str) needs { Rt, Win, Draw } {
     Draw.size(w, Rt.sel(c"setContentMinSize:"), WIDE, 360.0)
     Draw.size(w, Rt.sel(c"setContentMaxSize:"), WIDE, 1400.0)
     let all = Rt.o(w, Rt.sel(c"contentView"))
-    let glass = Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, SIDE, TALL)
+    let glass = Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, SIDE, high)
     Rt.v_i(glass, Rt.sel(c"setMaterial:"), 7)
     Rt.v_i(glass, Rt.sel(c"setAutoresizingMask:"), 16)
     Rt.v_o(all, Rt.sel(c"addSubview:"), glass)
-    s.side = scroller(0.0, SIDE, TALL - 44.0, 16)
-    s.main = scroller(SIDE, WIDE - SIDE, TALL - 28.0, 16)
+    s.side = scroller(0.0, SIDE, high - 44.0, 16)
+    s.main = scroller(SIDE, WIDE - SIDE, high - 28.0, 16)
     Rt.v_o(glass, Rt.sel(c"addSubview:"), s.side)
     Rt.v_o(all, Rt.sel(c"addSubview:"), s.main)
     Rt.v(w, Rt.sel(c"center"))
