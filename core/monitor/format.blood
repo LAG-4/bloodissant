@@ -1,0 +1,71 @@
+/// Numbers for the system monitor, worded as Vorssaint words them.
+namespace core.monitor
+
+/// `mark` is the reader's decimal separator.
+fn fixed(x: f64, places: u64, mark: str) -> str {
+    let s = std.text.fmt_f64_fixed_ties_even(x, places)
+    if mark == "." { s } else { s.replace(".", mark) }
+}
+/// One decimal under ten, none above.
+fn short(x: f64, mark: str) -> str { fixed(x, if x < 10.0 { 1 } else { 0 }, mark) }
+fn whole(x: f64) -> str { std.text.fmt_f64_fixed_ties_even(std.f64.round(x), 0) }
+
+const UNITS: [str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"]
+
+/// Memory and throughput, in steps of 1024. A value that would print as 1024 moves up a unit.
+pub fn bytes(n: f64, mark: str) -> str {
+    let v = std.f64.max(0.0, n)
+    let i: u64 = 0
+    while v >= 1024.0 && i < 5 {
+        v /= 1024.0
+        i += 1
+    }
+    while i < 5 && std.f64.round(v) >= 1024.0 && (i == 0 || v >= 10.0) {
+        v /= 1024.0
+        i += 1
+    }
+    "${if i == 0 { fixed(v, 0, mark) } else { short(v, mark) }} ${UNITS[i]}"
+}
+pub fn rate(n: f64, mark: str) -> str { "${bytes(n, mark)}/s" }
+
+/// Disk sizes, in steps of 1000 the way the Finder shows them.
+pub fn disk_bytes(n: u64, mark: str) -> str {
+    let v = n.to_f64()
+    let i: u64 = 0
+    while v >= 1000.0 && i < 5 {
+        v /= 1000.0
+        i += 1
+    }
+    "${if i == 0 { fixed(v, 0, mark) } else { short(v, mark) }} ${UNITS[i]}"
+}
+
+/// A network rate in bits, quoted like a link speed: steps of 1000.
+pub fn bit_rate(bytes_per_s: f64, mark: str) -> str {
+    let units = ["bps", "Kbps", "Mbps", "Gbps", "Tbps", "Pbps"]
+    let v = if std.f64.is_finite(bytes_per_s) { std.f64.max(0.0, bytes_per_s) * 8.0 } else { 0.0 }
+    let i: u64 = 0
+    while i < 5 && std.f64.round(v) >= 1000.0 {
+        v /= 1000.0
+        i += 1
+    }
+    "${if i == 0 { fixed(v, 0, mark) } else { short(v, mark) }} ${units[i]}"
+}
+
+pub fn watts(w: f64, mark: str) -> str { "${fixed(w, if std.f64.abs(w) < 10.0 { 1 } else { 0 }, mark)} W" }
+pub fn percent(fraction: f64) -> str { "${whole(std.f64.clamp(fraction, 0.0, 1.0) * 100.0)}%" }
+pub fn celsius(t: f64) -> str { "${fixed(t, 0, ".")} °C" }
+pub fn fahrenheit(t: f64) -> str { "${fixed(t * 9.0 / 5.0 + 32.0, 0, ".")} °F" }
+
+pub fn uptime(seconds: i64) -> str {
+    let s = std.num.max(0, seconds)
+    let days = s / 86400
+    let hours = s % 86400 / 3600
+    let minutes = s % 3600 / 60
+    if days > 0 { return "${days}d ${hours}h" }
+    if hours > 0 { "${hours}h ${minutes}min" } else { "${minutes}min" }
+}
+/// The system's time-to-empty estimate, when it is one.
+pub fn time_left(minutes: i64, plugged: bool, charging: bool) -> Option<str> {
+    if plugged || charging || minutes < 1 || minutes >= 7 * 24 * 60 { return .None }
+    .Some("${minutes / 60}h ${minutes % 60}m")
+}

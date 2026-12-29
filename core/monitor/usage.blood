@@ -1,0 +1,91 @@
+/// Turning kernel counters into readings.
+namespace core.monitor
+
+/// User, system, idle and nice ticks, which wrap at 32 bits.
+@derive(Copy, Eq)
+pub struct Ticks { pub user: u32, pub system: u32, pub idle: u32, pub nice: u32 }
+
+fn step(new: u32, old: u32) -> Option<u64> {
+    let d = new.to_i64() - old.to_i64()
+    if d >= 0 { return .Some(d.to_u64()) }
+    // A small step back is a reset; a large one is the counter wrapping.
+    if -d > 2147483647 { .Some((d + 4294967296).to_u64()) } else { .None }
+}
+/// Busy share of the time since `old`, 0 to 1.
+pub fn Ticks.usage(t: Ticks, old: Ticks) -> Option<f64> {
+    let user: u64 = if step(t.user, old.user) is .Some(n) { n } else { return .None }
+    let system: u64 = if step(t.system, old.system) is .Some(n) { n } else { return .None }
+    let idle: u64 = if step(t.idle, old.idle) is .Some(n) { n } else { return .None }
+    let nice: u64 = if step(t.nice, old.nice) is .Some(n) { n } else { return .None }
+    let total = user + system + idle + nice
+    if total == 0 { .None } else { .Some((total - idle).to_f64() / total.to_f64()) }
+}
+
+/// Page counts as the kernel reports them.
+@derive(Copy)
+pub struct Pages { pub wired: u64, pub purgeable: u64, pub compressor: u64, pub file: u64, pub anonymous: u64, pub tags: u64 = 0 }
+@derive(Copy, Eq, Show)
+pub struct Memory { pub used: u64, pub app: u64, pub compressed: u64, pub cached: u64, pub total: u64 }
+
+/// What Activity Monitor calls Memory Used: app, wired and compressed memory, plus the tag storage newer chips set
+/// aside. Purgeable pages don't count, since the system can take them back.
+pub fn memory(p: Pages, page: u64, total: u64) -> Memory {
+    let app = if p.purgeable > p.anonymous { 0 } else { std.num.min((p.anonymous - p.purgeable) * page, total) }
+    let tags = if p.tags <= total / page { p.tags } else { 0 }
+    Memory {
+        used: std.num.min(app + (p.wired + p.compressor + tags) * page, total)
+        app, compressed: cap(p.compressor, page, total), cached: cap(p.file, page, total), total
+    }
+}
+fn cap(pages: u64, page: u64, total: u64) -> u64 { std.num.min(pages * page, total) }
+
+/// Hides the one-sample spike that opening a menu causes, without hiding real load.
+pub fn steady_gpu(before: Option<f64>, now: f64) -> f64 {
+    let v = if std.f64.is_finite(now) { std.f64.clamp(now, 0.0, 1.0) } else { 0.0 }
+    if before is .Some(b) {
+        let base = std.f64.clamp(b, 0.0, 1.0)
+        return if v > base { std.f64.min(v, base + 0.2) } else { base * 0.35 + v * 0.65 }
+    }
+    v
+}
+
+/// Per-second change of a counter that only grows; a reset reads as 0.
+pub fn per_second(now: u64, before: u64, seconds: f64) -> f64 {
+    if seconds > 0.0 && now >= before { (now - before).to_f64() / seconds } else { 0.0 }
+}
+
+/// Physical interfaces only: a VPN or bridge would count the same traffic twice.
+pub fn counts_interface(name: str) -> bool {
+    if name == "" { return false }
+    for p in ["lo", "gif", "stf", "awdl", "llw", "nan", "utun", "bridge", "ap", "anpi", "p2p", "XHC", "vmenet", "tap", "tun", "feth"] {
+        if name.starts_with(p) { return false }
+    }
+    true
+}
+
+/// Whether `name` is part of the reading. A bridge the system routes through is the connection itself, so then only the
+/// routed interfaces count.
+pub fn counted(name: str, routed: Vec<str>) -> bool {
+    let bridged = false
+    for r in routed { if r.starts_with("bridge") { bridged = true } }
+    if bridged { routed.contains(name) && (name.starts_with("bridge") || counts_interface(name)) } else { counts_interface(name) }
+}
+
+/// A sensor reading in its native encoding.
+pub fn sensor(b: [u8; 32], size: u64, kind: str) -> Option<f64> {
+    if kind == "flt " && size == 4 {
+        let v = std.f32.from_bits(b[0].to_u32() | b[1].to_u32() << 8 | b[2].to_u32() << 16 | b[3].to_u32() << 24).to_f64()
+        return if std.f64.is_finite(v) { .Some(v) } else { .None }
+    }
+    if kind == "ioft" && size == 8 {
+        let n: u64 = 0
+        for i in 0..8 { n = n << 8 | b[7 - i].to_u64() }
+        return .Some(n.to_f64() / 65536.0)
+    }
+    let n: u64 = 0
+    for i in 0..std.num.min(size, 4) { n = n << 8 | b[i].to_u64() }
+    if kind == "fpe2" && size == 2 { return .Some(n.to_f64() / 4.0) }
+    if kind == "sp78" && size == 2 { return .Some((if n >= 32768 { n.to_f64() - 65536.0 } else { n.to_f64() }) / 256.0) }
+    if (kind == "ui8 " && size == 1) || (kind == "ui16" && size == 2) || (kind == "ui32" && size == 4) { return .Some(n.to_f64()) }
+    .None
+}

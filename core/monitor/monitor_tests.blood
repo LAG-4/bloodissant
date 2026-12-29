@@ -1,0 +1,34 @@
+namespace core.monitor
+
+test "rounding never prints the next unit's threshold" {
+    assert bytes(0.0, ".") == "0 B" && bytes(1023.6, ".") == "1.0 KB" && bytes(1536.0, ".") == "1.5 KB"
+    assert bytes(1048300.0, ",") == "1,0 MB" && disk_bytes(494384795648, ".") == "494 GB"
+    assert bit_rate(124950.0, ".") == "1.0 Mbps" && percent(1.7) == "100%" && watts(-8.46, ".") == "-8.5 W"
+}
+
+test "tick counters survive wrapping and refuse a reset" {
+    let old = Ticks { user: 4294967290, system: 10, idle: 100, nice: 0 }
+    assert Ticks { user: 4, system: 10, idle: 110, nice: 0 }.usage(old) == .Some(0.5)
+    assert Ticks { user: 4294967200, system: 10, idle: 110, nice: 0 }.usage(old).is_none()
+    assert old.usage(old).is_none()
+}
+
+test "sensor encodings" {
+    let b: [u8; 32] = [0; 32]
+    b[0] = 0x2A
+    b[1] = 0x80
+    assert sensor(b, 2, "sp78") == .Some(42.5) && sensor(b, 2, "fpe2") == .Some(2720.0) && sensor(b, 1, "ui8 ") == .Some(42.0)
+    assert sensor(b, 2, "flt ").is_none()
+    let f: [u8; 32] = [0; 32]
+    f[2] = 0x28
+    f[3] = 0x42
+    assert sensor(f, 4, "flt ") == .Some(42.0)
+    assert time_left(-1, false, false).is_none() && time_left(125, false, false) == .Some("2h 5m")
+}
+
+test "a bridge counts only when it is the connection" {
+    let wifi: Vec<str> = ["en0"]
+    let vm: Vec<str> = ["bridge100", "en0"]
+    assert counted("en0", wifi) && counted("en5", wifi) && !counted("bridge100", wifi) && !counted("utun3", ["utun3"])
+    assert counted("bridge100", vm) && counted("en0", vm) && !counted("en5", vm)
+}

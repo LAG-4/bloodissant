@@ -1,0 +1,65 @@
+/// Prints one reading per line, then the time each reading takes. `bench/run.sh` puts Vorssaint's beside it.
+namespace bench
+
+fn say(s: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$s\n") }
+fn show(name: str, v: Option<f64>) needs { std.sys.Stdio } { say("$name\t${if v is .Some(x) { std.text.fmt_f64_fixed(x, 3) } else { "-" }}") }
+
+fn print_reading(r: mac.Reading) needs { std.sys.Stdio } {
+    show("cpu", r.cpu)
+    show("gpu", r.gpu)
+    if r.memory is .Some(m) { say("memory used, app, compressed, cached\t${m.used} ${m.app} ${m.compressed} ${m.cached}") }
+    say("swap, pressure\t${r.swap} ${r.pressure}")
+    show("system watts", r.temps.watts)
+    show("cpu temp", r.temps.cpu)
+    if r.battery is .Some(b) { say("battery\t${b.percent}% charging ${b.charging} plugged ${b.plugged} cycles ${b.cycles} left ${b.left ?? "-"}") }
+}
+
+/// Median of `n` runs, in microseconds.
+fn time(name: str, n: u64, f: () -> () from { f }) needs { std.sys.Stdio, mac.Ev } {
+    let base = mac.timebase()
+    let all: Vec<u64> = []
+    for _ in 0..n {
+        let a = mac.Ev.ticks()
+        f()
+        all.push(core.stamp.from_ticks(mac.Ev.ticks() - a, base))
+    }
+    all.sort()
+    say("$name\t${std.text.fmt_f64_fixed(all[n / 2].to_f64() / 1000.0, 2)}")
+}
+
+/// Rewrites a real event the way the live tap does, with every wheel feature's lookups included.
+fn wheel(e: mac.Obj, p: core.wheel.Prefs) needs { mac.Ev } {
+    for _ in 0..1000 {
+        let carry = core.wheel.Carry {}
+        let was = mac.read_wheel(e)
+        let now = was
+        let _ = core.wheel.apply(mut now, p, core.wheel.Spot {}, mut carry)
+        mac.write_wheel(e, was, now)
+    }
+}
+
+pub fn main() {
+    provide { std.sys.Host, mac.Rt, mac.Ev, mac.Sys } {
+        let m = mac.monitor()
+        if std.os.args().len() == 0 {
+            let _ = m.read()
+            let _ = mac.Ev.usleep(1000000)
+            print_reading(m.read())
+            return
+        }
+        time("sensor discovery (once)", 5, { => let _ = mac.sensors() })
+        time("cpu", 2000, { => let _ = m.cpu(true) })
+        time("memory, swap, pressure", 2000, { =>
+            let _ = m.memory()
+            let _ = m.swap()
+            let _ = mac.pressure()
+        })
+        time("gpu", 500, { => let _ = m.gpu() })
+        time("network", 500, { => let _ = m.net(core.stamp.from_ticks(mac.Ev.ticks(), mac.timebase()), 1.0) })
+        time("disk counters", 300, { => let _ = m.io(1, 1.0) })
+        time("battery", 200, { => let _ = m.battery() })
+        time("cpu temperature", 100, { => let _ = m.cpu_temp() })
+        let e = mac.Ev.scroll(mac.NIL, 1, 1, 5, 0, 0)
+        time("wheel rules, 1000 events", 200, { => wheel(e, core.wheel.Prefs { flip_v: true, flip_h: true, fast: .Some(.Option) }) })
+    }
+}

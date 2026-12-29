@@ -6,6 +6,7 @@
 | `mac` | Raw bindings to the Objective-C runtime, AppKit and other system frameworks. The only package that calls C. |
 | `app` | The program. |
 | `parity` | Replays the cases printed by `oracle/` and reports differences from Vorssaint. |
+| `bench` | Times the port beside Vorssaint's own code. |
 
 Objective-C methods are bound as typed entries over `objc_msgSend`, one per signature. Classes that AppKit calls
 back into are created at run time, and their methods are Blood functions marked `@c_fn`.

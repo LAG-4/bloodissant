@@ -7,7 +7,7 @@ or Objective-C. The only Swift here is the [test oracle](docs/PARITY.md), which 
 > **Early work in progress.** Eight mouse and keyboard features work today, out of 81 in the original. For a complete app, use
 > Vorssaint.
 
-[Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Credits and license](NOTICE.md)
+[Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
 
 ## What works
 

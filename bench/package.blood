@@ -1,0 +1,7 @@
+/// `bench`: prints the port's system readings and times each one. `bench/run.sh` runs Vorssaint's beside it.
+Package {
+    name: "bench"
+    entry: "bench.main"
+    deps: [Dep { name: "mac", allow_ffi: true }, Dep { name: "core" }]
+    ffi: Ffi {}
+}

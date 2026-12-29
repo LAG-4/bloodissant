@@ -1,0 +1,481 @@
+/// Kernel readings behind the system monitor.
+namespace mac
+
+pub extern service Sys {
+    fn host() -> u32 = "mach_host_self";
+    fn task() -> u32 = "task_self_trap";
+    fn stats(host: u32, flavor: i32, @ptr mut out: [u32], mut count: u32) -> i32 = "host_statistics64";
+    fn load(host: u32, flavor: i32, @ptr mut out: [u32], mut count: u32) -> i32 = "host_statistics";
+    fn sysctl_u64(name: std.ffi.CStr, mut out: u64, mut size: u64, new: u64, len: u64) -> i32 = "sysctlbyname";
+    fn sysctl_i32(name: std.ffi.CStr, mut out: i32, mut size: u64, new: u64, len: u64) -> i32 = "sysctlbyname";
+    fn sysctl_bytes(name: std.ffi.CStr, @ptr mut out: [u8], mut size: u64, new: u64, len: u64) -> i32 = "sysctlbyname";
+    fn sysctl_mib(@ptr mib: [i32], n: u32, @ptr mut out: [u8], mut size: u64, new: u64, len: u64) -> i32 = "sysctl";
+    fn sysctl_size(@ptr mib: [i32], n: u32, out: u64, mut size: u64, new: u64, len: u64) -> i32 = "sysctl";
+    fn index_name(index: u32, @ptr mut out: [u8]) -> u64 = "if_indextoname";
+    fn store(alloc: Obj, name: Obj, callback: u64, context: u64) -> Obj = "SCDynamicStoreCreate";
+    fn store_value(store: Obj, key: Obj) -> Obj = "SCDynamicStoreCopyValue";
+    fn matching(class: std.ffi.CStr) -> Obj = "IOServiceMatching";
+    /// Takes over `match`.
+    fn service(port: u32, match_: Obj) -> u32 = "IOServiceGetMatchingService";
+    fn services(port: u32, match_: Obj, mut iter: u32) -> i32 = "IOServiceGetMatchingServices";
+    fn next(iter: u32) -> u32 = "IOIteratorNext";
+    fn children(entry: u32, plane: std.ffi.CStr, mut iter: u32) -> i32 = "IORegistryEntryGetChildIterator";
+    fn property(entry: u32, key: Obj, alloc: Obj, options: u32) -> Obj = "IORegistryEntryCreateCFProperty";
+    fn free(o: u32) -> i32 = "IOObjectRelease";
+    fn open(service: u32, task: u32, kind: u32, mut conn: u32) -> i32 = "IOServiceOpen";
+    fn close(conn: u32) -> i32 = "IOServiceClose";
+    fn call(conn: u32, selector: u32, @ptr input: [u8], in_size: u64, @ptr mut out: [u8], mut out_size: u64) -> i32 = "IOConnectCallStructMethod";
+    fn sources() -> Obj = "IOPSCopyPowerSourcesInfo";
+    fn source_list(info: Obj) -> Obj = "IOPSCopyPowerSourcesList";
+    fn source(info: Obj, source: Obj) -> Obj = "IOPSGetPowerSourceDescription";
+}
+
+const VM_INFO64: i32 = 4
+const CPU_LOAD: i32 = 3
+
+fn cpu_ticks(host: u32) -> Option<core.monitor.Ticks> needs { Sys } {
+    let w: [u32; 4] = [0; 4]
+    let n: u32 = 4
+    if Sys.load(host, CPU_LOAD, mut w, mut n) != 0 { return .None }
+    .Some(core.monitor.Ticks { user: w[0], system: w[1], idle: w[2], nice: w[3] })
+}
+
+fn ctl_u64(name: std.ffi.CStr) -> u64 needs { Sys } {
+    let v: u64 = 0
+    let size: u64 = 8
+    if Sys.sysctl_u64(name, mut v, mut size, 0, 0) == 0 { v } else { 0 }
+}
+fn ctl_text(name: std.ffi.CStr) -> str needs { Sys } {
+    let b: [u8; 128] = [0; 128]
+    let size: u64 = 128
+    if Sys.sysctl_bytes(name, mut b, mut size, 0, 0) != 0 { return "" }
+    ascii(b)
+}
+/// Bytes up to the first NUL.
+fn ascii(b: [u8]) -> str {
+    let n: u64 = 0
+    while n < b.len() && b[n] != 0 { n += 1 }
+    std.text.from_utf8(b[0..n].to_vec()) ?? ""
+}
+
+/// `vm_statistics64` as 32-bit words. Kernels before macOS 26 return fewer and leave the tag storage at 0.
+fn pages(host: u32) -> Option<core.monitor.Pages> needs { Sys } {
+    let w: [u32; 62] = [0; 62]
+    let n: u32 = 62
+    if Sys.stats(host, VM_INFO64, mut w, mut n) != 0 || n < 38 { return .None }
+    .Some(core.monitor.Pages {
+        wired: w[3].to_u64(), purgeable: w[22].to_u64(), compressor: w[32].to_u64(), file: w[34].to_u64(), anonymous: w[35].to_u64()
+        tags: if n >= 62 { w[40].to_u64() | w[41].to_u64() << 32 } else { 0 }
+    })
+}
+
+@derive(Copy, Eq)
+struct Traffic { down: u64 = 0, up: u64 = 0 }
+/// Whether each interface index counts. Names and routes cost far more to ask for than the counters do, so the answers
+/// are kept for a few seconds and dropped when an unknown interface turns up.
+struct Links { counts: Map<u32, bool> = Map.new(), buffer: Vec<u8> = [], routed: Vec<str> = [], store: Obj = NIL, at: u64 = 0 }
+const LINKS_NS: u64 = 10000000000
+
+/// The interfaces IPv4 and IPv6 go through.
+fn routes(mut l: Links) needs { Rt, Sys, Ev } {
+    if !l.store.ok() { l.store = Sys.store(NIL, ns("bloodissant"), 0, 0) }
+    l.routed = []
+    if !l.store.ok() { return }
+    for key in ["State:/Network/Global/IPv4", "State:/Network/Global/IPv6"] {
+        let d = Sys.store_value(l.store, ns(key))
+        if !d.ok() { continue }
+        let name = text(field(d, "PrimaryInterface"))
+        if name != "" { l.routed.push(name) }
+        Ev.release(d)
+    }
+}
+
+fn u16_at(b: Vec<u8>, i: u64) -> u64 { b[i].to_u64() | b[i + 1].to_u64() << 8 }
+fn u64_at(b: Vec<u8>, i: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..8 { n = n << 8 | b[i + 7 - k].to_u64() }
+    n
+}
+
+/// 64-bit byte counters summed over the physical interfaces, from the routing socket.
+fn traffic(mut l: Links, now_ns: u64) -> Option<Traffic> needs { Rt, Sys, Ev } {
+    if l.at == 0 || now_ns - l.at > LINKS_NS {
+        l.at = now_ns
+        l.counts = Map.new()
+        routes(mut l)
+    }
+    let mib: [i32; 6] = [4, 17, 0, 0, 6, 0]
+    let size = l.buffer.len()
+    if size == 0 || Sys.sysctl_mib(mib, 6, mut l.buffer, mut size, 0, 0) != 0 {
+        if Sys.sysctl_size(mib, 6, 0, mut size, 0, 0) != 0 { return .None }
+        // Room for a few interfaces to appear before this has to grow again.
+        size += 4096
+        l.buffer = Vec.filled(size, 0)
+        l.counts = Map.new()
+        if Sys.sysctl_mib(mib, 6, mut l.buffer, mut size, 0, 0) != 0 { return .None }
+    }
+    let sum = Traffic {}
+    let i: u64 = 0
+    while i + 16 <= size {
+        let n = u16_at(l.buffer, i)
+        if n == 0 || i + n > size { break }
+        // RTM_IFINFO2: `if_msghdr2`, with its `if_data64` at 32.
+        if l.buffer[i + 3] == 0x12 && n >= 32 + 80 {
+            let index = u16_at(l.buffer, i + 12).to_u32()
+            let known = l.counts.lookup(index)
+            let counts = if known is .Some(k) { k } else {
+                let name: [u8; 16] = [0; 16]
+                let yes = Sys.index_name(index, mut name) != 0 && core.monitor.counted(ascii(name), l.routed)
+                l.counts.insert(index, yes)
+                yes
+            }
+            if counts { sum = Traffic { down: sum.down + u64_at(l.buffer, i + 32 + 64), up: sum.up + u64_at(l.buffer, i + 32 + 72) } }
+        }
+        i += n
+    }
+    .Some(sum)
+}
+
+fn number(v: Obj) -> Option<i64> needs { Rt } {
+    if v.ok() && Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSNumber")) { .Some(Rt.i(v, Rt.sel(c"longLongValue"))) } else { .None }
+}
+fn field(d: Obj, key: str) -> Obj needs { Rt } { Rt.o_o(d, Rt.sel(c"objectForKey:"), ns(key)) }
+fn prop_number(entry: u32, key: str) -> Option<i64> needs { Rt, Sys, Ev } {
+    let v = Sys.property(entry, ns(key), NIL, 0)
+    let n = number(v)
+    if v.ok() { Ev.release(v) }
+    n
+}
+
+fn services(class: std.ffi.CStr) -> Vec<u32> needs { Sys } {
+    let out: Vec<u32> = []
+    let iter: u32 = 0
+    if Sys.services(0, Sys.matching(class), mut iter) != 0 { return out }
+    loop {
+        let e = Sys.next(iter)
+        if e == 0 { break }
+        out.push(e)
+        continue
+    }
+    let _ = Sys.free(iter)
+    out
+}
+
+/// A connection to the sensor controller, with the keys worth reading each time.
+@derive(Copy)
+struct Sensor { code: u32, size: u64, kind: u32 }
+pub struct Sensors { conn: u32 = 0, cpu: Vec<Sensor> = [], gpu: Vec<Sensor> = [], battery: Vec<Sensor> = [], fans: Vec<Sensor> = [], power: Option<Sensor> = .None, adapter: Option<Sensor> = .None }
+
+const READ_KEY: u8 = 5
+const KEY_AT: u8 = 8
+const KEY_INFO: u8 = 9
+
+fn put32(mut b: [u8; 80], i: u64, v: u32) { for k in 0..4 { b[i + k] = (v >> (8 * k).to_u32() & 255).to_u8() } }
+fn get32(b: [u8; 80], i: u64) -> u32 { b[i].to_u32() | b[i + 1].to_u32() << 8 | b[i + 2].to_u32() << 16 | b[i + 3].to_u32() << 24 }
+
+/// One request in the controller's 80-byte layout: key at 0, value size at 28 and type at 32, result at 40, command at
+/// 42, index at 44 and the value from 48.
+fn ask(conn: u32, command: u8, key: u32, size: u64, index: u32) -> Option<[u8; 80]> needs { Sys } {
+    let q: [u8; 80] = [0; 80]
+    put32(mut q, 0, key)
+    put32(mut q, 28, size.to_u32())
+    q[42] = command
+    put32(mut q, 44, index)
+    let a: [u8; 80] = [0; 80]
+    let n: u64 = 80
+    if Sys.call(conn, 2, q, 80, mut a, mut n) != 0 || a[40] != 0 { .None } else { .Some(a) }
+}
+fn code(name: str) -> u32 {
+    let n: u32 = 0
+    for i in 0..name.len() { n = n << 8 | name.byte(i).to_u32() }
+    n
+}
+fn name_of(n: u32) -> str {
+    let b: [u8; 4] = [(n >> 24).to_u8(), (n >> 16 & 255).to_u8(), (n >> 8 & 255).to_u8(), (n & 255).to_u8()]
+    std.text.from_utf8(b[0..4].to_vec()) ?? "????"
+}
+fn find(conn: u32, key: u32) -> Option<Sensor> needs { Sys } {
+    if ask(conn, KEY_INFO, key, 0, 0) is .Some(a) { .Some(Sensor { code: key, size: get32(a, 28).to_u64(), kind: get32(a, 32) }) } else { .None }
+}
+fn read(conn: u32, s: Sensor) -> Option<f64> needs { Sys } {
+    if s.size == 0 || s.size > 32 { return .None }
+    if ask(conn, READ_KEY, s.code, s.size, 0) is .Some(a) {
+        let v: [u8; 32] = [0; 32]
+        for i in 0..32 { v[i] = a[48 + i] }
+        return core.monitor.sensor(v, s.size, name_of(s.kind))
+    }
+    .None
+}
+
+/// Opens the controller and picks its sensors. Listing every key takes a moment, so this runs once.
+pub fn sensors() -> Sensors needs { Sys } {
+    let out = Sensors {}
+    let service = Sys.service(0, Sys.matching(c"AppleSMC"))
+    if service == 0 { return out }
+    let ok = Sys.open(service, Sys.task(), 0, mut out.conn) == 0
+    let _ = Sys.free(service)
+    if !ok { return Sensors {} }
+    let total: Option<f64> = if find(out.conn, code("#KEY")) is .Some(k) { read(out.conn, k) } else { .None }
+    let chip = core.monitor.chip(ctl_text(c"machdep.cpu.brand_string"))
+    let rest: Vec<Sensor> = []
+    for i in 0..(total ?? 0.0).to_u64() {
+        if ask(out.conn, KEY_AT, 0, 0, i.to_u32()) is .Some(a) {
+            let key = get32(a, 0)
+            let kind = core.monitor.sensor_kind(name_of(key), chip)
+            if kind == .Other { continue }
+            if find(out.conn, key) is .Some(s) {
+                match kind { .Core => out.cpu.push(s), .Cpu => rest.push(s), .Gpu => out.gpu.push(s), .Battery => out.battery.push(s), .Other => {} }
+            }
+        }
+    }
+    // A chip without its own core sensors falls back to every CPU one.
+    if out.cpu.is_empty() { out.cpu = rest }
+    let fans: Option<f64> = if find(out.conn, code("FNum")) is .Some(k) { read(out.conn, k) } else { .None }
+    for i in 0..(fans ?? 0.0).to_u64() { if find(out.conn, code("F${i}Ac")) is .Some(s) { out.fans.push(s) } }
+    out.power = find(out.conn, code("PSTR"))
+    out.adapter = find(out.conn, code("PDTR"))
+    out
+}
+fn hottest(conn: u32, list: Vec<Sensor>, least: f64) -> Option<f64> needs { Sys } {
+    let best: Option<f64> = .None
+    for s in list {
+        if read(conn, s) is .Some(t) { if t >= least && t < 125.0 && t > (best ?? 0.0) { best = .Some(t) } }
+    }
+    best
+}
+fn plausible(conn: u32, s: Option<Sensor>) -> Option<f64> needs { Sys } {
+    if s is .Some(k) { if read(conn, k) is .Some(w) { if w > 0.0 && w < 1000.0 { return .Some(w) } } }
+    .None
+}
+
+pub struct Battery { pub percent: i64, pub charging: bool, pub plugged: bool, pub watts: f64, pub cycles: i64, pub health: f64, pub left: Option<str> }
+
+/// One reading. `.None` means this Mac has no such sensor, or that a rate needs a second sample first.
+pub struct Reading {
+    pub cpu: Option<f64> = .None
+    pub gpu: Option<f64> = .None
+    pub memory: Option<core.monitor.Memory> = .None
+    pub swap: u64 = 0
+    pub pressure: i32 = 0
+    pub down: Option<f64> = .None
+    pub up: Option<f64> = .None
+    pub total_down: u64 = 0
+    pub total_up: u64 = 0
+    pub disk_read: Option<f64> = .None
+    pub disk_write: Option<f64> = .None
+    pub disk_free: u64 = 0
+    pub disk_total: u64 = 0
+    pub battery: Option<Battery> = .None
+    pub temps: Temps = Temps {}
+    pub uptime: i64 = 0
+}
+
+/// Handles and previous counters. The host port and registry entries are kept, where Vorssaint looks them up each time.
+pub struct Monitor {
+    host: u32
+    page: u64
+    total: u64
+    base: core.stamp.Timebase
+    at: u64 = 0
+    ticks: Option<core.monitor.Ticks> = .None
+    gpu: u32 = 0
+    gpu_before: Option<f64> = .None
+    links: Links = Links {}
+    net: Option<Traffic> = .None
+    net_total: Traffic = Traffic {}
+    drives: Vec<u32> = []
+    drives_at: u64 = 0
+    io: Option<Traffic> = .None
+    battery: u32 = 0
+    sensors: Option<Sensors> = .None
+}
+
+pub fn monitor() -> Monitor needs { Sys, Ev } {
+    Monitor {
+        host: Sys.host(), page: ctl_u64(c"vm.pagesize"), total: ctl_u64(c"hw.memsize"), base: timebase()
+        battery: Sys.service(0, Sys.matching(c"AppleSmartBattery"))
+    }
+}
+
+pub fn Monitor.cpu(mut m: Monitor, fresh: bool) -> Option<f64> needs { Sys } {
+    let now: core.monitor.Ticks = if cpu_ticks(m.host) is .Some(t) { t } else { return .None }
+    let old = m.ticks
+    m.ticks = .Some(now)
+    if old is .Some(o) && fresh { now.usage(o) } else { .None }
+}
+pub fn Monitor.memory(m: Monitor) -> Option<core.monitor.Memory> needs { Sys } {
+    if pages(m.host) is .Some(p) { .Some(core.monitor.memory(p, m.page, m.total)) } else { .None }
+}
+pub fn Monitor.swap(_m: Monitor) -> u64 needs { Sys } {
+    let b: [u8; 32] = [0; 32]
+    let size: u64 = 32
+    if Sys.sysctl_bytes(c"vm.swapusage", mut b, mut size, 0, 0) != 0 { return 0 }
+    let n: u64 = 0
+    for k in 0..8 { n = n << 8 | b[23 - k].to_u64() }
+    n
+}
+
+/// "Device Utilization %" of the graphics accelerator.
+pub fn Monitor.gpu(mut m: Monitor) -> Option<f64> needs { Rt, Sys, Ev } {
+    if m.gpu == 0 {
+        for e in services(c"IOAccelerator") {
+            if m.gpu == 0 && gpu_of(e).is_some() { m.gpu = e } else { let _ = Sys.free(e) }
+        }
+    }
+    let now: Option<f64> = if m.gpu != 0 { gpu_of(m.gpu) } else { .None }
+    if now is .Some(v) {
+        m.gpu_before = .Some(core.monitor.steady_gpu(m.gpu_before, v))
+        return m.gpu_before
+    }
+    if m.gpu != 0 { let _ = Sys.free(m.gpu) }
+    m.gpu = 0
+    m.gpu_before = .None
+    .None
+}
+fn gpu_of(e: u32) -> Option<f64> needs { Rt, Sys, Ev } {
+    let d = Sys.property(e, ns("PerformanceStatistics"), NIL, 0)
+    if !d.ok() { return .None }
+    let n = number(field(d, "Device Utilization %"))
+    Ev.release(d)
+    if n is .Some(v) { .Some(v.to_f64() / 100.0) } else { .None }
+}
+
+pub fn Monitor.net(mut m: Monitor, now_ns: u64, seconds: f64) -> Option<(f64, f64)> needs { Rt, Sys, Ev } {
+    let now: Traffic = if traffic(mut m.links, now_ns) is .Some(t) { t } else { return .None }
+    let old = m.net
+    m.net = .Some(now)
+    if old is .Some(o) && seconds > 0.0 && now.down >= o.down && now.up >= o.up {
+        m.net_total = Traffic { down: m.net_total.down + now.down - o.down, up: m.net_total.up + now.up - o.up }
+        return .Some((core.monitor.per_second(now.down, o.down, seconds), core.monitor.per_second(now.up, o.up, seconds)))
+    }
+    .None
+}
+
+/// Bytes moved by every block storage driver. The list is looked up again each minute, for drives that came or went.
+pub fn Monitor.io(mut m: Monitor, now_ns: u64, seconds: f64) -> Option<(f64, f64)> needs { Rt, Sys, Ev } {
+    if m.drives.is_empty() || now_ns - m.drives_at > 60000000000 {
+        for e in m.drives { let _ = Sys.free(e) }
+        m.drives = services(c"IOBlockStorageDriver")
+        m.drives_at = now_ns
+        m.io = .None
+    }
+    let sum = Traffic {}
+    for e in m.drives {
+        let d = Sys.property(e, ns("Statistics"), NIL, 0)
+        if !d.ok() { continue }
+        sum = Traffic { down: sum.down + (number(field(d, "Bytes (Read)")) ?? 0).to_u64(), up: sum.up + (number(field(d, "Bytes (Write)")) ?? 0).to_u64() }
+        Ev.release(d)
+    }
+    let old = m.io
+    m.io = .Some(sum)
+    if old is .Some(o) && seconds > 0.0 { .Some((core.monitor.per_second(sum.down, o.down, seconds), core.monitor.per_second(sum.up, o.up, seconds))) } else { .None }
+}
+
+pub fn Monitor.battery(m: Monitor) -> Option<Battery> needs { Rt, Sys, Ev } {
+    let e = m.battery
+    if e == 0 || (prop_number(e, "BatteryInstalled") ?? 1) == 0 { return .None }
+    let now = prop_number(e, "CurrentCapacity") ?? 0
+    let max = prop_number(e, "MaxCapacity") ?? 0
+    if max <= 0 { return .None }
+    let volts = prop_number(e, "Voltage") ?? 0
+    let amps = prop_number(e, "Amperage") ?? 0
+    let charging = (prop_number(e, "IsCharging") ?? 0) != 0
+    let plugged = (prop_number(e, "ExternalConnected") ?? 0) != 0
+    let design = capacity(e, "DesignCapacity") ?? 0
+    let full = capacity(e, "NominalChargeCapacity") ?? capacity(e, "FullChargeCapacity") ?? capacity(e, "AppleRawMaxCapacity") ?? 0
+    .Some(Battery {
+        percent: std.f64.round(now.to_f64() / max.to_f64() * 100.0).to_i64(), charging, plugged
+        watts: volts.to_f64() / 1000.0 * (amps.to_f64() / 1000.0), cycles: prop_number(e, "CycleCount") ?? 0
+        health: if design > 0 { std.f64.min(100.0, full.to_f64() / design.to_f64() * 100.0) } else { 0.0 }
+        left: core.monitor.time_left(minutes_left(), plugged, charging)
+    })
+}
+/// Newer systems keep the capacities one level down.
+fn capacity(e: u32, key: str) -> Option<i64> needs { Rt, Sys, Ev } {
+    let top = prop_number(e, key)
+    if top.is_some() { return top }
+    let d = Sys.property(e, ns("BatteryData"), NIL, 0)
+    if !d.ok() { return .None }
+    let n = number(field(d, key))
+    Ev.release(d)
+    n
+}
+fn minutes_left() -> i64 needs { Rt, Sys, Ev } {
+    let info = Sys.sources()
+    if !info.ok() { return -1 }
+    let list = Sys.source_list(info)
+    let out: i64 = -1
+    if list.ok() {
+        for i in 0..count(list) {
+            let d = Sys.source(info, at(list, i))
+            if text(field(d, "Power Source State")) == "Battery Power" && out < 0 { out = number(field(d, "Time to Empty")) ?? -1 }
+        }
+        Ev.release(list)
+    }
+    Ev.release(info)
+    out
+}
+
+pub struct Temps { pub cpu: Option<f64> = .None, pub gpu: Option<f64> = .None, pub battery: Option<f64> = .None, pub fans: Vec<f64> = [], pub watts: Option<f64> = .None, pub adapter: Option<f64> = .None }
+
+pub fn Monitor.temps(mut m: Monitor) -> Temps needs { Sys } {
+    if m.sensors.is_none() { m.sensors = .Some(sensors()) }
+    let out = Temps {}
+    if m.sensors is .Some(s) && s.conn != 0 {
+        out.cpu = hottest(s.conn, s.cpu, 10.0)
+        out.gpu = hottest(s.conn, s.gpu, 1.0)
+        out.battery = hottest(s.conn, s.battery, 1.0)
+        for f in s.fans { if read(s.conn, f) is .Some(v) { out.fans.push(v) } }
+        out.watts = plausible(s.conn, s.power)
+        out.adapter = plausible(s.conn, s.adapter)
+    }
+    out
+}
+
+/// 1 normal, 2 warning, 4 critical.
+pub fn pressure() -> i32 needs { Sys } {
+    let v: i32 = 0
+    let size: u64 = 4
+    let _ = Sys.sysctl_i32(c"kern.memorystatus_vm_pressure_level", mut v, mut size, 0, 0)
+    v
+}
+pub fn Monitor.cpu_temp(mut m: Monitor) -> Option<f64> needs { Sys } {
+    if m.sensors.is_none() { m.sensors = .Some(sensors()) }
+    if m.sensors is .Some(s) { hottest(s.conn, s.cpu, 10.0) } else { .None }
+}
+
+/// Everything the menu shows.
+pub fn Monitor.read(mut m: Monitor) -> Reading needs { Rt, Sys, Ev } {
+    let now = clock(m.base)
+    let gap = if m.at == 0 { 0.0 } else { (now - m.at).to_f64() / 1e9 }
+    m.at = now
+    // After a pause the old counters are only a starting point: their average isn't a current reading.
+    let seconds = if gap > 10.0 { 0.0 } else { gap }
+    let out = Reading { cpu: m.cpu(seconds > 0.0), gpu: m.gpu(), memory: m.memory(), swap: m.swap(), battery: m.battery(), uptime: uptime() }
+    out.pressure = pressure()
+    if m.net(now, seconds) is .Some((d, u)) {
+        out.down = .Some(d)
+        out.up = .Some(u)
+    }
+    out.total_down = m.net_total.down
+    out.total_up = m.net_total.up
+    if m.io(now, seconds) is .Some((r, w)) {
+        out.disk_read = .Some(r)
+        out.disk_write = .Some(w)
+    }
+    let space = Rt.o_oe(Rt.o(Rt.cls(c"NSFileManager"), Rt.sel(c"defaultManager")), Rt.sel(c"attributesOfFileSystemForPath:error:"), ns("/"), 0)
+    out.disk_free = (number(field(space, "NSFileSystemFreeSize")) ?? 0).to_u64()
+    out.disk_total = (number(field(space, "NSFileSystemSize")) ?? 0).to_u64()
+    out.temps = m.temps()
+    if out.temps.watts.is_none() && out.battery is .Some(b) { if !b.plugged && b.watts < 0.0 { out.temps.watts = .Some(-b.watts) } }
+    out
+}
+
+fn uptime() -> i64 needs { Sys, Rt } {
+    let boot: [u8; 16] = [0; 16]
+    let size: u64 = 16
+    if Sys.sysctl_bytes(c"kern.boottime", mut boot, mut size, 0, 0) != 0 { return 0 }
+    let s: u64 = 0
+    for k in 0..8 { s = s << 8 | boot[7 - k].to_u64() }
+    Rt.f(Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), Rt.sel(c"timeIntervalSince1970")).to_i64() - s.to_i64()
+}

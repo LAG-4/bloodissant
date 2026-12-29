@@ -38,6 +38,8 @@ pub extern service Rt {
     fn v_bo(r: Obj, s: Sel, a: bool, b: Obj) -> () = "objc_msgSend";
     fn v_io(r: Obj, s: Sel, a: i64, b: Obj) -> () = "objc_msgSend";
     fn i(r: Obj, s: Sel) -> i64 = "objc_msgSend";
+    fn f(r: Obj, s: Sel) -> f64 = "objc_msgSend";
+    fn o_oe(r: Obj, s: Sel, a: Obj, err: u64) -> Obj = "objc_msgSend";
     fn i32(r: Obj, s: Sel) -> i32 = "objc_msgSend";
     fn i_o(r: Obj, s: Sel, a: Obj) -> i64 = "objc_msgSend";
     fn b_i(r: Obj, s: Sel, a: i64) -> bool = "objc_msgSend";
