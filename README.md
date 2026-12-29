@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 59 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 60 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -54,6 +54,16 @@ Everything is set in one window:
 | ![Text snippet settings](docs/images/snippets.png) | |
 
 Holding ⌘Q too briefly shows a reminder:
+
+### Switch windows
+
+Hold ⌘⇥, type to search, let go to switch.
+
+![Open windows with pictures](docs/images/switcher.png)
+
+| One entry per app | Settings |
+|---|---|
+| ![A row of apps with the chosen one's windows above](docs/images/switcher-apps.png) | ![Window switcher settings](docs/images/switcher-settings.png) |
 
 ![Keep holding Command Q to quit](docs/images/notice.png)
 

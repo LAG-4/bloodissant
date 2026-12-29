@@ -28,6 +28,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Homebrew: reading its answers, its commands, shell set-up | 192,152 cases | 0 |
 | App updates: versions, the App Store's answers, the public catalog, apps' own lists | 199,740 cases | 0 |
 | Media tools: sizes, crops, watermark places, names, trims, bit rates, GIF plans | 200,000 cases | 0 |
+| Window switcher: what is listed, its order, where the mark goes, keys, the panel's sizes | 200,000 cases | 0 |
 | Scratchpad: tabs, keeping times, marks, tick boxes, lists that go on, lines that move | 200,000 cases | 0 |
 
 Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
@@ -86,6 +87,12 @@ order. It also lets both change 400 made-up copies of macOS's wallpaper list: 11
 
 `./oracle/news.sh` lets both check this Mac for newer versions: 11 updates listed, 0 lines differ, 2.9 to 3.6 s against 2.1
 to 2.2 s here. An update was only carried through with the stand-in.
+
+### Window switcher
+
+`oracle/winlist.sh` lists the open windows with Vorssaint's own code and with this app, one after the other, and compares them. With a test app of 19 odd windows (minimized, hidden, dialogs, floating, borderless, tiny, see-through, closed) all 31 entries were the same in every round. The first pass is slower here: 0.31 s against 0.09 s. After that only apps that changed are asked, and it takes 0.02 s.
+
+Tried on the test app's windows: choosing, going back, windows of one app, every window, bringing back a minimized window, typing, scrolling, closing with W, quitting with Q, Esc and a click outside. The key tap was given made-up key events directly. Titles are read again when the panel opens, so nothing listens to other apps in between.
 
 ## Faults left behind
 

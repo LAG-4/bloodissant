@@ -39,6 +39,8 @@ struct Turn {
     kept: Vec<(i64, u64, u64)> = []
     clock: u64 = 0
     warm: i64 = 0
+    /// Pictures came that the panel doesn't show yet.
+    fresh: bool = false
 }
 fn new_turn() -> Turn { Turn { deck: mac.new_deck() } }
 
@@ -271,6 +273,11 @@ fn shot_came(mut a: App, l: mac.Obj) needs { mac.Mac } {
     a.turn.kept = left
     let shown: Vec<i64> = []
     if a.turn.s is .Some(s) { for i in s.all { shown.push(i.id) } }
+    // They come one after another, so the panel takes in several at once.
+    if a.turn.deck.shown() && shown.contains(id) && !a.turn.fresh {
+        a.turn.fresh = true
+        mac.later_with(a.target, c"command:", mac.ns("switch|pictures"), 0.04)
+    }
     for k in core.switcher.stale(a.turn.kept, shown, 48, 64 * 1024 * 1024) { drop_shot(mut a, k) }
 }
 /// Windows as `take_shots` wants them, without those of apps whose windows are private.
@@ -296,6 +303,10 @@ fn switch_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
             if number(f[2]) == a.turn.warm && !a.asleep && !a.awake.locked && a.turn.s.is_none() { warm(mut a) }
             return
         }
+        "keys" => {
+            mac.print(mac.rehearse(a.target, mac.SwitchPrefs { on: true, apps: core.settings.switch_apps(), windows: core.settings.switch_front(), all: .Some(core.settings.switch_windows()), screens: from_top(whole_displays()) }, command[12..command.len()]))
+            return
+        }
         "tell" => {
             tell_turn(a)
             return
@@ -306,6 +317,11 @@ fn switch_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
         }
         "look" => {
             mac.ask_to_look()
+            return
+        }
+        "pictures" => {
+            a.turn.fresh = false
+            show_turn(mut a, true)
             return
         }
         "layout" => {
@@ -671,8 +687,71 @@ fn try_turns(target: mac.Obj) needs { mac.Mac } {
 }
 fn tell_turn(a: App) needs { mac.Mac } {
     let front = mac.front_app()
+    let focus = mac.focus_of(number(mac.argument(2)))
+    let word = "$focus"
+    for i in a.turn.items { if i.id == focus { word = i.label() } }
     let now = if a.turn.s is .Some(s) { "at ${s.at} of ${s.list.len()}/${s.all.len()}, ${if s.now() is .Some(i) { i.label() } else { "nothing" }}, going ${s.going.len()}" } else { "no session" }
     let names: Vec<str> = []
     if a.turn.s is .Some(s) { for i in s.list { names.push(i.label()) } }
-    mac.print("$now; panel ${a.turn.deck.shown()}, pictures ${a.turn.kept.len()}, hears ${a.turn.hears}, windows ${a.turn.items.len()}; front ${front == number(mac.argument(2))}, focus ${mac.focus_of(number(mac.argument(2)))}\n    ${std.text.join(names, ", ")}")
+    mac.print("$now; panel ${a.turn.deck.shown()}, pictures ${a.turn.kept.len()}, hears ${a.turn.hears}, windows ${a.turn.items.len()}; front ${front == number(mac.argument(2))}, focus $word\n    ${std.text.join(names, ", ")}")
+}
+
+const SWITCHER: str = "Window switcher"
+fn fill_switch(mut p: mac.Page, a: App) needs { mac.Mac } {
+    add_row(mut p, a, line(core.settings.SWITCHER, "Switch windows with the keyboard"))
+    if !core.settings.on(core.settings.SWITCHER) { return }
+    let prefs = core.settings.switcher()
+    p.looks(a.target, [("Windows", "windows", "switch|layout|windows", !prefs.row()), ("Apps", "icons", "switch|layout|icons", prefs.icons && !prefs.simple), ("Names", "names", "switch|layout|simple", prefs.simple)])
+    p.heading("Shortcuts")
+    p.row("Apps and windows", [mac.recorder(a.target, "keys|text|switcherShortcut", core.settings.switch_apps().title())], false)
+    p.row("Windows of the front app", [mac.recorder(a.target, "keys|text|switcherWindowShortcut", core.settings.switch_front().title())], false)
+    p.row("Every window", [mac.recorder(a.target, "keys|hot|switcherAllWindowsShortcut|$ALL_KEYS", if core.settings.on(ALL_KEYS) { core.settings.switch_windows().title() } else { "" })], false)
+    p.note("Hold the shortcut and type to search. W closes a window, Q quits its app, Esc cancels.")
+    p.heading("What it lists")
+    add_row(mut p, a, line("switcherMergeTabs", "One entry for each app"))
+    add_row(mut p, a, line("switcherShowFullscreenWindows", "Full screen windows"))
+    pick_one(mut p, a, "Minimized windows", "switcherMinimizedPlacement", [("normal", "Where they were"), ("end", "At the end"), ("hidden", "Left out")])
+    if prefs.minimized != .Normal { add_row(mut p, a, line("switcherTreatHiddenAppsLikeMinimized", "The same for hidden apps")) }
+    pick_one(mut p, a, "Apps without windows", "switcherWindowlessApps", [("finder", "Only the Finder"), ("all", "All of them"), ("off", "None")])
+    add_row(mut p, a, line("switcherCurrentSpaceOnly", "Only windows in this Space"))
+    add_row(mut p, a, line("switcherCurrentDisplayOnly", "Only windows on the display with the pointer"))
+    let had: Vec<str> = []
+    for (id, rule) in prefs.rules {
+        had.push(id.clone())
+        let items: Vec<(str, str, bool)> = []
+        for (value, title, r) in [("showWithoutWindows", "Even without windows", core.switcher.AppRule.Always), ("windowsOnly", "Only with windows", core.switcher.AppRule.Windows), ("hidden", "Never", core.switcher.AppRule.Never)] { items.push((title.clone(), "switch|rule|$id|$value", r == rule)) }
+        items.push(("No rule", "switch|rule|$id|", false))
+        p.row(mac.app_name(id), [mac.popup(a.target, items, 180.0)], true)
+    }
+    let more: Vec<(str, str, bool)> = []
+    for r in mac.regular_apps() { if !had.contains(r.id) { more.push((r.name.clone(), "switch|rule|${r.id}|hidden", false)) } }
+    p.row("Rule for one app", [mac.picks(a.target, "Add…", more, 180.0)], false)
+    p.heading("Pictures")
+    p.row("Screen recording", if mac.may_look() { [mac.status("Allowed", "green")] } else { [mac.button(a.target, "switch|look", "Allow…")] }, false)
+    pick_one(mut p, a, "Size", "switcherPreviewSize", [("normal", "Medium"), ("small", "Small"), ("large", "Large"), ("xlarge", "Largest")])
+    add_row(mut p, a, line("minimalWindowPreviews", "Nothing but the picture"))
+    p.row("Keep these apps' windows private", [pick_apps(a.target, NO_PICTURES)], false)
+    p.heading("Panel")
+    pick_one(mut p, a, "Appears on", "switcherScreenPlacement", [("pointer", "The display with the pointer"), ("activeWindow", "The display in use"), ("menuBar", "The main display")])
+    let waits: Vec<(str, str)> = []
+    for ms in [100i64, 0, 50, 150, 200, 300, 500] { waits.push(("$ms", if ms == 0 { "At once" } else { "$ms ms" })) }
+    pick_one(mut p, a, "Appears after", "switcherAppearanceDelay", waits)
+    let columns: Vec<(str, str)> = [("0", "As many as fit")]
+    for n in 2..11 { columns.push(("$n", "$n")) }
+    pick_one(mut p, a, "Columns", "switcherMaxColumns", columns)
+    add_row(mut p, a, line("switcherInstantSelection", "Move the mark without sliding"))
+    add_row(mut p, a, line("switcherIgnoreHoverSelection", "Ignore where the pointer is until a click"))
+    add_row(mut p, a, line("switcherSearchPinEnabled", "S starts a search and keeps the panel open"))
+    if prefs.row() { add_row(mut p, a, line("switcherShowShortcutHints", "Show the shortcuts")) }
+}
+fn line(key: str, title: str) -> core.settings.Toggle { core.settings.Toggle { key: key.clone(), title: title.clone() } }
+const ALL_KEYS: str = "switcherAllWindowsShortcutEnabled"
+/// A row with a list to choose from. The first choice counts while nothing valid is stored.
+fn pick_one(mut p: mac.Page, a: App, title: str, key: str, all: Vec<(str, str)>) needs { mac.Mac } {
+    let now = core.settings.Store.text(key) ?? (if core.settings.Store.int(key) is .Some(n) { "$n" } else { "" })
+    let at: u64 = 0
+    for i in 0..all.len() { if all[i].0 == now { at = i } }
+    let items: Vec<(str, str, bool)> = []
+    for i in 0..all.len() { items.push((all[i].1.clone(), "set|$key|${all[i].0}", i == at)) }
+    p.row(title, [mac.popup(a.target, items, 210.0)], false)
 }

@@ -23,13 +23,26 @@ fn canvas_of(image: Obj, w: u64, h: u64) -> Obj needs { Shots, Lab, Ev } {
     }
     c
 }
+/// A window's size at this moment; a list may have caught it half way through growing.
+fn size_now(id: i64) -> Option<(f64, f64)> needs { Rt, Win, Ev } {
+    let all = Win.windows(8, id.to_u32())
+    if !all.ok() { return .None }
+    let out: Option<(f64, f64)> = .None
+    for i in 0..count(all) { if listed_window(at(all, i), "kCGWindowNumber") == id {
+        let b = field(at(all, i), "kCGWindowBounds")
+        if b.ok() { out = .Some((reach(b, ns("Width")), reach(b, ns("Height")))) }
+    } }
+    Ev.release(all)
+    out
+}
 /// Takes a window's picture with its longer side at `most`. `.None` while the window is moving, or was only partly caught.
-fn shot_of(id: i64, w: f64, h: f64, small: bool, most: f64) -> Option<Obj> needs { Rt, Dl, Shots, Lab, Ev } {
+fn shot_of(id: i64, w: f64, h: f64, small: bool, most: f64) -> Option<Obj> needs { Rt, Dl, Shots, Lab, Ev, Win } {
     let lib = Dl.open(SKYLIGHT, 1)
     let f = if lib == 0 { 0 } else { Dl.find(lib, c"CGSHWCaptureWindowList") }
     if f == 0 { return .None }
     let image = Shots.take(f, wire().to_u32(), id.to_u32())
     if !image.ok() { return .None }
+    let (w, h) = if small { (w, h) } else { size_now(id) ?? (w, h) }
     let pw = Lab.wide(image)
     let ph = Lab.high(image)
     let good = pw > 1 && ph > 1 && (small || core.switcher.covers(pw, ph, w, h))
@@ -57,7 +70,7 @@ fn shot_of(id: i64, w: f64, h: f64, small: bool, most: f64) -> Option<Obj> needs
 }
 /// Takes pictures on another thread. `job` holds a window per part: `id/width/height/minimized`. Each picture arrives on the
 /// main thread as `pictured:` with `shot|id` and the image.
-pub fn take_shots(this: Obj, job: Vec<str>, most: f64) needs { Rt, Dl, Shots, Lab, Ev, Draw } {
+pub fn take_shots(this: Obj, job: Vec<str>, most: f64) needs { Rt, Dl, Shots, Lab, Ev, Draw, Win } {
     for one in job {
         let f = one.split("/")
         if f.len() < 4 { continue }

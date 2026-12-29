@@ -461,32 +461,10 @@ fn Deck.cross_over(mut b: Deck, at: Option<u64>, style: Style) needs { Rt, Draw 
     } }
     Rt.v_b(b.cross, Rt.sel(c"setHidden:"), !on)
 }
-/// Keeps a window's picture, and shows it at once when the window is on the panel.
-pub fn Deck.picture(mut b: Deck, id: i64, image: Obj) needs { Rt, Draw, Win, Boards } {
-    let had = b.shots.contains(id)
+/// Keeps a window's picture for the next time the panel is laid out.
+pub fn Deck.picture(mut b: Deck, id: i64, image: Obj) needs { Rt } {
     if b.shots.lookup(id) is .Some(old) { Rt.v(old, Rt.sel(c"release")) }
     b.shots.insert(id, Rt.o(image, Rt.sel(c"retain")))
-    if !b.shown() { return }
-    for n in 0..b.targets.len() {
-        let t = b.targets[n]
-        if t.key != id || !t.view.ok() || t.shot.w <= 0.0 { continue }
-        let old = t.view
-        let home = Rt.o(old, Rt.sel(c"superview"))
-        let v = photo(image)
-        let f = place_of(image, t.shot)
-        // An app's own windows are laid in a page of their own, lower down.
-        let down = if home == b.extra { Win.rect(b.extra, Rt.sel(c"frame")).y } else { 0.0 }
-        Draw.frame(v, Rt.sel(c"setFrame:"), f.x, f.y - down, f.w, f.h)
-        Draw.below(home, Rt.sel(c"addSubview:positioned:relativeTo:"), v, 1, old)
-        Rt.v(old, Rt.sel(c"removeFromSuperview"))
-        b.targets[n].view = v
-        if b.grid is .Some(g) { if !had && !b.plain {
-            let k = g.scale
-            let i = b.icon(t.pid)
-            let c = badge(f, t.shot, k)
-            place_in(home, i, c.x, c.y, c.w, c.h)
-        } }
-    }
 }
 /// Towards which side the row can slide from the item under the pointer: -1, 1, or 0.
 pub fn Deck.edge(b: Deck, at: u64) -> i64 {
@@ -503,3 +481,40 @@ pub fn Deck.forget(mut b: Deck, id: i64) needs { Rt } {
     let _ = b.shots.remove(id)
 }
 pub fn Deck.pictured(b: Deck, id: i64) -> bool { b.shots.contains(id) }
+
+/// Looks to choose from, each a small drawing of the panel it stands for.
+pub fn Page.looks(mut p: Page, target: Obj, all: Vec<(str, str, str, bool)>) needs { Rt, Draw } {
+    p.begin()
+    let gap = 12.0
+    let w = (p.w - EDGE * 2.0 - 28.0 - gap * (all.len().to_f64() - 1.0)) / all.len().to_f64()
+    let h = 84.0
+    let x = EDGE + 14.0
+    let y = p.y + 12.0
+    for (title, kind, command, on) in all {
+        place(p, box_view(if on { "#FFFFFF14" } else { "card" }, if on { "accent" } else { "" }, 12.0), x, y, w, h)
+        match kind {
+            "windows" => for k in 0..6 {
+                let left = x + w / 2.0 - 50.0 + (k % 3).to_f64() * 35.0
+                place(p, box_view(if k == 1 { "accent" } else { "faint" }, "", 4.0), left, y + 17.0 + (k / 3).to_f64() * 27.0, 30.0, 22.0)
+            }
+            "icons" => {
+                place(p, box_view("accent", "", 4.0), x + w / 2.0 - 19.0, y + 12.0, 38.0, 27.0)
+                for k in 0..5 { place(p, box_view(if k == 2 { "accent" } else { "faint" }, "", 5.0), x + w / 2.0 - 52.0 + k.to_f64() * 22.0, y + 50.0, 17.0, 17.0) }
+            }
+            _ => for k in 0..4 {
+                let left = x + w / 2.0 - 53.0 + k.to_f64() * 28.0
+                place(p, box_view(if k == 1 { "accent" } else { "faint" }, "", 6.0), left, y + 22.0, 22.0, 22.0)
+                place(p, box_view(if k == 1 { "accent" } else { "faint" }, "", 1.5), left + 1.0, y + 51.0, 20.0, 3.0)
+            }
+        }
+        place(p, middled(title, 12.0, on, if on { "" } else { "dim" }), x, y + h + 7.0, w, 16.0)
+        let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+        Rt.v_b(b, Rt.sel(c"setTransparent:"), true)
+        Rt.v_o(b, Rt.sel(c"setTitle:"), ns(title))
+        Rt.v_o(b, Rt.sel(c"setAccessibilityLabel:"), ns(if on { "$title, chosen" } else { title.clone() }))
+        send_to(b, target, command)
+        place(p, b, x, y, w, h + 24.0)
+        x += w + gap
+    }
+    p.y += h + 48.0
+}

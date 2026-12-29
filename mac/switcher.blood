@@ -116,21 +116,20 @@ fn on_switch(mut s: Switching, kind: u32, e: Obj) -> bool needs { Rt, Ev, Win, T
     }
 }
 @c_fn("bl_switch")
-pub fn switch_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
-    provide { Rt, Ev, Win, Typist } {
-        let s = std.hot.box_take<Switching>(user)
-        let keep = true
-        if kind == OFF_TIMEOUT || kind == OFF_USER {
-            // A release may have been missed, and the panel must never stay up for good.
-            if peek(s.state) == SWITCH_HELD {
-                poke(s.state, SWITCH_OFF)
-                tell_app(s.to, "switch|cancel")
-            }
-            if s.tap.ok() { Ev.tap_enable(s.tap, true) }
-        } else { keep = on_switch(mut s, kind, e) }
-        std.hot.box_put<Switching>(user, move s)
-        if keep { e } else { NIL }
-    }
+pub fn switch_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj { provide { Rt, Ev, Win, Typist } { switched(kind, e, user) } }
+fn switched(kind: u32, e: Obj, user: u64) -> Obj needs { Rt, Ev, Win, Typist } {
+    let s = std.hot.box_take<Switching>(user)
+    let keep = true
+    if kind == OFF_TIMEOUT || kind == OFF_USER {
+        // A release may have been missed, and the panel must never stay up for good.
+        if peek(s.state) == SWITCH_HELD {
+            poke(s.state, SWITCH_OFF)
+            tell_app(s.to, "switch|cancel")
+        }
+        if s.tap.ok() { Ev.tap_enable(s.tap, true) }
+    } else { keep = on_switch(mut s, kind, e) }
+    std.hot.box_put<Switching>(user, move s)
+    if keep { e } else { NIL }
 }
 fn end_switch(id: u64) needs { Ev } {
     let s = std.hot.box_into_inner<Switching>(id)
@@ -198,4 +197,31 @@ pub fn heard_window(event: u32, data: u64, size: u64, to: u64) {
         let id = if event < 1329 && size >= at + 4 { Turns.word(data, at) } else { 0 }
         on_main(Obj { raw: to }, c"window:", boxed(event.to_i64() << 32 | id.to_i64()))
     }
+}
+
+/// Hands made-up keys straight to the tap, without going through the system: `code/down/flags` parted by spaces, where code -1
+/// is a change of modifiers. Says for each whether the app in front would have got it.
+pub fn rehearse(to: Obj, p: SwitchPrefs, keys: str) -> str needs { Rt, Ev, Ax, Win, Typist } {
+    let state = std.sync.Shared.new_atomic<u64>(0)
+    let id: u64 = match std.hot.try_box_new<Switching>(Switching { p: p.clone(), opened: p.apps, state: state.share(), wheel: core.wheel.Prefs {}, base: timebase(), me: Ev.getpid().to_i64(), to }) { .Ok(n) => n, .Err(s) => {
+        let Switching { state: other, .. } = move s
+        std.sync.Shared.release_atomic(move other)
+        std.sync.Shared.release_atomic(move state)
+        return ""
+    } }
+    let out: Vec<str> = []
+    for k in keys.split(" ") {
+        let f = k.split("/")
+        let code = std.num.parse_i64(f[0]) ?? 0
+        let e = Ax.key(NIL, std.num.max(code, 0).to_u16(), f[1] == "1")
+        Ev.set_flags(e, std.num.parse_u64(f[2]) ?? 0)
+        // Events of its own are let through, so these pretend to be someone else's.
+        Ev.set_i(e, F_SOURCE_PID, 1)
+        let kept = switched(if code < 0 { FLAGS_CHANGED } else if f[1] == "1" { KEY_DOWN } else { KEY_UP }, e, id)
+        out.push("$k ${if kept.ok() { "passed" } else { "taken" }} ${peek(state)}")
+        Ev.release(e)
+    }
+    end_switch(id)
+    std.sync.Shared.release_atomic(move state)
+    std.text.join(out, "\n")
 }
