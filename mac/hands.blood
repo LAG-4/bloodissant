@@ -1,0 +1,354 @@
+/// Clicks, side buttons, protected shortcuts and the resting pointer, on the input thread beside the scroll taps.
+namespace mac
+
+pub extern service Hand {
+    fn mouse(source: Obj, kind: u32, move at: Point, button: u32) -> Obj = "CGEventCreateMouseEvent";
+    fn quiet(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType";
+    fn button(state: i32, button: u32) -> bool = "CGEventSourceButtonState";
+    fn held(state: i32) -> u64 = "CGEventSourceFlagsState";
+    fn floats(@ptr mut to: [f32], from: u64, bytes: u64) -> u64 = "memcpy";
+    /// The trackpad callback's address, for a function found by name.
+    fn touch_address() -> u64 = "bl_touch_address";
+    @c_symbol("bl_hands") fn hands_tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    @c_symbol("bl_moves") fn moves_tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+}
+
+/// What the taps here should do. `to` is the app's message target.
+@derive(Copy)
+pub struct HandPrefs {
+    pub middle: bool = false
+    /// Fingers of a light tap that counts as a middle click; 0 for none.
+    pub tap: i64 = 0
+    /// macOS's three-finger drag is on.
+    pub dragging: bool = false
+    pub sides: bool = false
+    pub quit: core.guard.Rule = core.guard.Rule {}
+    pub close: core.guard.Rule = core.guard.Rule {}
+    pub quit_code: i64 = 12
+    pub close_code: i64 = 13
+    /// Milliseconds the pointer rests before its window gets the focus; 0 is off.
+    pub hover_ms: i64 = 0
+    pub to: Obj = NIL
+}
+fn HandPrefs.guards(p: HandPrefs) -> bool { p.quit.on || p.close.on }
+fn HandPrefs.acts(p: HandPrefs) -> bool { p.middle || p.sides || p.guards() }
+pub fn HandPrefs.wanted(p: HandPrefs) -> bool { p.acts() || p.hover_ms != 0 }
+
+/// What the trackpad last said, shared between its thread and the input thread. Times are in ns.
+linear struct Fingers { count: std.sync.Shared<std.sync.Atomic<u64>>, since: std.sync.Shared<std.sync.Atomic<u64>>, frame: std.sync.Shared<std.sync.Atomic<u64>>, pressed: std.sync.Shared<std.sync.Atomic<u64>>, tapped: std.sync.Shared<std.sync.Atomic<u64>> }
+fn fingers() -> Fingers {
+    Fingers { count: std.sync.Shared.new_atomic<u64>(0), since: std.sync.Shared.new_atomic<u64>(0), frame: std.sync.Shared.new_atomic<u64>(0), pressed: std.sync.Shared.new_atomic<u64>(0), tapped: std.sync.Shared.new_atomic<u64>(0) }
+}
+fn Fingers.share(f: Fingers) -> Fingers { Fingers { count: f.count.share(), since: f.since.share(), frame: f.frame.share(), pressed: f.pressed.share(), tapped: f.tapped.share() } }
+fn free_fingers(move f: Fingers) {
+    let Fingers { count, since, frame, pressed, tapped } = move f
+    std.sync.Shared.release_atomic(move count)
+    std.sync.Shared.release_atomic(move since)
+    std.sync.Shared.release_atomic(move frame)
+    std.sync.Shared.release_atomic(move pressed)
+    std.sync.Shared.release_atomic(move tapped)
+}
+
+/// The trackpad thread's own state.
+linear struct Pad { f: Fingers, tap: core.touch.Tap = core.touch.Tap {}, wanted: i64, dragging: bool, base: core.stamp.Timebase }
+
+fn post_middle(kind: u32, at: Point) needs { Ev, Hand } {
+    let e = Hand.mouse(NIL, kind, Point { x: at.x, y: at.y }, 2)
+    if !e.ok() { return }
+    Ev.set_i(e, F_CLICKS, 1)
+    Ev.post(STAGE_HID, e)
+    Ev.release(e)
+}
+fn pointer() -> Point needs { Ev } {
+    let e = Ev.create(NIL)
+    let p = Ev.location(e)
+    if e.ok() { Ev.release(e) }
+    p
+}
+const F_CLICKS: u32 = 1
+/// Bytes and floats of one finger in Apple's array, and where its position is.
+const FINGER: u64 = 96
+const FINGER_X: u64 = 8
+
+/// One trackpad frame, on a thread of Apple's.
+@c_fn("bl_touch")
+pub fn touch_frame(_device: u64, data: u64, count: i32, _time: f64, _frame: i32, user: u64) -> i32 {
+    provide { Ev, Hand } {
+        let p = std.hot.box_take<Pad>(user)
+        let now = clock(p.base)
+        let n = count.to_i64()
+        if peek(p.f.count) != n.to_u64() {
+            poke(p.f.since, now)
+            poke(p.f.count, n.to_u64())
+        }
+        poke(p.f.frame, now)
+        if p.wanted != 0 {
+            let at: Option<core.touch.Hand> = .None
+            if n > 0 && n <= 5 && data != 0 {
+                let raw: [f32; 120] = [0.0; 120]
+                let _ = Hand.floats(mut raw, data, n.to_u64() * FINGER)
+                let points: Vec<(f64, f64)> = []
+                for i in 0..n.to_u64() { points.push((raw[i * 24 + FINGER_X].to_f64(), raw[i * 24 + FINGER_X + 1].to_f64())) }
+                at = core.touch.hand(points)
+            }
+            if peek(p.f.pressed) != 0 {
+                p.tap.spoil()
+                poke(p.f.pressed, 0)
+            }
+            if p.tap.follow(n, at, now, p.wanted, p.dragging) && Hand.quiet(0, KEY_DOWN) >= 0.5 {
+                let at = pointer()
+                post_middle(OTHER_DOWN, at)
+                post_middle(OTHER_UP, at)
+                poke(p.f.tapped, now)
+            }
+        }
+        std.hot.box_put<Pad>(user, move p)
+        0
+    }
+}
+
+const TOUCH: std.ffi.CStr = c"/System/Library/PrivateFrameworks/MultitouchSupport.framework/MultitouchSupport"
+/// Starts every trackpad's reports. Returns Apple's device list, or nil when there is no trackpad.
+fn pads_start(user: u64) -> Obj needs { Rt, Dl, Hand } {
+    let list = if private_call(TOUCH, c"MTDeviceCreateList", 0, 0) is .Some(v) { Obj { raw: v } } else { NIL }
+    if !list.ok() { return NIL }
+    for i in 0..count(list) {
+        let d = at(list, i).raw
+        let _ = private_call3(TOUCH, c"MTRegisterContactFrameCallbackWithRefcon", d, Hand.touch_address(), user)
+        let _ = private_call(TOUCH, c"MTDeviceStart", d, 0)
+    }
+    list
+}
+fn pads_stop(list: Obj) needs { Rt, Dl, Hand, Ev } {
+    if !list.ok() { return }
+    for i in 0..count(list) {
+        let d = at(list, i).raw
+        let _ = private_call(TOUCH, c"MTUnregisterContactFrameCallback", d, Hand.touch_address())
+        let _ = private_call(TOUCH, c"MTDeviceStop", d, 0)
+    }
+    Ev.release(list)
+}
+
+linear struct Hands {
+    p: HandPrefs
+    skip: core.apps.Skips
+    buttons: core.touch.Buttons = core.touch.Buttons {}
+    /// Side buttons whose press was kept, one bit each.
+    kept: u64 = 0
+    guard: core.guard.Guard = core.guard.Guard {}
+    hover: core.hover.Hover = core.hover.Hover {}
+    f: Fingers
+    pads: Obj = NIL
+    base: core.stamp.Timebase
+    me: i64
+    tap: Obj = NIL
+    moves: Obj = NIL
+}
+
+fn tell(h: Hands, method: std.ffi.CStr, words: str) needs { Rt } {
+    // This thread has no pool of its own.
+    let pool = Rt.pool()
+    on_main(h.p.to, method, ns(words))
+    Rt.drain(pool)
+}
+
+/// Shows or hides the reminder and passes on a confirmed shortcut. Returns whether to deliver the key.
+fn settle_guard(h: Hands, a: core.guard.Act, was: bool) -> bool needs { Rt } {
+    match a {
+        .Ask { which } => {
+            let r = if which == .Quit { h.p.quit } else { h.p.close }
+            if r.show { tell(h, c"notice:", core.guard.ask(which, r)) }
+            return false
+        }
+        .Go { which, pid, extra } => tell(h, c"confirmed:", "${if which == .Quit { "quit" } else { "close" }}|$pid|${if extra { "1" } else { "0" }}")
+        _ => {}
+    }
+    if was && !core.guard.waiting(h.guard) { tell(h, c"notice:", "") }
+    a == .Pass
+}
+
+/// Returns whether to deliver the event.
+fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand } {
+    let source = Ev.get_i(e, F_SOURCE_PID)
+    let to = Ev.get_i(e, F_TARGET_PID)
+    let now = clock(h.base)
+    if source == h.me {
+        // Our own light tap: this is the first place that knows which app it is going to.
+        return !((kind == OTHER_DOWN || kind == OTHER_UP) && Ev.get_i(e, F_BUTTON) == 2 && h.skip.middle.has(0, to))
+    }
+    match kind {
+        KEY_DOWN | KEY_UP => {
+            if !h.p.guards() { return true }
+            let code = Ev.get_i(e, F_KEY)
+            let which: Option<core.guard.Which> = if code == h.p.quit_code { .Some(.Quit) } else if code == h.p.close_code { .Some(.Close) } else { .None }
+            let listed = if which == .Some(core.guard.Which.Close) { h.skip.close.has(0, to) } else { h.skip.quit.has(0, to) }
+            let was = core.guard.waiting(h.guard)
+            let act = h.guard.key(core.guard.Key { which, code, down: kind == KEY_DOWN, again: Ev.get_i(e, F_REPEAT) != 0, flags: Ev.flags(e), listed, pid: to, at: now }, h.p.quit, h.p.close)
+            settle_guard(h, act, was)
+        }
+        FLAGS_CHANGED => {
+            let was = core.guard.waiting(h.guard)
+            h.guard.flags(Ev.flags(e))
+            settle_guard(h, .Pass, was)
+        }
+        OTHER_DOWN | OTHER_UP | OTHER_DRAG => {
+            let button = Ev.get_i(e, F_BUTTON)
+            let key = if core.sides.key(button) is .Some(k) { k } else { return true }
+            let bit: u64 = 1 << button.to_u64()
+            if kind != OTHER_DOWN {
+                let ours = h.kept & bit != 0
+                if kind == OTHER_UP { h.kept = h.kept & ~bit }
+                return !ours
+            }
+            if !h.p.sides || to <= 0 || to == h.me || h.skip.native.has(0, to) || h.skip.sides.has(source, to) { return true }
+            h.kept = h.kept | bit
+            tell(h, c"side:", "side|$key|$to|$button")
+            false
+        }
+        _ => on_button(mut h, kind, e, source, to, now)
+    }
+}
+
+fn on_button(mut h: Hands, kind: u32, e: Obj, source: i64, to: i64, now: u64) -> bool needs { Rt, Ev, Hand } {
+    if !h.p.middle { return true }
+    let turn: core.touch.Turn = match kind {
+        LEFT_DOWN | RIGHT_DOWN => {
+            poke(h.f.pressed, 1)
+            if h.buttons.lost(now) { let_go(mut h, now) }
+            if h.buttons.busy(now) is .Some(t) { t } else if h.skip.middle.has(source, to) { .Pass } else {
+                let tapped = peek(h.f.tapped)
+                let since = h.buttons.since(now)
+                if tapped != 0 && now >= tapped && (now - tapped) < (since ?? 0xFFFFFFFFFFFFFFFF) { since = .Some(now - tapped) }
+                let frame = peek(h.f.frame)
+                let rested = peek(h.f.since)
+                h.buttons.down(core.touch.press(peek(h.f.count).to_i64(), if now > frame { now - frame } else { 0 }, if now > rested { now - rested } else { 0 }, since, h.p.dragging), now)
+            }
+        }
+        LEFT_DRAG | RIGHT_DRAG => h.buttons.drag()
+        _ => h.buttons.up(now)
+    }
+    match turn {
+        .Pass => true
+        .Drop => false
+        .Middle => {
+            Ev.set_type(e, match kind { LEFT_DOWN | RIGHT_DOWN => OTHER_DOWN, LEFT_DRAG | RIGHT_DRAG => OTHER_DRAG, _ => OTHER_UP })
+            Ev.set_i(e, F_BUTTON, 2)
+            true
+        }
+    }
+}
+/// Releases a middle button whose own release never came.
+fn let_go(mut h: Hands, now: u64) needs { Ev, Hand } { if h.buttons.reset(now) { post_middle(OTHER_UP, pointer()) } }
+
+@c_fn("bl_hands")
+pub fn hands_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Rt, Ev, Hand } {
+        let h = std.hot.box_take<Hands>(user)
+        let keep = true
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            let_go(mut h, clock(h.base))
+            if core.guard.waiting(h.guard) { tell(h, c"notice:", "") }
+            h.guard = core.guard.Guard {}
+            h.kept = 0
+            if h.tap.ok() { Ev.tap_enable(h.tap, true) }
+        } else { keep = on_hand(mut h, kind, e) }
+        std.hot.box_put<Hands>(user, move h)
+        if keep { e } else { NIL }
+    }
+}
+
+/// The window that takes clicks where the pointer is.
+const F_UNDER: u32 = 92
+@c_fn("bl_moves")
+pub fn moves_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Ev } {
+        let h = std.hot.box_take<Hands>(user)
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            if h.moves.ok() { Ev.tap_enable(h.moves, true) }
+        } else {
+            let at = Ev.location(e)
+            h.hover.move_to(clock(h.base), Ev.get_i(e, F_UNDER), 0, at.x, at.y)
+        }
+        std.hot.box_put<Hands>(user, move h)
+        e
+    }
+}
+
+fn end_hands(id: u64) needs { Rt, Ev, Dl, Hand } {
+    let h = std.hot.box_into_inner<Hands>(id)
+    detach(h.tap)
+    detach(h.moves)
+    let_go(mut h, clock(h.base))
+    if core.guard.waiting(h.guard) { tell(h, c"notice:", "") }
+    // The box the trackpad thread uses stays, as a last frame may still be on its way.
+    pads_stop(h.pads)
+    let Hands { f, .. } = move h
+    free_fingers(move f)
+}
+
+const MIDDLE_MASK: u64 = 0xDE
+const SIDE_MASK: u64 = 0xE000000
+const MOVE_MASK: u64 = 0x80000E0
+/// Starts from a clean slate whenever a setting changes, as the masks may change with it.
+fn set_hands(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Rt, Ev, Dl, Hand } {
+    if id != 0 { end_hands(id) }
+    let p = c.hands
+    if !p.wanted() { return 0 }
+    let made: u64 = match std.hot.try_box_new<Hands>(Hands { p, skip: c.skip.clone(), f: fingers(), base: timebase(), me: Ev.getpid().to_i64() }) { .Ok(n) => n, .Err(h) => {
+        let Hands { f, .. } = move h
+        free_fingers(move f)
+        return 0
+    } }
+    let tap = NIL
+    if p.acts() {
+        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.sides { SIDE_MASK } else { 0 }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
+        tap = Ev.tap_create(STAGE_ANNOTATED, 0, 0, mask, Hand.hands_tap(), made)
+        if !tap.ok() {
+            end_hands(made)
+            return 0
+        }
+    }
+    // Only watches, so moving the pointer never waits for it.
+    let moves = if p.hover_ms != 0 { Ev.tap_create(STAGE_ANNOTATED, 1, 1, MOVE_MASK, Hand.moves_tap(), made) } else { NIL }
+    let h = std.hot.box_take<Hands>(made)
+    h.tap = tap
+    h.moves = moves
+    if p.middle {
+        let pad = Pad { f: h.f.share(), wanted: p.tap, dragging: p.dragging, base: h.base }
+        match std.hot.try_box_new<Pad>(move pad) { .Ok(n) => { h.pads = pads_start(n) }, .Err(x) => {
+            let Pad { f, .. } = move x
+            free_fingers(move f)
+        } }
+    }
+    std.hot.box_put<Hands>(made, move h)
+    if tap.ok() { attach(tap, l, mode) }
+    if moves.ok() { attach(moves, l, mode) }
+    made
+}
+
+/// Acts on whatever has come due. Returns how long the thread may sleep.
+fn hands_due(id: u64) -> f64 needs { Rt, Ev, Hand } {
+    if id == 0 { return 1e9 }
+    let h = std.hot.box_take<Hands>(id)
+    let now = clock(h.base)
+    let due = h.guard.due()
+    if due != 0 && now >= due {
+        let act = h.guard.tick(now)
+        let _ = settle_guard(h, act, true)
+        due = 0
+    }
+    let rest = h.hover.due(h.p.hover_ms)
+    if rest != 0 && now >= rest {
+        if Hand.held(0) & MODIFIERS != 0 || Hand.button(0, 0) || Hand.button(0, 1) || Hand.button(0, 2) {
+            h.hover.wait(50)
+            rest = now + 50000000
+        } else {
+            if h.hover.window > 0 { tell(h, c"side:", "hover|${h.hover.window}|${h.hover.x.to_i64()}|${h.hover.y.to_i64()}") }
+            h.hover.stop()
+            rest = 0
+        }
+    }
+    std.hot.box_put<Hands>(id, move h)
+    let next = if due == 0 { rest } else if rest == 0 { due } else { std.num.min(due, rest) }
+    if next == 0 { 1e9 } else if next > now { (next - now).to_f64() / 1e9 } else { 0.0 }
+}

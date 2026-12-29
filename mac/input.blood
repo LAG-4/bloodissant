@@ -11,10 +11,11 @@ pub struct Config {
     /// One window per key code; `.None` is off.
     pub key_ms: Option<[i16; 128]> = .None
     pub skip: core.apps.Skips = core.apps.Skips {}
+    pub hands: HandPrefs = HandPrefs {}
 }
 pub fn Config.scrolls(c: Config) -> bool { c.wheel.wanted() || c.glide.step != 0 }
 pub fn Config.filters(c: Config) -> bool { c.click_ms != 0 || c.key_ms.is_some() }
-pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() }
+pub fn Config.wanted(c: Config) -> bool { c.scrolls() || c.filters() || c.hands.wanted() }
 
 /// State of the two scroll taps and the glide they feed.
 linear struct Scroll {
@@ -394,7 +395,7 @@ fn nap(scroll: u64) -> f64 needs { Ev } {
 
 @c_fn("bl_input")
 pub fn input_thread(arg: u64) -> u64 {
-    provide { Ev } {
+    provide { Rt, Ev, Dl, Hand } {
         let lines = std.hot.box_into_inner<Lines>(arg)
         let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
         let l = Ev.loop_current()
@@ -403,6 +404,7 @@ pub fn input_thread(arg: u64) -> u64 {
         poke(lines.status, l.raw)
         let scroll: u64 = 0
         let worn: u64 = 0
+        let hands: u64 = 0
         loop {
             let mail = peek(lines.mail)
             if mail == STOP { break }
@@ -410,16 +412,18 @@ pub fn input_thread(arg: u64) -> u64 {
                 let c = std.hot.box_into_inner<Config>(mail)
                 scroll = set_scroll(scroll, c, l, mode)
                 worn = set_worn(worn, c, l, mode)
-                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0)
+                hands = set_hands(hands, c, l, mode)
+                let missing = (c.scrolls() && scroll == 0) || (c.filters() && worn == 0) || (c.hands.wanted() && hands == 0)
                 poke(lines.broken, if missing { 1 } else { 0 })
                 poke(lines.mail, 0)
             }
             // With no tap attached the loop returns at once instead of sleeping.
-            if Ev.loop_run(mode, nap(scroll), true) == 1 { let _ = Ev.usleep(20000) }
+            if Ev.loop_run(mode, std.f64.min(nap(scroll), hands_due(hands)), true) == 1 { let _ = Ev.usleep(20000) }
             continue
         }
         if scroll != 0 { end_scroll(scroll) }
         if worn != 0 { end_worn(worn) }
+        if hands != 0 { end_hands(hands) }
         Ev.release(mode)
         poke(lines.mail, 0)
         free_lines(move lines)

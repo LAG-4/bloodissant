@@ -3,7 +3,7 @@ Package {
     name: "mac"
     deps: [Dep { name: "core" }]
     ffi: Ffi {
-        symbols: ["objc_*", "class_*", "sel_registerName", "sel_getName", "CF*", "CG*", "AX*", "AE*", "mach_*", "pthread_*", "bl_*", "usleep", "getpid", "getuid", "kill", "dlopen", "dlsym", "proc_*", "host_statistics*", "task_self_trap", "sysctl*", "if_indextoname", "IO*", "SC*", "AudioObject*", "RegisterEventHotKey", "UnregisterEventHotKey", "InstallEventHandler", "GetEventDispatcherTarget", "GetEventParameter", "@indirect"]
+        symbols: ["objc_*", "class_*", "sel_registerName", "sel_getName", "CF*", "CG*", "AX*", "AE*", "mach_*", "pthread_*", "bl_*", "usleep", "getpid", "getuid", "kill", "dlopen", "dlsym", "proc_*", "host_statistics*", "task_self_trap", "sysctl*", "if_indextoname", "IO*", "SC*", "AudioObject*", "RegisterEventHotKey", "UnregisterEventHotKey", "InstallEventHandler", "GetEventDispatcherTarget", "GetEventParameter", "TIS*", "UCKeyTranslate", "LMGetKbdType", "memcpy", "@indirect"]
         macos: Link { c_sources: ["call.c"], frameworks: ["AppKit", "Carbon", "CoreAudio", "CoreGraphics", "ApplicationServices", "CoreFoundation", "IOKit", "SystemConfiguration"] }
     }
 }

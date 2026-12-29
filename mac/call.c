@@ -17,3 +17,7 @@ void objc_msgSend(void);
 void bl_forward(void *target, void *method, void *value) {
     ((void (*)(void *, void *, void *, void *, signed char))objc_msgSend)(target, sel_registerName("performSelectorOnMainThread:withObject:waitUntilDone:"), method, value, 0);
 }
+
+// The address of the trackpad callback, which is registered through a function found with dlsym.
+int bl_touch(word device, word data, int count, double time, int frame, word user);
+word bl_touch_address(void) { return (word)bl_touch; }

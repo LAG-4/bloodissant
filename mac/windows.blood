@@ -1,0 +1,328 @@
+/// Other apps' windows and menus through Accessibility, the displays, and the on-screen notice.
+namespace mac
+
+pub extern service Win {
+    fn set(e: Obj, name: Obj, value: Obj) -> i32 = "AXUIElementSetAttributeValue";
+    fn settable(e: Obj, name: Obj, mut yes: bool) -> i32 = "AXUIElementIsAttributeSettable";
+    fn at(app: Obj, x: f32, y: f32, mut out: Obj) -> i32 = "AXUIElementCopyElementAtPosition";
+    fn pair(kind: u32, p: Point) -> Obj = "AXValueCreate";
+    fn unpair(v: Obj, kind: u32, mut p: Point) -> bool = "AXValueGetValue";
+    fn windows(options: u32, near: u32) -> Obj = "CGWindowListCopyWindowInfo";
+    fn rect(r: Obj, s: Sel) -> core.layout.Rect = "objc_msgSend";
+    fn v_rect(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, on: bool) -> () = "objc_msgSend";
+    fn panel(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, style: u64, backing: u64, wait: bool) -> Obj = "objc_msgSend";
+    fn framed(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> Obj = "objc_msgSend";
+    fn size(r: Obj, s: Sel) -> Point = "objc_msgSend";
+}
+
+/// An attribute the caller must release, or nil.
+fn ax_get(e: Obj, name: str) -> Obj needs { Rt, Ax } {
+    let out = NIL
+    if Ax.value(e, ns(name), mut out) == 0 { out } else { NIL }
+}
+fn ax_text(e: Obj, name: str) -> str needs { Rt, Ax, Ev } {
+    let v = ax_get(e, name)
+    if !v.ok() { return "" }
+    let s = if is_text(v) { text(v) } else { "" }
+    Ev.release(v)
+    s
+}
+fn ax_flag(e: Obj, name: str) -> bool needs { Rt, Ax, Ev } {
+    let v = ax_get(e, name)
+    if !v.ok() { return false }
+    let on = (number(v) ?? 0) != 0
+    Ev.release(v)
+    on
+}
+/// The window server's number for a window; 0 when it can't be told.
+fn window_id(w: Obj) -> i64 needs { Dl } {
+    let id: u64 = 0
+    // The function writes 32 bits, so the rest stays zero.
+    if ax_window(w, mut id) { id.to_i64() } else { 0 }
+}
+fn ax_window(w: Obj, mut id: u64) -> bool needs { Dl } {
+    let lib = Dl.open(c"/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices", 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, c"_AXUIElementGetWindow") }
+    f != 0 && Dl.call_out(f, w.raw, mut id) & 0xFFFFFFFF == 0
+}
+
+/// Everything about one press of a menu command.
+fn press_command(pid: i32, char: str, mods: i64) -> core.sides.Found needs { Rt, Ax, Ev } {
+    let app = Ax.app(pid)
+    let _ = Ax.patience(app, 0.35)
+    let bar = NIL
+    let _ = Ax.value(app, ns("AXMenuBar"), mut bar)
+    if !bar.ok() {
+        Ev.release(app)
+        return .Silent
+    }
+    let names = array([ns("AXMenuItemCmdChar"), ns("AXMenuItemCmdModifiers"), ns("AXEnabled"), ns("AXChildren")])
+    // The arrays each answer came in own the elements, so they are kept until the search is over.
+    let level: Vec<Obj> = [bar]
+    let hold: Vec<Obj> = [bar, app]
+    let on: Option<u64> = .None
+    let hits: Vec<Obj> = []
+    let off: Vec<u64> = []
+    let seen: u64 = 0
+    let complete = true
+    for depth in 0u64..4 {
+        let below: Vec<Obj> = []
+        for e in level {
+            if on.is_some() { continue }
+            if seen >= 600 {
+                complete = false
+                continue
+            }
+            seen += 1
+            let got = NIL
+            let _ = Ax.patience(e, 0.35)
+            if Ax.values(e, names, 0, mut got) != 0 || !got.ok() {
+                complete = false
+                continue
+            }
+            hold.push(got)
+            let c = at(got, 0)
+            let kids = at(got, 3)
+            if is_text(c) && std.text.lower(text(c)) == char && number(at(got, 1)) == .Some(mods) {
+                if number(at(got, 2)) == .Some(1) { on = .Some(hits.len()) } else { off.push(hits.len()) }
+                hits.push(e)
+            }
+            if depth < 3 && is_list(kids) { for i in 0..count(kids) { below.push(at(kids, i)) } }
+        }
+        level = below
+    }
+    let found: core.sides.Found = if core.sides.pick(on, off, complete) is .Some(i) {
+        if Ax.act(hits[i], ns("AXPress")) == 0 { .Pressed } else { .Refused }
+    } else if !off.is_empty() { .Off } else if complete { .Absent } else { .Silent }
+    for o in hold { Ev.release(o) }
+    found
+}
+
+/// Goes back or forward in an app, or gives it the click when it has no such command.
+pub fn go_side(key: str, pid: i32, button: i64) needs { Rt, Ax, Ev, Hand } {
+    if front_app() != pid.to_i64() || !press_command(pid, key, 0).returns() || front_app() != pid.to_i64() { return }
+    let at = pointer()
+    for kind in [OTHER_DOWN, OTHER_UP] {
+        let e = Hand.mouse(NIL, kind, Point { x: at.x, y: at.y }, button.to_u32())
+        if !e.ok() { return }
+        Ev.post(STAGE_SESSION, e)
+        Ev.release(e)
+    }
+}
+
+/// Carries out a confirmed ⌘Q or ⌘W.
+pub fn confirmed(quit: bool, pid: i32, code: i64, extra: bool) needs { Rt, Ax, Ev } {
+    let app = Rt.o_i32(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationWithProcessIdentifier:"), pid)
+    if quit && app.ok() && core.guard.asks(text(Rt.o(app, Rt.sel(c"bundleIdentifier"))), extra) && Rt.b(app, Rt.sel(c"terminate")) { return }
+    for down in [true, false] {
+        let e = Ax.key(NIL, code.to_u16(), down)
+        if !e.ok() { return }
+        Ev.set_flags(e, 0x100000)
+        Ev.post_to(pid, e)
+        Ev.release(e)
+    }
+}
+
+fn listed_window(w: Obj, key: str) -> i64 needs { Rt } { number(field(w, key)) ?? 0 }
+/// The process that owns an ordinary window; 0 for the Dock, the menu bar, the desktop and the like.
+fn window_owner(id: i64) -> i64 needs { Rt, Win, Ev } {
+    let list = Win.windows(8, id.to_u32())
+    if !list.ok() { return 0 }
+    let pid: i64 = 0
+    for i in 0..count(list) {
+        let w = at(list, i)
+        let layer = listed_window(w, "kCGWindowLayer")
+        if listed_window(w, "kCGWindowNumber") == id && (layer == 0 || layer == 3 || layer == 8) { pid = listed_window(w, "kCGWindowOwnerPID") }
+    }
+    Ev.release(list)
+    pid
+}
+/// Gives the window under the pointer the focus. `skip` lists processes to leave alone.
+pub fn focus_under(id: i64, x: f64, y: f64, skip: core.apps.Pids) needs { Rt, Win, Ax, Ev, Dl } {
+    let pid = window_owner(id)
+    if pid <= 0 || pid == Ev.getpid().to_i64() || skip.has(0, pid) { return }
+    let running = Rt.o_i32(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationWithProcessIdentifier:"), pid.to_i32())
+    if !running.ok() || Rt.i(running, Rt.sel(c"activationPolicy")) != 0 { return }
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.25)
+    let under = NIL
+    if Win.at(app, x.to_f32(), y.to_f32(), mut under) == 0 && under.ok() {
+        let target = if ax_text(under, "AXRole") == "AXWindow" { Ev.retain(under) } else { ax_get(under, "AXWindow") }
+        let focused = ax_get(app, "AXFocusedWindow")
+        if target.ok() && window_id(target) == id {
+            let now: Option<i64> = if focused.ok() { .Some(window_id(focused)) } else { .None }
+            let other = focused.ok() && (ax_text(focused, "AXRole") != "AXWindow" || ax_text(focused, "AXSubrole") != "AXStandardWindow" || ax_flag(focused, "AXModal"))
+            let front = front_app() == pid
+            if core.hover.wanted(id, now, front, other) {
+                let _ = Win.set(target, ns("AXMain"), boxed(1))
+                let _ = Ax.act(target, ns("AXRaise"))
+                if !front { let _ = Win.set(app, ns("AXFrontmost"), Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithBool:"), 1)) }
+            }
+        }
+        if focused.ok() { Ev.release(focused) }
+        if target.ok() { Ev.release(target) }
+        Ev.release(under)
+    }
+    Ev.release(app)
+}
+
+/// Each display, whole and then without its menu bar and Dock. The first has the menu bar.
+pub fn displays() -> (Vec<core.layout.Rect>, Vec<core.layout.Rect>) needs { Rt, Win } {
+    let list = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    let whole: Vec<core.layout.Rect> = []
+    let free: Vec<core.layout.Rect> = []
+    for i in 0..count(list) {
+        whole.push(Win.rect(at(list, i), Rt.sel(c"frame")))
+        free.push(Win.rect(at(list, i), Rt.sel(c"visibleFrame")))
+    }
+    (whole, free)
+}
+
+/// A window another app has, found through Accessibility. Release it with `drop_window`.
+@derive(Copy)
+pub struct Window { ax: Obj, pub id: i64, pub pid: i64 }
+/// The window a layout should move: the front app's focused one, or its main one.
+pub fn front_window(full: bool) -> Option<Window> needs { Rt, Ax, Ev, Win, Dl } {
+    let pid = front_app()
+    if pid <= 0 || pid == Ev.getpid().to_i64() { return .None }
+    let app = Ax.app(pid.to_i32())
+    let _ = Ax.patience(app, 0.35)
+    let hit: Option<Window> = .None
+    for name in ["AXFocusedWindow", "AXMainWindow"] {
+        if hit.is_some() { continue }
+        let w = ax_get(app, name)
+        if !w.ok() { continue }
+        let _ = Ax.patience(w, 0.35)
+        let yes = false
+        let free = Win.settable(w, ns(if full { "AXFullScreen" } else { "AXPosition" }), mut yes) == 0 && yes
+        let id = window_id(w)
+        if free && id != 0 && ax_text(w, "AXRole") == "AXWindow" && ax_text(w, "AXSubrole") != "AXFloatingWindow" && !ax_flag(w, "AXMinimized") && (full || !ax_flag(w, "AXFullScreen")) {
+            hit = .Some(Window { ax: w, id, pid })
+        } else { Ev.release(w) }
+    }
+    Ev.release(app)
+    hit
+}
+pub fn drop_window(w: Window) needs { Ev } { Ev.release(w.ax) }
+
+fn get_pair(w: Window, name: str, kind: u32) -> Option<Point> needs { Rt, Ax, Ev, Win } {
+    let v = ax_get(w.ax, name)
+    if !v.ok() { return .None }
+    let p = Point { x: 0.0, y: 0.0 }
+    let ok = Win.unpair(v, kind, mut p)
+    Ev.release(v)
+    if ok { .Some(p) } else { .None }
+}
+fn set_pair(w: Window, name: str, kind: u32, x: f64, y: f64) needs { Rt, Ev, Win } {
+    let v = Win.pair(kind, Point { x, y })
+    if !v.ok() { return }
+    let _ = Win.set(w.ax, ns(name), v)
+    Ev.release(v)
+}
+/// Accessibility counts down from the top of the first display, `top` points up in AppKit's terms.
+pub fn Window.frame(w: Window, top: f64) -> Option<core.layout.Rect> needs { Rt, Ax, Ev, Win } {
+    if get_pair(w, "AXPosition", 1) is .Some(p) {
+        if get_pair(w, "AXSize", 2) is .Some(s) { return .Some(core.layout.Rect { x: p.x, y: top - p.y - s.y, w: s.x, h: s.y }) }
+    }
+    .None
+}
+fn put(w: Window, r: core.layout.Rect, top: f64) needs { Rt, Ev, Win } { set_pair(w, "AXPosition", 1, r.x, top - r.y - r.h) }
+/// Moves a window to where `a` wants it. A window that refuses the size stays against the same edges.
+pub fn Window.arrange(w: Window, a: core.layout.Action, want: core.layout.Rect, screen: core.layout.Rect, top: f64) needs { Rt, Ax, Ev, Win } {
+    // Some apps glide to a new size, and report the old one meanwhile, while this is on.
+    let app = Ax.app(w.pid.to_i32())
+    let glides = ax_flag(app, "AXEnhancedUserInterface")
+    if glides { let _ = Win.set(app, ns("AXEnhancedUserInterface"), boxed(0)) }
+    put(w, a.settle(want, want.w, want.h, screen), top)
+    set_pair(w, "AXSize", 2, want.w, want.h)
+    for step in 0..2 {
+        let got = w.frame(top) ?? want
+        put(w, a.settle(want, got.w, got.h, screen), top)
+        // Asked again where it now stands, as the first try may have been cut short by the screen's edge.
+        if step == 0 { set_pair(w, "AXSize", 2, want.w, want.h) }
+    }
+    if glides { let _ = Win.set(app, ns("AXEnhancedUserInterface"), boxed(1)) }
+    Ev.release(app)
+}
+pub fn Window.place(w: Window, r: core.layout.Rect, top: f64) needs { Rt, Ev, Win } {
+    for _i in 0..2 {
+        set_pair(w, "AXSize", 2, r.w, r.h)
+        put(w, r, top)
+    }
+}
+/// Goes in or out of full screen. Returns whether the app agreed.
+pub fn Window.toggle_full(w: Window) -> bool needs { Rt, Ax, Ev, Win } {
+    let on = ax_flag(w.ax, "AXFullScreen")
+    Win.set(w.ax, ns("AXFullScreen"), Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithBool:"), if on { 0 } else { 1 })) == 0
+}
+
+/// A small panel over everything else that takes no clicks and no focus. Made once and reused.
+@derive(Copy)
+pub struct Notice { window: Obj = NIL, label: Obj = NIL }
+pub fn Notice.show(mut n: Notice, words: str) needs { Rt, Win } {
+    if words == "" {
+        if n.window.ok() { Rt.v_o(n.window, Rt.sel(c"orderOut:"), NIL) }
+        return
+    }
+    if !n.window.ok() {
+        // Borderless, and never the active window.
+        let w = Win.panel(Rt.o(Rt.cls(c"NSPanel"), Rt.sel(c"alloc")), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, 300.0, 48.0, 128, 2, false)
+        Rt.v_i(w, Rt.sel(c"setLevel:"), 25)
+        Rt.v_b(w, Rt.sel(c"setIgnoresMouseEvents:"), true)
+        Rt.v_b(w, Rt.sel(c"setOpaque:"), false)
+        Rt.v_b(w, Rt.sel(c"setHidesOnDeactivate:"), false)
+        Rt.v_o(w, Rt.sel(c"setBackgroundColor:"), Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"clearColor")))
+        // On every space, and over full screen apps.
+        Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 256)
+        let glass = Win.framed(Rt.o(Rt.cls(c"NSVisualEffectView"), Rt.sel(c"alloc")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, 300.0, 48.0)
+        Rt.v_i(glass, Rt.sel(c"setMaterial:"), 13)
+        Rt.v_i(glass, Rt.sel(c"setState:"), 1)
+        Rt.v_b(glass, Rt.sel(c"setWantsLayer:"), true)
+        let layer = Rt.o(glass, Rt.sel(c"layer"))
+        Rt.v_f(layer, Rt.sel(c"setCornerRadius:"), 14.0)
+        Rt.v_b(layer, Rt.sel(c"setMasksToBounds:"), true)
+        n.label = Rt.o(Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"labelWithString:"), ns("")), Rt.sel(c"retain"))
+        Rt.v_o(n.label, Rt.sel(c"setFont:"), Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"systemFontOfSize:weight:"), 15.0, 0.23))
+        Rt.v_o(glass, Rt.sel(c"addSubview:"), n.label)
+        Rt.v_o(w, Rt.sel(c"setContentView:"), glass)
+        Rt.v(glass, Rt.sel(c"release"))
+        n.window = w
+    }
+    Rt.v_o(n.label, Rt.sel(c"setStringValue:"), ns(words))
+    Rt.v(n.label, Rt.sel(c"sizeToFit"))
+    let text_size = Win.rect(n.label, Rt.sel(c"frame"))
+    let screen = Win.rect(Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"mainScreen")), Rt.sel(c"visibleFrame"))
+    let w = text_size.w + 44.0
+    Win.v_rect(n.window, Rt.sel(c"setFrame:display:"), screen.x + (screen.w - w) / 2.0, screen.y + screen.h * 0.14, w, 48.0, true)
+    Win.v_rect(n.label, Rt.sel(c"setFrame:"), 22.0, (48.0 - text_size.h) / 2.0, text_size.w, text_size.h, true)
+    // Leaves the app in front active.
+    Rt.v(n.window, Rt.sel(c"orderFrontRegardless"))
+}
+
+/// Whether macOS moves windows with three fingers, which leaves the press to four.
+pub fn drags_with_three() -> bool needs { Rt, Tool, Ev } {
+    for app in ["com.apple.AppleMultitouchTrackpad", "com.apple.driver.AppleBluetoothMultitouch.trackpad"] {
+        let v = Tool.app_value(ns("TrackpadThreeFingerDrag"), ns(app))
+        if !v.ok() { continue }
+        let on = (number(v) ?? 0) != 0
+        Ev.release(v)
+        if on { return true }
+    }
+    false
+}
+/// Apps that open both web links and web pages.
+pub fn browsers() -> Vec<str> needs { Rt } {
+    let out: Vec<str> = []
+    let links = bundle_ids(Rt.o_o(workspace(), Rt.sel(c"URLsForApplicationsToOpenURL:"), Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns("https://example.invalid"))))
+    for id in bundle_ids(Rt.o_o(workspace(), Rt.sel(c"URLsForApplicationsToOpenContentType:"), Rt.o_o(Rt.cls(c"UTType"), Rt.sel(c"typeWithIdentifier:"), ns("public.html")))) { if links.contains(id) { out.push(id.clone()) } }
+    out
+}
+fn bundle_ids(urls: Obj) -> Vec<str> needs { Rt } {
+    let out: Vec<str> = []
+    if !urls.ok() { return out }
+    for i in 0..count(urls) {
+        let id = text(Rt.o(Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithURL:"), at(urls, i)), Rt.sel(c"bundleIdentifier")))
+        if id != "" { out.push(id) }
+    }
+    out
+}

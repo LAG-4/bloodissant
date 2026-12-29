@@ -1,0 +1,33 @@
+/// Which key types a character on the current keyboard. Main thread only, as macOS insists.
+namespace mac
+
+pub extern service Layout {
+    fn current() -> Obj = "TISCopyCurrentKeyboardLayoutInputSource";
+    fn property(source: Obj, name: Obj) -> Obj = "TISGetInputSourceProperty";
+    fn bytes(data: Obj) -> u64 = "CFDataGetBytePtr";
+    fn kind() -> u8 = "LMGetKbdType";
+    fn translate(layout: u64, code: u16, action: u16, mods: u32, kind: u32, options: u32, mut dead: u32, max: u64, mut n: u64, @ptr mut out: [u16]) -> i32 = "UCKeyTranslate";
+}
+
+/// The key that types `want` with Command held, which some layouts give a map of its own. `.None` when no key does.
+pub fn key_code(want: u16) -> Option<i64> needs { Rt, Ev, Layout } {
+    let source = Layout.current()
+    if !source.ok() { return .None }
+    let data = Layout.property(source, ns("TISPropertyUnicodeKeyLayoutData"))
+    let found: Option<i64> = .None
+    if data.ok() {
+        let layout = Layout.bytes(data)
+        let kind = Layout.kind().to_u32()
+        for code in 0u16..128 {
+            let dead: u32 = 0
+            let n: u64 = 0
+            let out: [u16; 4] = [0; 4]
+            // 1 is Command; the last bit asks for no dead keys.
+            if found.is_none() && Layout.translate(layout, code, 0, 1, kind, 1, mut dead, 4, mut n, mut out) == 0 && n == 1 && out[0] == want { found = .Some(code.to_i64()) }
+        }
+    }
+    Ev.release(source)
+    found
+}
+/// The keys that mean Q and W.
+pub fn quit_keys() -> (i64, i64) needs { Rt, Ev, Layout } { (key_code(113) ?? 12, key_code(119) ?? 13) }

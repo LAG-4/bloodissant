@@ -17,6 +17,8 @@ pub struct Range { pub at: u64, pub len: u64 }
 pub extern service Rt {
     fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName";
     fn sel_name(s: Sel) -> std.ffi.CStr = "sel_getName";
+    fn pool() -> u64 = "objc_autoreleasePoolPush";
+    fn drain(pool: u64) -> () = "objc_autoreleasePoolPop";
     fn cls(name: std.ffi.CStr) -> Obj = "objc_getClass";
     fn alloc_class(sup: Obj, name: std.ffi.CStr, extra: u64) -> Obj = "objc_allocateClassPair";
     fn add_observer(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
@@ -90,6 +92,7 @@ pub extern service Dl {
     fn open(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen";
     fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
     fn call(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64) -> u64 = "bl_call";
+    fn call_out(f: u64, a: u64, mut out: u64) -> u64 = "bl_call";
 }
 /// Calls a function that Apple doesn't publish, loading its library the first time. `.None` when this macOS lacks it.
 fn private_call(path: std.ffi.CStr, name: std.ffi.CStr, a: u64, b: u64) -> Option<u64> needs { Dl } {
@@ -97,11 +100,18 @@ fn private_call(path: std.ffi.CStr, name: std.ffi.CStr, a: u64, b: u64) -> Optio
     let f = if lib == 0 { 0 } else { Dl.find(lib, name) }
     if f == 0 { .None } else { .Some(Dl.call(f, a, b, 0, 0, 0, 0)) }
 }
+fn private_call3(path: std.ffi.CStr, name: std.ffi.CStr, a: u64, b: u64, c: u64) -> Option<u64> needs { Dl } {
+    let lib = Dl.open(path, 1)
+    let f = if lib == 0 { 0 } else { Dl.find(lib, name) }
+    if f == 0 { .None } else { .Some(Dl.call(f, a, b, c, 0, 0, 0)) }
+}
 /// Runs `method` on `target` away from the main thread.
 pub fn in_background(target: Obj, method: std.ffi.CStr, with: Obj) needs { Rt } { Rt.v_so(target, Rt.sel(c"performSelectorInBackground:withObject:"), Rt.sel(method), with) }
 /// Runs `method` on `target` on the main thread, soon. Safe from any thread.
 pub fn on_main(target: Obj, method: std.ffi.CStr, with: Obj) needs { Rt } { Rt.v_sob(target, Rt.sel(c"performSelectorOnMainThread:withObject:waitUntilDone:"), Rt.sel(method), with, false) }
 pub fn later(target: Obj, method: std.ffi.CStr, seconds: f64) needs { Rt } { Rt.v_fso(target, Rt.sel(c"performSelector:withObject:afterDelay:"), Rt.sel(method), NIL, seconds) }
+/// `later` with an argument.
+pub fn later_with(target: Obj, method: std.ffi.CStr, with: Obj, seconds: f64) needs { Rt } { Rt.v_fso(target, Rt.sel(c"performSelector:withObject:afterDelay:"), Rt.sel(method), with, seconds) }
 pub fn array(items: Vec<Obj>) -> Obj needs { Rt } {
     let a = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
     for o in items { Rt.v_o(a, Rt.sel(c"addObject:"), o) }
@@ -111,4 +121,4 @@ pub fn boxed(n: i64) -> Obj needs { Rt } { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"
 pub fn unboxed(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"integerValue")) }
 
 /// Everything the app may ask of macOS.
-pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults }
+pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win }
