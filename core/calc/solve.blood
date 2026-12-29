@@ -1,0 +1,430 @@
+/// Working out what a typed sum comes to.
+namespace core.calc
+
+/// A quantity in base units. `unit` is what to show it in, with an empty id for a plain number.
+pub struct Value { pub si: f64, pub dims: i64 = 0, pub unit: Unit, percent: f64 = 0.0, is_percent: bool = false, counted: bool = true }
+pub enum Answer { One { v: Value }, Two { larger: f64, l: Unit, smaller: f64, s: Unit } }
+pub struct Solved { pub answer: Answer, pub closing: str, pub sum: bool }
+
+fn nothing() -> Unit { Unit { id: "", dims: 0, scale: 1.0, offset: 0.0, symbol: "", label: "", name: "" } }
+fn plain(n: f64) -> Value { Value { si: n, unit: nothing() } }
+fn bare(v: Value) -> bool { v.unit.id == "" }
+fn hot(dims: i64) -> bool { powers(dims)[3] != 0 }
+fn sound(v: Value) -> Value fails { Stuck } {
+    if !std.f64.is_finite(v.si) || !std.f64.is_finite(v.unit.scale) || v.unit.scale <= 0.0 { fail Stuck {} }
+    v.clone()
+}
+
+pub fn solve(b: Book, text: str, marks: Marks) -> Solved needs { core.search.Folding } fails { Stuck } {
+    let c: Vec<std.text.Char> = []
+    for ch in text.chars() { c.push(ch) }
+    // 5ft3 is tried as cubic feet first, then as feet and inches in ever looser ways.
+    for feet in 0..4 {
+        let r = Reader { c: c.clone(), style: style(marks), feet }
+        let done: Option<Solved> = try {
+            read(b, mut r)?
+            .Some(solve_tokens(b, r)?)
+        } catch { Stuck { .. } => .None }
+        if done is .Some(s) { return s }
+        if !r.other { break }
+    }
+    fail Stuck {}
+}
+fn solve_tokens(b: Book, r: Reader) -> Solved fails { Stuck } {
+    let open: Vec<u32> = []
+    for t in r.tokens {
+        if t.kind == Kind.Left { open.push(t.mark) }
+        if t.kind == Kind.Right {
+            if open.len() == 0 || open[open.len() - 1] != t.mark { fail Stuck {} }
+            open.truncate(open.len() - 1)
+        }
+    }
+    let closing = ""
+    for i in 0..open.len() { closing.push(if open[open.len() - 1 - i] == ')' { ")" } else { "]" }) }
+    let at = r.tokens.len()
+    for i in 0..r.tokens.len() {
+        if r.tokens[i].kind is .To | .In {
+            at = i
+            break
+        }
+    }
+    let n = r.tokens.len()
+    if r.fractions.len() > 0 && at + 1 < n && r.tokens[at + 1].kind == Kind.Unit && b.units[r.tokens[at + 1].unit].dims == 0 - TIME && (at + 2 == n || r.tokens[at + 2].kind is .To | .In) {
+        // 1/60 s to Hz: the fraction is a sum here.
+        let split: Vec<Token> = []
+        for i in 0..n {
+            let t = r.tokens[i]
+            let cut = false
+            for f in r.fractions {
+                if f.at != i || i >= at || r.tokens[i + 1].kind != Kind.Unit || b.units[r.tokens[i + 1].unit].dims != TIME { continue }
+                cut = true
+                split.push(Token { kind: Kind.Number, n: f.top })
+                split.push(Token { kind: Kind.Divide })
+                split.push(Token { kind: Kind.Number, n: f.bottom })
+            }
+            if !cut { split.push(t) }
+        }
+        if split.len() != n {
+            let done: Option<Solved> = try { .Some(whole(b, split, open, closing)?) } catch { Stuck { .. } => .None }
+            if done is .Some(s) { return s }
+        }
+    }
+    whole(b, r.tokens, open, closing)?
+}
+fn whole(b: Book, tokens: Vec<Token>, open: Vec<u32>, closing: str) -> Solved fails { Stuck } {
+    let s = Solver { t: tokens.clone() }
+    for i in 0..open.len() { s.t.push(Token { kind: Kind.Right, mark: open[open.len() - 1 - i] }) }
+    let answer = conversion(b, mut s)?
+    if s.at < s.t.len() { fail Stuck {} }
+    Solved { answer: move answer, closing: closing.clone(), sum: s.sum }
+}
+
+/// `sum` turns true once there is something to work out.
+struct Solver { t: Vec<Token>, at: u64 = 0, depth: u64 = 0, sum: bool = false }
+fn ahead(s: Solver, by: u64) -> Kind { if s.at + by < s.t.len() { s.t[s.at + by].kind } else { Kind.End } }
+fn unit_of(b: Book, s: Solver) -> Unit { b.units[s.t[s.at].unit].clone() }
+
+fn conversion(b: Book, mut s: Solver) -> Answer fails { Stuck } {
+    let left = expression(b, mut s)?
+    while ahead(s, 0) is .To | .In {
+        let word = ahead(s, 0)
+        s.at += 1
+        if !left.counted {
+            // `miles in 10 km`
+            if word != Kind.In || bare(left) { fail Stuck {} }
+            let source = expression(b, mut s)?
+            if !source.counted { fail Stuck {} }
+            s.sum = true
+            left = convert(source, left.unit)?
+            continue
+        }
+        s.sum = true
+        if ahead(s, 0) == Kind.Timespan {
+            s.at += 1
+            return timespan(b, left)?
+        }
+        let first = target(b, mut s)?
+        let and = ahead(s, 0) == Kind.And
+        if and { s.at += 1 }
+        if ahead(s, 0) == Kind.Unit {
+            let second = unit_of(b, s)
+            if splits(first.id, second.id) {
+                s.at += 1
+                return split(left, first, second)?
+            }
+        }
+        if and { fail Stuck {} }
+        left = convert(left, first)?
+    }
+    .One { v: move left }
+}
+/// `km`, `km/h` or `l/(100 km)`.
+fn target(b: Book, mut s: Solver) -> Unit fails { Stuck } {
+    if ahead(s, 0) != Kind.Unit { fail Stuck {} }
+    let first = unit_of(b, s)
+    s.at += 1
+    if ahead(s, 0) != Kind.Divide { return first }
+    if hot(first.dims) { fail Stuck {} }
+    s.at += 1
+    let scale: f64 = 0.0
+    if ahead(s, 0) == Kind.Number && s.t[s.at].n > 0.0 {
+        scale = s.t[s.at].n
+        s.at += 1
+    }
+    if ahead(s, 0) != Kind.Unit { fail Stuck {} }
+    let below = unit_of(b, s)
+    if hot(below.dims) { fail Stuck {} }
+    s.at += 1
+    if scale == 0.0 { return over(b, first, below) }
+    let size = first.scale / below.scale / scale
+    if !std.f64.is_finite(size) || size <= 0.0 { fail Stuck {} }
+    resolve(b, first.dims - below.dims, size, "${first.symbol}/(${exactly(scale)} ${below.symbol})")
+}
+fn expression(b: Book, mut s: Solver) -> Value fails { Stuck } {
+    if s.depth >= 32 { fail Stuck {} }
+    let left = term(b, mut s)?
+    while ahead(s, 0) is .Plus | .Minus {
+        let less = ahead(s, 0) == Kind.Minus
+        s.at += 1
+        s.sum = true
+        let right = term(b, mut s)?
+        if hot(left.dims) || hot(right.dims) { fail Stuck {} }
+        if !right.is_percent && left.dims != right.dims { fail Stuck {} }
+        // 100 + 10% adds a tenth of the 100.
+        let by = if right.is_percent { left.si * (right.percent / 100.0) } else { right.si }
+        let unit = if bare(right) { left.unit.clone() } else { right.unit.clone() }
+        left = sound(Value { si: if less { left.si - by } else { left.si + by }, dims: if unit.id == "" { left.dims } else { unit.dims }, unit, counted: left.counted || right.counted })?
+    }
+    left
+}
+fn term(b: Book, mut s: Solver) -> Value fails { Stuck } {
+    let left = factor(b, mut s)?
+    loop {
+        let kind = ahead(s, 0)
+        let joined = kind is .Constant | .Call | .Left
+        if !joined && !(kind is .Times | .Divide | .Mod | .Of | .Off) { return left }
+        if !joined { s.at += 1 }
+        if kind == Kind.Of && !left.is_percent { fail Stuck {} }
+        let right = factor(b, mut s)?
+        s.sum = true
+        if hot(right.dims) || (kind != Kind.Off && hot(left.dims)) { fail Stuck {} }
+        let counted = left.counted || right.counted
+        left = sound(match kind {
+            .Divide => {
+                if right.si == 0.0 { fail Stuck {} }
+                let dims = left.dims - right.dims
+                let unit = if dims == 0 { nothing() } else if bare(right) { left.unit.clone() } else if bare(left) { under_one(b, right.unit) } else { over(b, left.unit, right.unit) }
+                Value { si: left.si / right.si, dims, unit, counted }
+            }
+            .Mod => {
+                if !bare(left) || !bare(right) || right.si == 0.0 { fail Stuck {} }
+                plain(left.si % right.si)
+            }
+            .Off => {
+                if !bare(left) || !left.is_percent { fail Stuck {} }
+                Value { si: right.si * (1.0 - left.percent / 100.0), dims: right.dims, unit: right.unit.clone() }
+            }
+            _ => {
+                let dims = left.dims + right.dims
+                let unit = if dims == 0 { nothing() } else if bare(left) { right.unit.clone() } else if bare(right) { left.unit.clone() } else { product(b, left.unit, right.unit) }
+                Value { si: left.si * right.si, dims, unit, counted }
+            }
+        })?
+    }
+}
+fn factor(b: Book, mut s: Solver) -> Value fails { Stuck } {
+    if ahead(s, 0) is .Minus | .Plus {
+        let minus = ahead(s, 0) == Kind.Minus
+        s.at += 1
+        let v = factor(b, mut s)?
+        if bare(v) { s.sum = true }
+        if !minus { return v }
+        let u = v.unit.clone()
+        return Value { si: if u.offset != 0.0 { 2.0 * u.offset - v.si } else { 0.0 - v.si }, dims: v.dims, unit: u, percent: 0.0 - v.percent, is_percent: v.is_percent, counted: v.counted }
+    }
+    let v = sound(primary(b, mut s)?)?
+    let n: f64 = 0.0
+    match ahead(s, 0) {
+        .Power | .PowerWord => {
+            s.at += 1
+            s.sum = true
+            let e = factor(b, mut s)?
+            if !bare(e) || e.dims != 0 { fail Stuck {} }
+            n = e.si
+        }
+        .Squared => {
+            s.at += 1
+            n = 2.0
+        }
+        .Cubed => {
+            s.at += 1
+            n = 3.0
+        }
+        _ => { return v }
+    }
+    s.sum = true
+    if hot(v.dims) { fail Stuck {} }
+    let to = std.f64.pow(v.si, n)
+    if !std.f64.is_finite(to) { fail Stuck {} }
+    if bare(v) { return plain(to) }
+    let id = if n == 2.0 { squared(v.unit.id) } else if n == 3.0 { cubed(v.unit.id) } else { "" }
+    if id == "" { fail Stuck {} }
+    let u = by_id(b, id)
+    Value { si: to, dims: u.dims, unit: u }
+}
+fn primary(b: Book, mut s: Solver) -> Value fails { Stuck } {
+    let kind = ahead(s, 0)
+    if kind == Kind.End { fail Stuck {} }
+    let t = s.t[s.at]
+    let v = match kind {
+        .Number | .Constant => {
+            s.at += 1
+            if t.telling { s.sum = true }
+            plain(t.n)
+        }
+        .Left => {
+            s.at += 1
+            s.depth += 1
+            let inner = expression(b, mut s)?
+            s.depth -= 1
+            if ahead(s, 0) != Kind.Right || s.t[s.at].mark != t.mark { fail Stuck {} }
+            s.at += 1
+            inner.is_percent = false
+            inner
+        }
+        .Call => {
+            s.at += 1
+            s.sum = true
+            call(b, mut s, t.fun)?
+        }
+        .Root => {
+            s.at += 1
+            s.sum = true
+            let n: f64 = 2.0
+            if ahead(s, 0) == Kind.Number {
+                n = s.t[s.at].n
+                s.at += 1
+            }
+            if ahead(s, 0) != Kind.Of { fail Stuck {} }
+            s.at += 1
+            root(b, factor(b, mut s)?, n)?
+        }
+        .Unit => {
+            s.at += 1
+            let u = b.units[t.unit].clone()
+            Value { si: u.scale + u.offset, dims: u.dims, unit: u, counted: false }
+        }
+        _ => { fail Stuck {} }
+    }
+    if v.counted && bare(v) && ahead(s, 0) == Kind.Root {
+        // `3 root of 27`
+        if ahead(s, 1) != Kind.Of { fail Stuck {} }
+        s.at += 2
+        v = root(b, factor(b, mut s)?, v.si)?
+        s.sum = true
+    }
+    if bare(v) && ahead(s, 0) == Kind.Unit {
+        let u = unit_of(b, s)
+        s.at += 1
+        let n = v.si
+        let pair = remainder(u.id)
+        v = Value { si: base(u, n), dims: u.dims, unit: move u, counted: v.counted }
+        if pair.0 != "" && n >= 0.0 && n == std.f64.floor(n) && ahead(s, 0) == Kind.Number && s.t[s.at].n >= 0.0 && s.t[s.at].n < pair.1 {
+            let small = by_id(b, pair.0)
+            let named = ahead(s, 1) == Kind.Unit && b.units[s.t[s.at + 1].unit].id == pair.0
+            if named || ahead(s, 1) is .To | .In {
+                v.si += s.t[s.at].n * small.scale
+                s.at += if named { 2 } else { 1 }
+            }
+        }
+    }
+    if ahead(s, 0) == Kind.Percent {
+        s.at += 1
+        if !bare(v) { fail Stuck {} }
+        return Value { si: v.si / 100.0, dims: v.dims, unit: nothing(), percent: v.si, is_percent: true, counted: v.counted }
+    }
+    if ahead(s, 0) == Kind.Scale {
+        if hot(v.dims) { fail Stuck {} }
+        v.si = v.si * s.t[s.at].n
+        s.at += 1
+        s.sum = true
+    }
+    v
+}
+fn root(b: Book, v: Value, n: f64) -> Value fails { Stuck } {
+    if hot(v.dims) || !std.f64.is_finite(n) || n == 0.0 { fail Stuck {} }
+    let even = n % 2.0 == 0.0
+    let exact = n == std.f64.trunc(n) && std.f64.abs(n) < 9e18
+    if v.si < 0.0 && (!exact || even) { fail Stuck {} }
+    let r = std.f64.pow(std.f64.abs(v.si), 1.0 / n)
+    if v.si < 0.0 { r = 0.0 - r }
+    if !std.f64.is_finite(r) { fail Stuck {} }
+    if bare(v) { return plain(r) }
+    if !exact || n < 2.0 { fail Stuck {} }
+    let whole = n.to_i64()
+    for p in powers(v.dims) { if p % whole != 0 { fail Stuck {} } }
+    let u = root_unit(b, v.unit, whole)
+    Value { si: r, dims: u.dims, unit: u }
+}
+/// What the unit shows, with a last-digit error of the conversion taken out.
+fn seen(v: Value, u: Unit) -> f64 {
+    if u.id == "" { return v.si }
+    let d = shown(u, v.si)
+    let near = std.f64.round(d)
+    if base(u, near) == v.si { near } else { d }
+}
+fn call(b: Book, mut s: Solver, fun: Fun) -> Value fails { Stuck } {
+    let args: Vec<Value> = []
+    if fun == Fun.Log && ahead(s, 0) != Kind.Left {
+        // `log 8 base 2`
+        args.push(factor(b, mut s)?)
+        if ahead(s, 0) == Kind.Base {
+            s.at += 1
+            args.push(factor(b, mut s)?)
+        }
+        return apply(b, fun, args)?
+    }
+    if ahead(s, 0) != Kind.Left { fail Stuck {} }
+    let closer = s.t[s.at].mark
+    s.at += 1
+    s.depth += 1
+    while ahead(s, 0) != Kind.Right {
+        args.push(expression(b, mut s)?)
+        if ahead(s, 0) != Kind.Comma { break }
+        s.at += 1
+        if ahead(s, 0) == Kind.Right { fail Stuck {} }
+    }
+    s.depth -= 1
+    if ahead(s, 0) != Kind.Right || s.t[s.at].mark != closer { fail Stuck {} }
+    s.at += 1
+    apply(b, fun, args)?
+}
+fn apply(b: Book, fun: Fun, args: Vec<Value>) -> Value fails { Stuck } {
+    let n = args.len()
+    if n == 0 { fail Stuck {} }
+    let v = args[0].clone()
+    if fun is .Min | .Max {
+        for a in args {
+            if a.dims != v.dims { fail Stuck {} }
+            if fun == Fun.Min { v.si = if a.si < v.si { a.si } else { v.si } } else { v.si = if a.si > v.si { a.si } else { v.si } }
+        }
+        v.is_percent = false
+        v.counted = true
+        return v
+    }
+    if n > if fun == Fun.Log { 2u64 } else { 1u64 } { fail Stuck {} }
+    if fun is .Sqrt { return root(b, v, 2.0)? }
+    if fun is .Cbrt { return root(b, v, 3.0)? }
+    if fun is .Abs | .Round | .Floor | .Ceil {
+        let d = seen(v, v.unit)
+        let r = match fun { .Abs => std.f64.abs(d), .Round => std.f64.round(d), .Floor => std.f64.floor(d), _ => std.f64.ceil(d) }
+        return Value { si: if bare(v) { r } else { base(v.unit, r) }, dims: v.dims, unit: v.unit.clone() }
+    }
+    let x = v.si
+    if fun is .Sin | .Cos | .Tan { if !bare(v) && v.dims != ANGLE { fail Stuck {} } } else { for a in args { if !bare(a) { fail Stuck {} } } }
+    if fun is .Log | .Log10 | .Ln { if x <= 0.0 { fail Stuck {} } }
+    if fun is .Asin | .Acos { if !(x >= -1.0 && x <= 1.0) { fail Stuck {} } }
+    let r = match fun {
+        .Log => {
+            let base = if n == 2 { args[1].si } else { 10.0 }
+            if base <= 0.0 || base == 1.0 { fail Stuck {} }
+            if base == 10.0 { std.f64.log10(x) } else { std.f64.ln(x) / std.f64.ln(base) }
+        }
+        .Log10 => std.f64.log10(x)
+        .Ln => std.f64.ln(x)
+        .Exp => std.f64.exp(x)
+        .Sin => std.f64.sin(x)
+        .Cos => std.f64.cos(x)
+        .Tan => std.f64.tan(x)
+        .Asin => std.f64.asin(x)
+        .Acos => std.f64.acos(x)
+        _ => std.f64.atan(x)
+    }
+    sound(plain(r))?
+}
+fn convert(v: Value, to: Unit) -> Value fails { Stuck } {
+    let si = v.si
+    if v.dims != to.dims {
+        // Minutes per mile and miles per hour, or km/l and l/100km, are each other upside down.
+        let fuel = LENGTH * -2
+        if v.dims != 0 - to.dims || v.si == 0.0 || !(v.dims == SPEED || to.dims == SPEED || v.dims == fuel || to.dims == fuel) { fail Stuck {} }
+        si = 1.0 / v.si
+    }
+    sound(Value { si, dims: to.dims, unit: to.clone(), counted: v.counted })?
+}
+fn split(v: Value, larger: Unit, smaller: Unit) -> Answer fails { Stuck } {
+    if v.dims != larger.dims || larger.dims != smaller.dims { fail Stuck {} }
+    let total = seen(v, larger)
+    let whole = std.f64.trunc(total)
+    let rest = (total - whole) * larger.scale / smaller.scale
+    if !std.f64.is_finite(whole) || !std.f64.is_finite(rest) { fail Stuck {} }
+    .Two { larger: whole, l: larger.clone(), smaller: rest, s: smaller.clone() }
+}
+fn timespan(b: Book, v: Value) -> Answer fails { Stuck } {
+    if v.dims != TIME { fail Stuck {} }
+    for p in [("wk", "d"), ("d", "h"), ("h", "min"), ("min", "s")] {
+        let l = by_id(b, p.0)
+        if std.f64.abs(v.si / l.scale) >= 1.0 || p.0 == "min" { return split(v, l, by_id(b, p.1))? }
+    }
+    fail Stuck {}
+}

@@ -1,0 +1,269 @@
+/// The units the calculator knows.
+namespace core.calc
+
+/// What a unit measures: the powers of length, mass, time, temperature, data, angle and current, each in its own nine bits.
+/// Multiplying two units adds these, dividing subtracts them.
+fn powers(dims: i64) -> [i64; 7] {
+    let out: [i64; 7] = [0i64; 7]
+    let d = dims
+    for i in 0..7 {
+        // The nearest whole number of nine-bit steps, so a power below zero stays below zero.
+        let low = (d + 256) & 511
+        out[i] = low - 256
+        d = (d - out[i]) / 512
+    }
+    out
+}
+pub const LENGTH: i64 = 1
+pub const TIME: i64 = 262144
+const HEAT: i64 = 134217728
+const ANGLE: i64 = 35184372088832
+const SPEED: i64 = LENGTH - TIME
+
+pub struct Unit {
+    pub id: str
+    pub dims: i64
+    /// How many of the base unit one of these is, and what to add for temperatures.
+    pub scale: f64
+    pub offset: f64
+    /// Used in made-up units such as `km/kg`, and to type an answer back in.
+    pub symbol: str
+    /// Written after a number. `~` becomes an s for more than one.
+    pub label: str
+    /// The first name it can be typed by.
+    pub name: str
+}
+fn shown(u: Unit, si: f64) -> f64 { (si - u.offset) / u.scale }
+fn base(u: Unit, shown: f64) -> f64 { shown * u.scale + u.offset }
+
+pub struct Book { units: Vec<Unit>, names: Map<str, u64>, exact: Map<str, u64>, ids: Map<str, u64> }
+pub fn book() -> Book {
+    let b = Book { units: [], names: Map.new(), exact: Map.new(), ids: Map.new() }
+    for line in UNITS.lines() {
+        let f = line.split("|")
+        if f.len() < 8 { continue }
+        let i = b.units.len()
+        let names = f[6].split(",")
+        b.units.push(Unit { id: f[0].clone(), dims: std.num.parse_i64(f[1]) ?? 0, scale: std.num.parse_f64(f[2]) ?? 1.0, offset: std.num.parse_f64(f[3]) ?? 0.0, symbol: f[4].clone(), label: f[5].clone(), name: names[0].clone() })
+        b.ids.insert(f[0].clone(), i)
+        for n in names { b.names.insert(n.clone(), i) }
+        if f[7] != "" { for n in f[7].split(",") { b.exact.insert(n.clone(), i) } }
+    }
+    b
+}
+/// A unit by its lower-case name, or by the exact spelling when that decides, as in Mb and MB.
+fn named(b: Book, folded: str, exact: str) -> Option<u64> {
+    if exact != "" {
+        if b.exact.get_cloned(exact) is .Some(i) { return .Some(i) }
+        if exact != folded && exact.len() > 1 && (exact.byte(0) == 'm' || exact.byte(0) == 'M') {
+            // `mw` could be either, but `Mw` against a known `mW` is a mistake.
+            let other = "${if exact.byte(0) == 'm' { "M" } else { "m" }}${exact[1..exact.len()]}"
+            if b.exact.contains(other) { return .None }
+        }
+    }
+    b.names.get_cloned(folded)
+}
+fn by_id(b: Book, id: str) -> Unit { b.units[b.ids.get(id) ?? 0].clone() }
+
+/// What may follow a unit without its own sum, as in 5 ft 6 in, and how many make one.
+fn remainder(id: str) -> (str, f64) {
+    match id { "ft" => ("in", 12.0), "h" => ("min", 60.0), "min" => ("s", 60.0), "lb" => ("oz", 16.0), "kg" => ("g", 1000.0), "wk" => ("d", 7.0), _ => ("", 0.0) }
+}
+fn splits(larger: str, smaller: str) -> bool {
+    match larger { "ft" => smaller == "in", "lb" => smaller == "oz", "h" => smaller == "min", "yr" => smaller == "mo", "wk" => smaller == "d", "d" => smaller == "h", _ => false }
+}
+fn squared(id: str) -> str { match id { "mm" => "mm2", "cm" => "cm2", "m" => "m2", "km" => "km2", "in" => "sqin", "ft" => "sqft", "yd" => "sqyd", "mi" => "sqmi", _ => "" } }
+fn cubed(id: str) -> str { match id { "mm" => "mm3", "cm" => "cm3", "m" => "m3", "in" => "in3", "ft" => "ft3", "yd" => "yd3", _ => "" } }
+fn rooted(id: str) -> str {
+    match id {
+        "mm2" | "mm3" => "mm", "cm2" | "cm3" => "cm", "m2" | "m3" => "m", "km2" => "km", "sqin" | "in3" => "in", "sqft" | "ft3" => "ft", "sqyd" | "yd3" => "yd", "sqmi" => "mi", _ => ""
+    }
+}
+
+/// The known unit of this size, or a new one.
+fn resolve(b: Book, dims: i64, scale: f64, symbol: str) -> Unit {
+    for u in b.units { if u.dims == dims && alike(u.scale, scale) { return u.clone() } }
+    Unit { id: "composite", dims: dims, scale: scale, offset: 0.0, symbol: symbol.clone(), label: " $symbol", name: "" }
+}
+fn alike(a: f64, b: f64) -> bool {
+    if !std.f64.is_finite(a) || !std.f64.is_finite(b) { return false }
+    a == b || std.f64.abs(a - b) <= std.f64.max(std.f64.abs(a), std.f64.abs(b)) * 1e-9
+}
+fn below(u: Unit) -> str { if u.symbol.contains("/") || u.symbol.contains("·") { "(${u.symbol})" } else { u.symbol.clone() } }
+fn over(b: Book, top: Unit, bottom: Unit) -> Unit { resolve(b, top.dims - bottom.dims, top.scale / bottom.scale, "${top.symbol}/${below(bottom)}") }
+fn under_one(b: Book, u: Unit) -> Unit { resolve(b, 0 - u.dims, 1.0 / u.scale, "1/${below(u)}") }
+fn product(b: Book, l: Unit, r: Unit) -> Unit {
+    if l.id == r.id && squared(l.id) != "" { return by_id(b, squared(l.id)) }
+    resolve(b, l.dims + r.dims, l.scale * r.scale, "${l.symbol}·${r.symbol}")
+}
+fn root_unit(b: Book, u: Unit, n: i64) -> Unit {
+    let dims = u.dims / n
+    if rooted(u.id) != "" {
+        let r = by_id(b, rooted(u.id))
+        if r.dims == dims { return r }
+    }
+    for k in b.units { if k.dims == dims && k.scale == 1.0 { return k.clone() } }
+    resolve(b, dims, std.f64.pow(u.scale, 1.0 / n.to_f64()), "${if n == 2 { "√" } else if n == 3 { "∛" } else { "root $n of " }}(${u.symbol})")
+}
+
+/// id | what it measures | size | offset | symbol | label | names | names that need their capitals.
+/// Printed from Vorssaint's own table, with clearer labels for a few.
+const UNITS: str = r#"mm|1|0.001|0|mm| mm|mm,millimeter,millimeters,millimetre,millimetres,milimetro,milimetros|
+cm|1|0.01|0|cm| cm|cm,centimeter,centimeters,centimetre,centimetres,centimetro,centimetros|
+m|1|1|0|m| m|m,meter,meters,metre,metres,metro,metros|
+km|1|1000|0|km| km|km,kilometer,kilometers,kilometre,kilometres,quilometro,quilometros|
+in|1|0.0254|0|in| in|in,inch,inches,polegada,polegadas,",″,”|
+ft|1|0.3048|0|ft| ft|ft,foot,feet,pe,pes,',′,’|
+yd|1|0.9144|0|yd| yd|yd,yard,yards,jarda,jardas|
+mi|1|1609.344|0|mi| mi|mi,mile,miles,milha,milhas|
+nmi|1|1852|0|nmi| nmi|nmi,nauticalmile,nauticalmiles,nautical mile,nautical miles,milha nautica,milhas nauticas|
+fathom|1|1.8288|0|ftm| fth|fathom,fathoms|
+furlong|1|201.168|0|fur| fur|furlong,furlongs|
+ly|1|9.46073047258e+15|0|ly| ly|ly,lightyear,lightyears,light year,light years|
+au|1|149597870700|0|ua| au|au,astronomicalunit,astronomicalunits,astronomical unit,astronomical units|
+pc|1|3.08567758149137e+16|0|pc| pc|pc,parsec,parsecs|
+um|1|1e-06|0|µm| μm|um,µm,μm,micrometer,micrometers,micrometre,micrometres|
+mg|512|1e-06|0|mg| mg|mg,milligram,milligrams|
+g|512|0.001|0|g| g|g,gram,grams,grama,gramas|
+kg|512|1|0|kg| kg|kg,kilogram,kilograms,quilo,quilos|
+t|512|1000|0|t| t|t,ton,tons,tonne,tonnes,tonelada,toneladas|
+oz|512|0.028349523125|0|oz| oz|oz,ounce,ounces,onca,oncas|
+lb|512|0.45359237|0|lb| lb|lb,lbs,pound,pounds,libra,libras|
+st|512|6.35029318|0|st| st|st,stone,stones|
+ct|512|0.0002|0|ct| ct|ct,carat,carats,quilate,quilates|
+ozt|512|0.0311034768|0|ozt| oz t|ozt,troyounce,troyounces,troy ounce,troy ounces|
+c|134217728|1|273.15|°C|°C|c,celsius,°c,centigrade|C
+f|134217728|0.5555555555555556|255.3722222222222|°F|°F|f,fahrenheit,°f|F
+k|134217728|1|0|K| K|k,kelvin|K
+ms|262144|0.001|0|ms| ms|ms,millisecond,milliseconds|
+s|262144|1|0|s| sec|s,sec,secs,second,seconds,segundo,segundos|
+min|262144|60|0|min| min|min,mins,minute,minutes,minuto,minutos|
+h|262144|3600|0|hr| hr|h,hr,hrs,hour,hours,hora,horas|
+d|262144|86400|0|d| d|d,day,days,dia,dias|
+wk|262144|604800|0|wk| wk|wk,wks,week,weeks,semana,semanas|
+mo|262144|2628000|0|mo| mo|mo,mos,month,months,mes,meses|
+yr|262144|31536000|0|yr| yr|yr,yrs,year,years,ano,anos|
+ml|3|1e-06|0|mL| mL|ml,milliliter,milliliters,millilitre,millilitres,mililitro,mililitros|
+cl|3|1e-05|0|cL| cL|cl,centiliter,centiliters,centilitre,centilitres|
+dl|3|0.0001|0|dL| dL|dl,deciliter,deciliters,decilitre,decilitres|
+l|3|0.001|0|L| L|l,liter,liters,litre,litres,litro,litros|L
+kl|3|1|0|kL| kL|kl,kiloliter,kiloliters,kilolitre,kilolitres|
+ul|3|1e-09|0|µL| µL|ul,µl,μl,microliter,microliters,microlitre,microlitres|
+m3|3|1|0|m³| m³|m3,m³,cubicmeter,cubicmeters,cubicmetre,cubicmetres,cubic meter,cubic meters,cubic metre,cubic metres|
+cm3|3|1e-06|0|cm³| cm³|cm3,cm³,cc,cubiccentimeter,cubiccentimeters,cubic centimetre,cubic centimetres,cubic centimeter,cubic centimeters|
+mm3|3|1e-09|0|mm³| mm³|mm3,mm³,cubicmillimeter,cubicmillimeters|
+in3|3|1.6387064e-05|0|in³| in³|in3,in³,cubicinch,cubicinches,cubic inch,cubic inches|
+ft3|3|0.028316846592|0|ft³| ft³|ft3,ft³,cubicfoot,cubicfeet,cubic foot,cubic feet|
+yd3|3|0.764554857984|0|yd³| yd³|yd3,yd³,cubicyard,cubicyards,cubic yard,cubic yards|
+gal|3|0.003785411784|0|gal| gal|gal,gallon,gallons,galao,galoes|
+qt|3|0.000946352946|0|qt| qt|qt,quart,quarts|
+pt|3|0.000473176473|0|pt| pt|pt,pint,pints|
+cup|3|0.00024|0|cup| cup~|cup,cups,xicara,xicaras|
+metriccup|3|0.00025|0|metric cup| metric cup~|metriccup,metriccups,metric cup,metric cups|
+uscup|3|0.0002365882365|0|US cup| US cup~|uscup,uscups,us cup,us cups|
+floz|3|2.95735295625e-05|0|fl oz| fl oz|floz,fl oz,fluidounce,fluidounces,fluid ounce,fluid ounces|
+tbsp|3|1.47867647813e-05|0|tbsp| tbsp|tbsp,tablespoon,tablespoons|
+tsp|3|4.92892159375e-06|0|tsp| tsp|tsp,teaspoon,teaspoons|
+ukgal|3|0.00454609|0|ukgal| imp gal|ukgal,ukgallon,ukgallons,uk gallon,uk gallons,imperialgallon,imperialgallons,imperial gallon,imperial gallons|
+ukqt|3|0.0011365225|0|ukqt| imp qt|ukqt,imperialquart,imperialquarts,imperial quart,imperial quarts|
+ukpint|3|0.00056826125|0|ukpint| imp pt|ukpint,imperialpint,imperialpints,imperial pint,imperial pints|
+ukfloz|3|2.84130625e-05|0|ukfloz| imp fl oz|ukfloz,imperialfluidounce,imperialfluidounces,imperial fluid ounce,imperial fluid ounces|
+ukbsp|3|1.7758e-05|0|ukbsp| imp tbsp|ukbsp,imperialtablespoon,imperialtablespoons,imperial tablespoon,imperial tablespoons|
+bbl|3|0.158987294928|0|bbl| bbl|bbl,barrel,barrels|
+bu|3|0.03523907016688|0|bu| bu|bu,bushel,bushels|
+m2|2|1|0|m²| m²|m2,m²,sqm,sq m,squaremeter,squaremeters,squaremetre,squaremetres,square meter,square meters,square metre,square metres|
+cm2|2|0.0001|0|cm²| cm²|cm2,cm²,sqcm,sq cm,squarecentimeter,squarecentimeters,square centimetre,square centimetres,square centimeter,square centimeters|
+mm2|2|1e-06|0|mm²| mm²|mm2,mm²,sqmm,squaremillimeter,squaremillimeters|
+km2|2|1000000|0|km²| km²|km2,km²,sqkm,sq km,squarekilometer,squarekilometers,square kilometre,square kilometres,square kilometer,square kilometers|
+sqin|2|0.00064516|0|in²| in²|sqin,in²,sq in,squareinch,squareinches,square inch,square inches|
+sqft|2|0.09290304|0|ft²| sq ft|sqft,ft²,sq ft,squarefoot,squarefeet,square foot,square feet|
+sqyd|2|0.83612736|0|yd²| yd²|sqyd,yd²,sq yd,squareyard,squareyards,square yard,square yards|
+sqmi|2|2589988.110336|0|mi²| sq mi|sqmi,mi²,sq mi,squaremile,squaremiles,square mile,square miles|
+ha|2|10000|0|ha| ha|ha,hectare,hectares|
+acre|2|4046.8564224|0|ac| ac|acre,acres|
+b|68719476736|8|0|B| byte~|b,byte,bytes|B
+kb|68719476736|8000|0|kB| kB|kb,kilobyte,kilobytes|
+mb|68719476736|8000000|0|MB| MB|mb,megabyte,megabytes|
+gb|68719476736|8000000000|0|GB| GB|gb,gigabyte,gigabytes|
+tb|68719476736|8000000000000|0|TB| TB|tb,terabyte,terabytes|
+kib|68719476736|8192|0|KiB| KiB|kib,kibibyte,kibibytes|
+mib|68719476736|8388608|0|MiB| MiB|mib,mebibyte,mebibytes|
+gib|68719476736|8589934592|0|GiB| GiB|gib,gibibyte,gibibytes|
+tib|68719476736|8796093022208|0|TiB| TiB|tib,tebibyte,tebibytes|
+bit|68719476736|1|0|bit| bit~|bit,bits|
+kbit|68719476736|1000|0|kb| kb|kbit,kilobit,kilobits|Kb
+mbit|68719476736|1000000|0|Mb| Mb|mbit,megabit,megabits|Mb
+gbit|68719476736|1000000000|0|Gb| Gb|gbit,gigabit,gigabits|Gb
+tbit|68719476736|1000000000000|0|Tb| Tb|tbit,terabit,terabits|Tb
+mbps|68719214592|1000000|0|Mbps| Mbps|mbps,megabitpersecond,megabit per second|Mbps
+kbps|68719214592|1000|0|kbps| kbps|kbps|
+gbps|68719214592|1000000000|0|Gbps| Gbps|gbps,gigabitpersecond,gigabit per second|
+kilobytespersecond|68719214592|8000|0|kBps| kBps|kilobytespersecond,kilobytes per second|kBps,KBps
+megabytespersecond|68719214592|8000000|0|MBps| MBps|megabytespersecond,megabytes per second|MBps
+gigabytespersecond|68719214592|8000000000|0|GBps| GBps|gigabytespersecond,gigabytes per second|GBps
+kmh|-262143|0.2777777777777778|0|km/h| km/h|kmh,kmph,kph,kilometersperhour,kilometresperhour,kilometers per hour,kilometres per hour|
+mph|-262143|0.44704|0|mph| mph|mph,milesperhour,miles per hour|
+kn|-262143|0.5144444444444444|0|kn| kn|kn,knot,knots|
+l100km|2|1e-08|0|L/100km| L/100km|l100km,l/100km,litersper100kilometers,liters per 100 kilometers|
+kml|-2|1000000|0|km/L| km/L|kml,km/l,kmpl,kilometersperliter,kilometers per liter|
+mpg|-2|425143.7074303|0|mpg| mpg|mpg,milespergallon,miles per gallon|
+pa|-523777|1|0|pa| Pa|pa,pascal,pascals|
+millipascal|-523777|0.001|0|mPa| mPa|millipascal,millipascals|mPa
+kpa|-523777|1000|0|kPa| kPa|kpa,kilopascal,kilopascals|
+mpa|-523777|1000000|0|MPa| MPa|mpa,megapascal,megapascals|MPa
+hpa|-523777|100|0|hPa| hPa|hpa,hectopascal,hectopascals|
+bar|-523777|100000|0|bar| bar|bar,bars|
+atm|-523777|101325|0|atm| atm|atm,atmosphere,atmospheres|
+psi|-523777|6894.757293168|0|psi| psi|psi,poundsperSquareinch,pounds per square inch|
+mmhg|-523777|133.322387415|0|mmHg| mmHg|mmhg,millimetersofmercury,millimeters of mercury|
+inhg|-523777|3386.389|0|inHg| inHg|inhg,inchesofmercury,inches of mercury|
+j|-523774|1|0|J| J|j,joule,joules|J
+kj|-523774|1000|0|kJ| kJ|kj,kilojoule,kilojoules|
+mj|-523774|1000000|0|MJ| MJ|mj,megajoule,megajoules|MJ
+millijoule|-523774|0.001|0|mJ| mJ|millijoule,millijoules|mJ
+cal|-523774|4.184|0|cal| cal|cal,calorie,calories|
+kcal|-523774|4184|0|kCal| kcal|kcal,kilocalorie,kilocalories|
+wh|-523774|3600|0|Wh| Wh|wh,watthour,watthours,watt hour,watt hours|
+kwh|-523774|3600000|0|kWh| kWh|kwh,kilowatthour,kilowatthours,kilowatt hour,kilowatt hours|
+mwh|-523774|3600000000|0|MWh| MWh|mwh,megawatthour,megawatthours,megawatt hour,megawatt hours|MWh
+milliwatthour|-523774|3.6|0|mWh| mWh|milliwatthour,milliwatthours,milliwatt hour,milliwatt hours|mWh
+gwh|-523774|3600000000000|0|GWh| GWh|gwh,gigawatthour,gigawatthours,gigawatt hour,gigawatt hours|
+btu|-523774|1055.05585262|0|BTU| BTU|btu,btus|
+w|-785918|1|0|W| W|w,watt,watts|W
+mw|-785918|0.001|0|mW| mW|mw,milliwatt,milliwatts|mW
+megawatt|-785918|1000000|0|MW| MW|megawatt,megawatts|MW
+kw|-785918|1000|0|kW| kW|kw,kilowatt,kilowatts|
+gw|-785918|1000000000|0|GW| GW|gw,gigawatt,gigawatts|
+hp|-785918|745.6998715822702|0|hp| hp|hp,horsepower|
+rad|35184372088832|1|0|rad| rad|rad,radian,radians|
+deg|35184372088832|0.017453292519943295|0|°|°|deg,degree,degrees,°|
+hz|-262144|1|0|Hz| Hz|hz,hertz|Hz
+khz|-262144|1000|0|kHz| kHz|khz,kilohertz|
+mhz|-262144|1000000|0|MHz| MHz|mhz,megahertz|MHz
+millihertz|-262144|0.001|0|mHz| mHz|millihertz|mHz
+ghz|-262144|1000000000|0|GHz| GHz|ghz,gigahertz|
+rpm|-262144|0.016666666666666666|0|rpm| rpm|rpm|
+rps|-262144|1|0|rps| rps|rps|
+a|18014398509481984|1|0|A| A|a,amp,amps,ampere,amperes|A
+ma|18014398509481984|0.001|0|mA| mA|ma,milliamp,milliamps,milliampere,milliamperes|mA
+ka|18014398509481984|1000|0|kA| kA|ka,kiloamp,kiloamps,kiloampere,kiloamperes|kA
+v|-18014398510267902|1|0|V| V|v,volt,volts|V
+mv|-18014398510267902|0.001|0|mV| mV|mv,millivolt,millivolts|mV
+kv|-18014398510267902|1000|0|kV| kV|kv,kilovolt,kilovolts|kV
+ohm|-36028797019749886|1|0|Ω| Ω|ohm,ohms,ω,Ω|Ω
+kohm|-36028797019749886|1000|0|kohm| kΩ|kohm,kohms,kiloohm,kiloohms,kω,kΩ|kΩ
+mohm|-36028797019749886|0.001|0|mohm| mΩ|mohm,mohms,milliohm,milliohms,mω,mΩ|mΩ
+megohm|-36028797019749886|1000000|0|MΩ| MΩ|megohm,megohms,megaohm,megaohms|MΩ
+farad|36028797020012030|1|0|F| F|farad,farads|
+uf|36028797020012030|1e-06|0|µF| µF|uf,µf,μf,microfarad,microfarads|µF,μF,uF
+nf|36028797020012030|1e-09|0|nF| nF|nf,nanofarad,nanofarads|nF
+pf|36028797020012030|1e-12|0|pF| pF|pf,picofarad,picofarads|pF
+weber|-18014398510005758|1|0|Wb| Wb|wb,weber,webers|Wb
+tesla|-18014398510005760|1|0|T| T|tesla,teslas|
+mt|-18014398510005760|0.001|0|mT| mT|mt,millitesla,milliteslas|mT
+gauss|-18014398510005760|0.0001|0|gauss| gauss|gauss|
+henry|-36028797019487742|1|0|H| H|henry,henries|
+mh|-36028797019487742|0.001|0|mH| mH|mh,millihenry,millihenries|mH
+siemens|36028797019749886|1|0|S| S|siemens|
+mah|18014398509744128|3.6|0|mAh| mAh|mah,milliamphour,milliamphours,milliamp hour,milliamp hours|mAh
+ah|18014398509744128|3600|0|ah| Ah|ah,amphour,amphours,amp hour,amp hours|Ah"#

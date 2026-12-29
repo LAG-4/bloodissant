@@ -1,0 +1,467 @@
+/// Reading a typed sum into numbers, units and signs.
+namespace core.calc
+
+/// The text isn't a sum.
+@derive(Copy, Show) pub struct Stuck { pub at: u64 = 0 }
+
+@derive(Copy, Eq) enum Fun { None, Sqrt, Cbrt, Abs, Round, Floor, Ceil, Min, Max, Log, Sin, Cos, Tan, Asin, Acos, Atan, Ln, Exp, Log10 }
+@derive(Copy, Eq) enum Kind { Number, Unit, Plus, Minus, Times, Divide, Power, Percent, Mod, Left, Right, Call, Constant, To, In, Of, Off, And, Comma, Base, Root, Squared, Cubed, PowerWord, Scale, Timespan, End }
+/// `n` is a number, constant or word like million; `unit` an index into the book; `mark` the bracket that closes.
+@derive(Copy) struct Token { kind: Kind, n: f64 = 0.0, telling: bool = false, unit: u64 = 0, mark: u32 = 0, fun: Fun = Fun.None }
+
+/// How numbers are written: 1,234.5 or 1.234,5 or 1 234,5.
+/// `rest` is the size of every group but the last: 12,34,567 in India. Numbers under `least` digits aren't grouped in Spain.
+@derive(Copy) pub struct Marks { pub decimal: u32 = '.', pub grouping: u32 = ',', pub rest: u64 = 3, pub least: u64 = 4 }
+@derive(Copy) struct Style { decimal: u32, other: u32, only: u32 }
+fn style(m: Marks) -> Style {
+    let mark = m.grouping == '.' || m.grouping == ','
+    if mark && m.grouping != m.decimal { return Style { decimal: m.decimal, other: m.grouping, only: 0 } }
+    Style { decimal: m.decimal, other: if m.decimal == ',' { '.' } else { ',' }, only: if m.grouping == m.decimal { 0 } else { m.grouping } }
+}
+fn is_digit(c: std.text.Char) -> bool { if c < 0x80 { c >= '0' && c <= '9' } else { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) } }
+fn is_letter(c: std.text.Char) -> bool { std.text.is_alphabetic(c) }
+fn is_space(c: std.text.Char) -> bool { std.text.is_whitespace(c) }
+/// Inch, foot and degree marks.
+fn is_mark(c: std.text.Char) -> bool { c == '"' || c == 0x2033 || c == 0x201D || c == '\'' || c == 0x2032 || c == 0x2019 || c == 0xB0 }
+fn in_number(s: Style, c: std.text.Char) -> bool { is_digit(c) || c == s.decimal || c == s.other || (s.only != 0 && c == s.only) }
+
+@derive(Copy) struct Fraction { at: u64, top: f64, bottom: f64 }
+/// `feet` is how far 5ft3 may be read as feet and inches, and `other` says a further reading exists.
+struct Reader { c: Vec<std.text.Char>, at: u64 = 0, tokens: Vec<Token> = [], calls: Vec<Fun> = [], style: Style, feet: u64 = 0, other: bool = false, fractions: Vec<Fraction> = [] }
+
+fn text_of(c: Vec<std.text.Char>, from: u64, to: u64) -> str {
+    let out = ""
+    for i in from..to { out.push_char(c[i]) }
+    out
+}
+fn past_spaces(c: Vec<std.text.Char>, at: u64) -> u64 {
+    let p = at
+    while p < c.len() && is_space(c[p]) { p += 1 }
+    p
+}
+fn past_letters(c: Vec<std.text.Char>, at: u64) -> u64 {
+    let p = at
+    while p < c.len() && is_letter(c[p]) { p += 1 }
+    p
+}
+fn past_digits(c: Vec<std.text.Char>, at: u64) -> u64 {
+    let p = at
+    while p < c.len() && is_digit(c[p]) { p += 1 }
+    p
+}
+/// Words that ask for another unit.
+pub fn asks(word: str) -> bool { match word { "to" | "in" | "into" | "as" | "em" | "para" | "pra" | "en" | "a" | "nach" | "zu" | "à" | "su" | "->" | ">" | "→" => true, _ => false } }
+
+/// The end of one word that could be a unit: letters with digits after them such as m2, or a mark.
+fn unit_word(b: Book, c: Vec<std.text.Char>, at: u64) -> u64 needs { core.search.Folding } {
+    if at >= c.len() { return at }
+    if is_letter(c[at]) {
+        let p = past_letters(c, at)
+        let longer = past_digits(c, p)
+        return if longer > p && b.names.contains(core.search.normal(text_of(c, at, longer))) { longer } else { p }
+    }
+    if !is_mark(c[at]) { return at }
+    if c[at] == 0xB0 && at + 1 < c.len() && (c[at + 1] == 'c' || c[at + 1] == 'f' || c[at + 1] == 'C' || c[at + 1] == 'F') { return at + 2 }
+    at + 1
+}
+@derive(Copy) struct Found { unit: u64, end: u64, word: u64 }
+/// The longest unit name here, such as `light years`. `word` is where its first word ends.
+fn unit_at(b: Book, c: Vec<std.text.Char>, start: u64) -> Option<Found> needs { core.search.Folding } {
+    let best: Option<Found> = .None
+    let p = start
+    let name = ""
+    let first: u64 = 0
+    let n: u64 = 0
+    loop {
+        let end = unit_word(b, c, p)
+        if end == p { break }
+        let raw = text_of(c, p, end)
+        if n > 0 { name.push(" ") } else { first = end }
+        name.push(core.search.normal(raw))
+        n += 1
+        p = end
+        if named(b, name, if n == 1 { raw } else { "" }) is .Some(u) { best = .Some(Found { unit: u, end: p, word: first }) }
+        if n == 1 && p + 1 < c.len() && c[p] == '/' && is_digit(c[p + 1]) {
+            // l/100km
+            let e = p + 1
+            while e < c.len() && (is_digit(c[e]) || is_letter(c[e])) { e += 1 }
+            let whole = text_of(c, start, e)
+            if named(b, core.search.normal(whole), whole) is .Some(u) { return .Some(Found { unit: u, end: e, word: e }) }
+        }
+        let next = past_spaces(c, p)
+        if next == p || next >= c.len() || !(is_letter(c[next]) || is_mark(c[next])) { break }
+        p = next
+    }
+    best
+}
+/// The unit named by exactly one word, and where that word ends.
+fn one_word(b: Book, c: Vec<std.text.Char>, at: u64) -> Option<u64> needs { core.search.Folding } {
+    let end = unit_word(b, c, at)
+    if end == at { return .None }
+    let raw = text_of(c, at, end)
+    named(b, core.search.normal(raw), raw)
+}
+fn unit_ahead(b: Book, c: Vec<std.text.Char>, at: u64) -> bool needs { core.search.Folding } { unit_at(b, c, past_spaces(c, at)) is .Some(_) }
+/// Like `unit_ahead`, but a word such as `in` only counts when no other unit follows it.
+fn target_ahead(b: Book, c: Vec<std.text.Char>, at: u64) -> bool needs { core.search.Folding } {
+    let start = past_spaces(c, at)
+    let .Some(f) = unit_at(b, c, start) else { return false }
+    if asks(core.search.normal(text_of(c, start, f.word))) { return !target_ahead(b, c, f.end) }
+    true
+}
+/// Whether the comma here separates the numbers of min, max or log.
+fn splits_calls(r: Reader, p: u64) -> bool {
+    if r.c[p] != ',' || r.calls.len() == 0 { return false }
+    let f = r.calls[r.calls.len() - 1]
+    if f != Fun.Min && f != Fun.Max && f != Fun.Log { return false }
+    if p + 1 < r.c.len() && is_space(r.c[p + 1]) { return true }
+    if p > 0 && is_space(r.c[p - 1]) { return true }
+    f != Fun.Log && r.style.decimal != ','
+}
+/// 1,234,567 rather than 1,23.
+fn grouped(raw: str, sep: u32) -> bool {
+    let run: u64 = 0
+    let groups: u64 = 0
+    let first = true
+    for ch in raw.chars() {
+        if ch == sep {
+            if if groups == 0 { run == 0 || run > 3 } else { run != 3 } { return false }
+            groups += 1
+            run = 0
+            first = false
+            continue
+        }
+        if first && run == 0 && ch == '0' { return false }
+        run += 1
+    }
+    groups > 0 && run == 3
+}
+fn swap(s: str, from: u32, to: str) -> str {
+    let out = ""
+    for ch in s.chars() { if ch == from { out.push(to) } else { out.push_char(ch) } }
+    out
+}
+fn has(s: str, c: u32) -> bool {
+    for ch in s.chars() { if ch == c { return true } }
+    false
+}
+/// Digits with at most one point, as a number.
+fn plain_number(s: str) -> f64 fails { Stuck } {
+    let points: u64 = 0
+    let any = false
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == 'e' || c == 'E' { break }
+        if c == '.' { points += 1 } else if c >= '0' && c <= '9' { any = true } else { fail Stuck {} }
+    }
+    if points > 1 || !any { fail Stuck {} }
+    let v = std.num.parse_f64(s) ?? std.f64.INFINITY
+    if !std.f64.is_finite(v) { fail Stuck {} }
+    v
+}
+@derive(Copy) struct Num { n: f64, end: u64, telling: bool = false, top: f64 = 0.0, bottom: f64 = 0.0 }
+/// A number with its separators, exponent, fraction and k.
+fn number(b: Book, r: Reader, start: u64) -> Num needs { core.search.Folding } fails { Stuck } {
+    let s = r.style
+    let written = ""
+    let p = start
+    while p < r.c.len() {
+        let c = r.c[p]
+        if splits_calls(r, p) { break }
+        // 1'000 as written in Switzerland.
+        let quoted = false
+        if (c == '\'' || (c == 0x2019 && c == s.only)) && p > start && is_digit(r.c[p - 1]) {
+            quoted = past_digits(r.c, p + 1) - p == 4
+            if c == s.only && !quoted { break }
+        }
+        if !in_number(s, c) && !quoted { break }
+        if s.only != 0 && c == s.only && !(p + 1 < r.c.len() && is_digit(r.c[p + 1])) { break }
+        written.push_char(c)
+        p += 1
+    }
+    let raw = written.clone()
+    let marks: Vec<u32> = [s.only, '\'']
+    for i in 0..2 {
+        let m = marks[i]
+        if m == 0 || !has(written, m) || (i == 1 && s.only == '\'') { continue }
+        let whole = ""
+        let rest = ""
+        let inside = true
+        for c in written.chars() {
+            if c == s.decimal || c == s.other { inside = false }
+            if inside { whole.push_char(c) } else { rest.push_char(c) }
+        }
+        if !grouped(whole, m) || has(rest, m) { fail Stuck {} }
+        raw = swap(raw, m, "")
+    }
+    let exponent = ""
+    let telling = false
+    if p < r.c.len() && (r.c[p] == 'e' || r.c[p] == 'E') {
+        let e = p + 1
+        if e < r.c.len() && (r.c[e] == '+' || r.c[e] == '-') { e += 1 }
+        let end = past_digits(r.c, e)
+        if end > e {
+            exponent = text_of(r.c, p, end)
+            p = end
+            telling = true
+        }
+    }
+    let tidy = raw.clone()
+    if has(raw, s.decimal) && has(raw, s.other) {
+        let last: u32 = 0
+        for c in raw.chars() { if c == s.decimal || c == s.other { last = c + 0 } }
+        tidy = if last == s.decimal { swap(swap(raw, s.other, ""), s.decimal, ".") } else { swap(swap(raw, s.decimal, ""), s.other, ".") }
+    } else if has(raw, s.other) { tidy = swap(raw, s.other, if grouped(raw, s.other) { "" } else { "." }) } else { tidy = swap(raw, s.decimal, ".") }
+    let v = plain_number("$tidy$exponent")?
+    let whole = !tidy.contains(".") && exponent == ""
+    let out = Num { n: v, end: p }
+    let slash = past_spaces(r.c, p)
+    if whole && slash < r.c.len() && r.c[slash] == '/' {
+        // 3/4 in
+        let from = past_spaces(r.c, slash + 1)
+        let to = past_digits(r.c, from)
+        if to > from && to < r.c.len() && (is_space(r.c[to]) || is_mark(r.c[to])) && unit_ahead(b, r.c, to) {
+            let d = plain_number(text_of(r.c, from, to)) ?? 0.0
+            if d != 0.0 {
+                out.top = v
+                out.bottom = d
+                out.n = v / d
+                p = to
+                telling = true
+                whole = false
+            }
+        }
+    }
+    if whole && p < r.c.len() && is_space(r.c[p]) {
+        // 1 1/2
+        let from = past_spaces(r.c, p)
+        let to = past_digits(r.c, from)
+        if to > from && to < r.c.len() && r.c[to] == '/' {
+            let end = past_digits(r.c, to + 1)
+            let d = if end > to + 1 { plain_number(text_of(r.c, to + 1, end)) ?? 0.0 } else { 0.0 }
+            let n = plain_number(text_of(r.c, from, to)) ?? -1.0
+            if d != 0.0 && n >= 0.0 {
+                out.n = v + n / d
+                p = end
+                telling = true
+            }
+        }
+    }
+    if p < r.c.len() && r.c[p] == 'k' && (p + 1 >= r.c.len() || !is_letter(r.c[p + 1])) {
+        // 5k is five thousand, but 300 k to c is kelvin.
+        let next = past_spaces(r.c, p + 1)
+        let word = std.text.lower(text_of(r.c, next, past_letters(r.c, next)))
+        let arrow = next < r.c.len() && (r.c[next] == '>' || r.c[next] == 0x2192 || (r.c[next] == '-' && next + 1 < r.c.len() && r.c[next + 1] == '>'))
+        if !asks(word) && !arrow {
+            out.n = out.n * 1000.0
+            p += 1
+            telling = true
+        }
+    }
+    out.end = p
+    out.telling = telling
+    out
+}
+/// Whether the digit at the end of 5ft3 begins some inches instead of ending a cubic foot.
+fn begins_inches(b: Book, mut r: Reader, digit: u64) -> bool needs { core.search.Folding } {
+    let found: Option<Num> = try { .Some(number(b, r, digit)?) } catch { Stuck { .. } => .None }
+    let .Some(n) = found else { return false }
+    let next = past_spaces(r.c, n.end)
+    let wanted: u64 = 0
+    let inches = false
+    if unit_at(b, r.c, next) is .Some(f) { inches = b.units[f.unit].id == "in" && (core.search.normal(text_of(r.c, next, f.word)) != "in" || !target_ahead(b, r.c, f.end)) }
+    if inches { wanted = 1 } else {
+        let end = next
+        if next < r.c.len() && is_letter(r.c[next]) { end = past_letters(r.c, next) } else { while end < r.c.len() && (r.c[end] == '-' || r.c[end] == '>' || r.c[end] == 0x2192) { end += 1 } }
+        if !asks(core.search.normal(text_of(r.c, next, end))) { return false }
+        wanted = 2
+    }
+    if n.bottom != 0.0 { wanted = 3 }
+    if r.feet >= wanted { return true }
+    r.other = true
+    false
+}
+fn last(r: Reader) -> Kind { if r.tokens.len() == 0 { Kind.End } else { r.tokens[r.tokens.len() - 1].kind } }
+fn before_last(r: Reader) -> Kind { if r.tokens.len() < 2 { Kind.End } else { r.tokens[r.tokens.len() - 2].kind } }
+/// `- 6 in` after `5 ft` could mean two things, so it is refused.
+fn minus_remainder(b: Book, r: Reader, sign: u64) -> bool needs { core.search.Folding } {
+    if sign == 0 || !is_space(r.c[sign - 1]) || last(r) != Kind.Unit { return false }
+    let pair = remainder(b.units[r.tokens[r.tokens.len() - 1].unit].id)
+    if pair.0 == "" { return false }
+    let p = sign + 1
+    if p >= r.c.len() || !is_digit(r.c[p]) { return false }
+    while p < r.c.len() && (is_digit(r.c[p]) || r.c[p] == r.style.decimal || r.c[p] == r.style.other) { p += 1 }
+    if one_word(b, r.c, past_spaces(r.c, p)) is .Some(u) { b.units[u].id == pair.0 } else { false }
+}
+/// `--5 km`
+fn signed_twice(b: Book, r: Reader, at: u64) -> bool needs { core.search.Folding } {
+    let p = at
+    while p < r.c.len() && (r.c[p] == '-' || r.c[p] == '+') { p += 1 }
+    let end = past_digits(r.c, p)
+    p - at >= 2 && end > p && one_word(b, r.c, past_spaces(r.c, end)) is .Some(_)
+}
+/// Steps over the next word if it is this one.
+fn takes(mut r: Reader, word: str) -> bool needs { core.search.Folding } {
+    let from = past_spaces(r.c, r.at)
+    let to = past_letters(r.c, from)
+    if core.search.normal(text_of(r.c, from, to)) != word { return false }
+    r.at = to
+    true
+}
+fn word(mut r: Reader, w: str) -> Option<Token> needs { core.search.Folding } {
+    let fun = match w {
+        "sqrt" => Fun.Sqrt, "cbrt" => Fun.Cbrt, "abs" => Fun.Abs, "round" => Fun.Round, "floor" => Fun.Floor, "ceil" => Fun.Ceil, "min" => Fun.Min, "max" => Fun.Max, "logarithm" => Fun.Log
+        "sin" => Fun.Sin, "cos" => Fun.Cos, "tan" => Fun.Tan, "asin" => Fun.Asin, "acos" => Fun.Acos, "atan" => Fun.Atan, "ln" => Fun.Ln, "exp" => Fun.Exp, _ => Fun.None
+    }
+    if fun != Fun.None { return .Some(Token { kind: Kind.Call, fun }) }
+    let kind = match w {
+        "plus" => Kind.Plus, "minus" => Kind.Minus, "times" => Kind.Times, "mod" => Kind.Mod, "per" => Kind.Divide, "percent" | "percentage" => Kind.Percent, "squared" => Kind.Squared, "cubed" => Kind.Cubed, "and" => Kind.And
+        "of" | "de" | "da" | "do" | "von" | "di" | "del" | "dal" => Kind.Of, "off" => Kind.Off, "base" => Kind.Base, "timespan" | "duration" => Kind.Timespan
+        "into" | "as" | "em" | "para" | "pra" | "en" | "a" | "nach" | "zu" | "su" => Kind.To, "in" => Kind.In, "exponent" => Kind.PowerWord, "root" => Kind.Root
+        "thousand" => { return .Some(Token { kind: Kind.Scale, n: 1e3 }) }
+        "million" => { return .Some(Token { kind: Kind.Scale, n: 1e6 }) }
+        "billion" => { return .Some(Token { kind: Kind.Scale, n: 1e9 }) }
+        "trillion" => { return .Some(Token { kind: Kind.Scale, n: 1e12 }) }
+        "quadrillion" => { return .Some(Token { kind: Kind.Scale, n: 1e15 }) }
+        "pi" => { return .Some(Token { kind: Kind.Constant, n: std.f64.PI }) }
+        "e" => { return .Some(Token { kind: Kind.Constant, n: std.f64.E }) }
+        "log" => {
+            let end = past_digits(r.c, r.at)
+            if end == r.at { return .Some(Token { kind: Kind.Call, fun: Fun.Log }) }
+            let ten = text_of(r.c, r.at, end) == "10"
+            r.at = end
+            return if ten { .Some(Token { kind: Kind.Call, fun: Fun.Log10 }) } else { .None }
+        }
+        "raised" => if takes(mut r, "to") { Kind.PowerWord } else { Kind.End }
+        "divided" => if takes(mut r, "by") { Kind.Divide } else { Kind.End }
+        "multiplied" => if takes(mut r, "by") { Kind.Times } else { Kind.End }
+        "square" => if takes(mut r, "root") { Kind.Root } else { Kind.End }
+        "to" => if takes(mut r, "the") {
+            if takes(mut r, "power") { let _ = takes(mut r, "of") }
+            Kind.PowerWord
+        } else { Kind.To }
+        _ => Kind.End
+    }
+    if kind == Kind.End { .None } else { .Some(Token { kind }) }
+}
+fn filler(w: str) -> bool { match w { "what" | "is" | "are" | "how" | "many" | "much" | "the" | "calculate" | "compute" | "convert" => true, _ => false } }
+
+fn read(b: Book, mut r: Reader) needs { core.search.Folding } fails { Stuck } {
+    while r.at < r.c.len() {
+        let c = r.c[r.at]
+        if is_space(c) {
+            r.at += 1
+            continue
+        }
+        if splits_calls(r, r.at) {
+            r.tokens.push(Token { kind: Kind.Comma })
+            r.at += 1
+            continue
+        }
+        if in_number(r.style, c) && !is_mark(c) {
+            let n = number(b, r, r.at)?
+            if n.bottom != 0.0 { r.fractions.push(Fraction { at: r.tokens.len(), top: n.top, bottom: n.bottom }) }
+            r.tokens.push(Token { kind: Kind.Number, n: n.n, telling: n.telling })
+            r.at = n.end
+            // 5-6 ft could be a range.
+            if r.at + 1 < r.c.len() && r.c[r.at] == '-' && is_digit(r.c[r.at + 1]) && one_word(b, r.c, past_spaces(r.c, past_digits(r.c, r.at + 1))) is .Some(_) { fail Stuck {} }
+            continue
+        }
+        if c == 0x3C0 {
+            r.tokens.push(Token { kind: Kind.Constant, n: std.f64.PI })
+            r.at += 1
+            continue
+        }
+        if is_letter(c) || is_mark(c) {
+            if article(b, r) {
+                r.at = past_letters(r.c, r.at)
+                r.tokens.push(Token { kind: Kind.Number, n: 1.0 })
+                continue
+            }
+            if unit_at(b, r.c, r.at) is .Some(f) {
+                unit_token(b, mut r, f)?
+                continue
+            }
+        }
+        if is_letter(c) {
+            let end = past_letters(r.c, r.at)
+            let w = core.search.normal(text_of(r.c, r.at, end))
+            let single = end - r.at == 1
+            r.at = end
+            if single && w == "x" {
+                r.tokens.push(Token { kind: Kind.Times })
+                continue
+            }
+            if word(mut r, w) is .Some(t) {
+                if t.kind == Kind.Call && r.at < r.c.len() && is_digit(r.c[r.at]) { fail Stuck {} }
+                r.tokens.push(t)
+                continue
+            }
+            if filler(w) { continue }
+            fail Stuck {}
+        }
+        r.at += 1
+        let kind = if c == '+' { Kind.Plus } else if c == '-' || c == 0x2212 {
+            if c == '-' && r.at < r.c.len() && r.c[r.at] == '>' {
+                r.at += 1
+                Kind.To
+            } else {
+                if signed_twice(b, r, r.at - 1) || minus_remainder(b, r, r.at - 1) { fail Stuck {} }
+                Kind.Minus
+            }
+        } else if c == '*' || c == 0xD7 || c == 0xB7 { Kind.Times } else if c == '/' || c == 0xF7 { Kind.Divide } else if c == '^' { Kind.Power } else if c == '%' { Kind.Percent } else if c == ',' || c == ';' { Kind.Comma } else if c == '>' || c == 0x2192 { Kind.To } else if c == '(' || c == '[' {
+            r.calls.push(if last(r) == Kind.Call { r.tokens[r.tokens.len() - 1].fun } else { Fun.None })
+            Kind.Left
+        } else if c == ')' || c == ']' {
+            if r.calls.len() > 0 { r.calls.truncate(r.calls.len() - 1) }
+            Kind.Right
+        } else { fail Stuck {} }
+        r.tokens.push(Token { kind, mark: if c == '(' { ')' } else if c == '[' { ']' } else { c + 0 } })
+    }
+    if r.tokens.len() == 0 { fail Stuck {} }
+}
+/// `a mile in km`: the a means one.
+fn article(b: Book, r: Reader) -> bool needs { core.search.Folding } {
+    let end = past_letters(r.c, r.at)
+    let raw = text_of(r.c, r.at, end)
+    let w = core.search.normal(raw)
+    (w == "a" || w == "an") && raw != "A" && (r.tokens.len() == 0 || last(r) == Kind.In) && unit_ahead(b, r.c, end)
+}
+fn unit_token(b: Book, mut r: Reader, f: Found) needs { core.search.Folding } fails { Stuck } {
+    let start = r.at
+    let raw = text_of(r.c, start, f.word)
+    let w = core.search.normal(raw)
+    let id = b.units[f.unit].id.clone()
+    r.at = f.end
+    if last(r) == Kind.Number && id == "ft3" && raw.ends_with("3") && begins_inches(b, mut r, f.end - 1) {
+        r.tokens.push(Token { kind: Kind.Unit, unit: b.ids.get_cloned("ft") ?? 0 })
+        r.at -= 1
+        return
+    }
+    if id == "min" && w == "min" {
+        let p = past_spaces(r.c, r.at)
+        if p < r.c.len() && (r.c[p] == '(' || r.c[p] == '[') {
+            r.tokens.push(Token { kind: Kind.Call, fun: Fun.Min })
+            return
+        }
+    }
+    if id == "a" && w == "a" && unit_ahead(b, r.c, r.at) {
+        // `5 km a mi` in Italian or Spanish, not amperes.
+        let mixed = start > 0 && is_space(r.c[start - 1]) && last(r) == Kind.Number && before_last(r) == Kind.Unit && remainder(b.units[r.tokens[r.tokens.len() - 2].unit].id).0 != ""
+        if last(r) == Kind.Unit || mixed {
+            r.tokens.push(Token { kind: Kind.To })
+            return
+        }
+    }
+    if id == "in" && w == "in" {
+        let inches = last(r) is .Number | .To | .In
+        if last(r) == Kind.Number && start > 0 && is_space(r.c[start - 1]) && target_ahead(b, r.c, r.at) { for t in r.tokens { if t.kind == Kind.Unit { inches = false } } }
+        if !inches {
+            r.tokens.push(Token { kind: Kind.In })
+            return
+        }
+    }
+    // 5'123 is neither feet nor a grouped number.
+    if raw.len() > 0 && std.text.char_count(raw) == 1 && is_mark(r.c[start]) && r.c[start] != 0xB0 && start > 0 && is_digit(r.c[start - 1]) && past_digits(r.c, r.at) - r.at >= 3 { fail Stuck {} }
+    r.tokens.push(Token { kind: Kind.Unit, unit: f.unit })
+}

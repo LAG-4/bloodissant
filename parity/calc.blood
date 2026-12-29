@@ -1,0 +1,86 @@
+namespace parity
+
+/// Labels the port writes in a clearer way, put back to macOS's.
+fn as_macos(shown: str) -> str {
+    let s = shown.clone()
+    for p in [(" metric cups", " metric cup"), (" US cups", " US cup"), (" cups", " c"), (" bytes", " byte"), (" bits", " bit"), (" Pa", " N/m²"), (" ct", " CD"), (" kΩ", " kohm"), (" mΩ", " mohm"), (" Ah", " ah")] { if s.ends_with(p.0) { s = "${s[0..s.len() - p.0.len()]}${p.1}" } }
+    if s.ends_with(" cup") && !s.ends_with("metric cup") && !s.ends_with("US cup") { s = "${s[0..s.len() - 3]}c" }
+    if s.ends_with("°") && s.len() > 2 && std.text.is_ascii_digit(s.byte(s.len() - 3)) { s = "${s[0..s.len() - 2]} deg" }
+    s
+}
+fn first(s: str) -> u32 {
+    for c in s.chars() { return c + 0 }
+    0
+}
+/// Vorssaint's answers are printed for the United States, so the port's separators are put back to those.
+fn american(s: str, m: core.calc.Marks) -> str {
+    let out = ""
+    let digit = false
+    let symbol = false
+    for c in s.chars() {
+        if c == '/' || c == '(' { symbol = true }
+        if digit && !symbol && c == m.decimal { out.push(".") } else if digit && !symbol && c == m.grouping { out.push(",") } else { out.push_char(c) }
+        digit = c >= '0' && c <= '9'
+    }
+    out
+}
+/// The same words and numbers, give or take the last bit: Blood's pow and logarithms aren't Apple's.
+fn close(a: str, b: str) -> bool {
+    let x = a.split(" ")
+    let y = b.split(" ")
+    if x.len() != y.len() { return false }
+    for i in 0..x.len() {
+        if x[i] == y[i] { continue }
+        let l = std.num.parse_f64(bared(x[i])) ?? 0.0
+        let r = std.num.parse_f64(bared(y[i])) ?? 0.0
+        if l == 0.0 || std.f64.abs(l - r) > std.f64.abs(l) * 1e-12 { return false }
+    }
+    true
+}
+/// Has a power of ten such as 1.5e21.
+fn powered(s: str) -> bool {
+    for i in 1..s.len() { if s.byte(i) == 'e' && std.text.is_ascii_digit(s.byte(i - 1)) { return true } }
+    false
+}
+fn bared(s: str) -> str {
+    let out = ""
+    for c in s.chars() { if c == ',' { out.push(".") } else if c != '(' && c != ')' { out.push_char(c) } }
+    out
+}
+pub fn calc(all: str) -> u64 needs { std.sys.Stdio } {
+    let book = core.calc.book()
+    let bad: u64 = 0
+    let n: u64 = 0
+    let answers: u64 = 0
+    let imperial: u64 = 0
+    let last: u64 = 0
+    let huge: u64 = 0
+    for line in all.lines() {
+        let f = line.split(" ")
+        n += 1
+        let marks = core.calc.Marks { decimal: first(unhex(f[1])), grouping: first(unhex(f[2])) }
+        let r = provide { Folded } { core.calc.evaluate(book, unhex(f[0]), marks) }
+        let got = if r is .Some(x) { "${as_macos(american(x.shown, marks))}|${x.closing}|${x.again}" } else { "-||" }
+        if got != "-||" { answers += 1 }
+        let want = "${unhex(f[3])}|${unhex(f[4])}|${unhex(f[5])}"
+        // Asked for imperial pints, Vorssaint shows US pints in the United States. The amount to go on with is right in both.
+        if got.contains(" imp ") && got.split("|")[2] == want.split("|")[2] {
+            imperial += 1
+            continue
+        }
+        if got != want && close(got.split("|")[2], want.split("|")[2]) {
+            // Vorssaint writes amounts such as 3e84 s with every zero, or gives up and shows nothing.
+            let long = powered(got.split("|")[0]) && !powered(want.split("|")[0])
+            if got.split("|")[0] == want.split("|")[0] { last += 1 } else if long || want.starts_with("|") { huge += 1 } else { bad += 1 }
+            if bad > 0 && bad <= 12 && !long { std.sys.Stdio.eprintln("differs: '${unhex(f[0])}' (${unhex(f[1])}${unhex(f[2])}) wanted $want got $got") }
+            continue
+        }
+        if got != want {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("differs: '${unhex(f[0])}' (${unhex(f[1])}${unhex(f[2])}) wanted $want got $got") }
+        }
+    }
+    std.sys.Stdio.eprintln("calc: $n cases, $answers with an answer, $imperial in imperial measures compared by amount, $huge too long to show, $last off in the last digit, $bad differ")
+    // A handful is the maths library; more is a mistake.
+    if n == 0 || last * 10000 > n { 1 } else { bad }
+}
