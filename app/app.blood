@@ -45,6 +45,7 @@ linear struct App {
     leave: Leaving = Leaving {}
     brew: Brews = Brews {}
     reel: Reels = Reels {}
+    walls: Walls = Walls {}
     /// The settings page on show.
     tab: u64 = 0
     /// The snippet whose fields are open there.
@@ -294,7 +295,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         // Runs away from the main thread, so it must not touch the app's state.
         if name == "work:" {
             let job = mac.text(arg)
-            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else if job.starts_with("leave|") { mac.on_main(this, c"done:", mac.ns(leave_work(this, job, job.split("|")))) } else if job.starts_with("news|") { mac.on_main(this, c"done:", mac.ns(news_work(job))) } else if job.starts_with("media|") { mac.on_main(this, c"done:", mac.ns(reel_work(this, job, job.split("|")))) } else if job.starts_with("brew|") { mac.on_main(this, c"done:", mac.ns(brew_work(this, job, job.split("|")))) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
+            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else if job.starts_with("leave|") { mac.on_main(this, c"done:", mac.ns(leave_work(this, job, job.split("|")))) } else if job.starts_with("news|") { mac.on_main(this, c"done:", mac.ns(news_work(job))) } else if job.starts_with("wall|") { mac.on_main(this, c"done:", mac.ns(wall_work(this, job, job.split("|")))) } else if job.starts_with("media|") { mac.on_main(this, c"done:", mac.ns(reel_work(this, job, job.split("|")))) } else if job.starts_with("brew|") { mac.on_main(this, c"done:", mac.ns(brew_work(this, job, job.split("|")))) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
             return
         }
         // The app reads the clipboard some time after the keys arrive.
@@ -349,6 +350,11 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             if all.is_empty() { return }
             command = "reel|files|${std.text.join(all, "\n")}"
         }
+        if command.starts_with("wall|add|") {
+            let all = mac.choose_walls(command == "wall|add|folder")
+            if all.is_empty() { return }
+            command = "wall|added|${std.text.join(all, "\n")}"
+        }
         if command.starts_with("reel|save|") {
             let path = mac.choose_save(command[10..command.len()])
             if path == "" { return }
@@ -401,7 +407,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "retool:" => if a.tools.shown() { fill_tools(mut a, true) }
             "clean:" => clean_tick(mut a)
             "news:" => news_tick(mut a)
-            "pictured:" => reel_pictured(mut a, arg)
+            "pictured:" => if mac.list_text(arg, 0).starts_with("wall|") { walls_pictured(mut a, arg) } else { reel_pictured(mut a, arg) }
             "refill:" => if a.settings.shown() { fill_settings(a, true) }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)

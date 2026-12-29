@@ -1,0 +1,228 @@
+/// The wallpaper page: Apple's pictures and the person's own, one press from the desktop.
+namespace app
+
+const WALLS: str = "Wallpaper"
+const EVERY: str = "wallpaperApplyAllDisplays"
+const WALL_PAGE: u64 = 24
+
+struct Walls {
+    /// Counts searches and changes. Whatever carries an older number has been overtaken.
+    turn: u64 = 0
+    /// The list was read since the page was opened.
+    fresh: bool = false
+    looking: bool = false
+    all: mac.Gallery = mac.Gallery {}
+    page: u64 = 0
+    edit: bool = false
+    seen: mac.Obj = mac.NIL
+    asked: str = ""
+    used: str = ""
+    busy: bool = false
+    bad: str = ""
+}
+fn wall_next(mut a: App) needs { mac.Mac } {
+    a.walls.turn += 1
+    mac.wall_turn(a.walls.turn)
+    a.walls.asked = ""
+    if a.walls.looking {
+        a.walls.looking = false
+        a.walls.fresh = false
+    }
+}
+fn wall_filter() -> str needs { mac.Mac } {
+    let f = core.settings.Store.text("wallpaperFilter") ?? ""
+    if f == "own" || f == "apple" { f } else { "all" }
+}
+fn walls_shown(a: App) -> Vec<mac.Picture> needs { mac.Mac } {
+    let f = wall_filter()
+    let out: Vec<mac.Picture> = []
+    for x in a.walls.all.pictures { if f == "all" || x.own == (f == "own") { out.push(x.clone()) } }
+    out
+}
+fn wall_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
+    // For comparing with the original: a list of what is there, and a changed copy of macOS's own list.
+    if f[1] == "list" {
+        let sources: Vec<mac.Source> = []
+        for i in 3..f.len() { sources.push(mac.Source { title: "", path: f[i].clone(), folder: true, there: true }) }
+        return std.json.encode(mac.gallery_of(f[2], sources, [], 0) ?? mac.Gallery {})
+    }
+    if f[1] == "change" { return if mac.change_index(f[2], f[3], f[4], 0) { "changed" } else { "refused" } }
+    let turn = std.num.parse_u64(f[2]) ?? 0
+    let rest = if f.len() > 3 { job[7 + f[1].len() + f[2].len()..job.len()].clone() } else { "" }
+    match f[1] {
+        "look" => if mac.gallery(turn) is .Some(g) { "wall|found|$turn|${std.json.encode(g)}" } else { "" }
+        "small" => {
+            mac.look_at_walls(target, "wall|$turn", turn, rest.split("\n"), mac.WALL_W, mac.WALL_H)
+            ""
+        }
+        "fetch" => {
+            let _ = mac.keep_walls()
+            "wall|fetched|$turn|${if mac.bring_down(rest, turn) { rest } else { "" }}"
+        }
+        "every" => "wall|set|$turn|${if mac.put_everywhere(rest, turn) { rest } else { "" }}"
+        "back" => "wall|undone|$turn|${if mac.walls_back() { "1" } else { "" }}"
+        _ => ""
+    }
+}
+fn wall_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("wall|") { return false }
+    let f = result.split("|")
+    if f[2] != "${a.walls.turn}" { return true }
+    let rest = result[7 + f[1].len() + f[2].len()..result.len()].clone()
+    match f[1] {
+        "found" => {
+            let read: Option<mac.Gallery> = try std.json.decode<mac.Gallery>(rest)
+            a.walls.all = read ?? mac.Gallery {}
+            a.walls.looking = false
+            if a.walls.all.sources.is_empty() { a.walls.edit = false }
+        }
+        "fetched" => if rest == "" {
+            a.walls.busy = false
+            a.walls.bad = "The picture couldn't be fetched from iCloud"
+        } else if mac.clear_wall(rest, core.settings.on(EVERY)) { mac.later_with(a.target, c"command:", mac.ns("wall|put|${f[2]}|$rest"), 0.4) } else { put_up(mut a, rest) }
+        "set" => {
+            // Where macOS's list couldn't be changed, the open Space has the picture all the same.
+            if rest != "" { a.walls.used = rest.clone() }
+            wall_settled(mut a)
+        }
+        _ => {
+            a.walls.busy = false
+            if rest == "" { a.walls.bad = "The old wallpaper couldn't be put back" } else { a.walls.used = "" }
+        }
+    }
+    if on_walls(a) { fill_tools(mut a, true) }
+    true
+}
+fn on_walls(a: App) -> bool needs { mac.Mac } { a.tools.shown() && a.tool == room_of(WALLS) }
+fn wall_settled(mut a: App) {
+    a.walls.busy = false
+    if a.walls.used == "" { a.walls.bad = "macOS didn't take that picture" }
+}
+fn put_up(mut a: App, path: str) needs { mac.Mac } {
+    let every = core.settings.on(EVERY)
+    a.walls.used = if mac.put_wall(path, every) { path.clone() } else { "" }
+    if every { send(a, "wall|every|${a.walls.turn}|$path") } else { wall_settled(mut a) }
+}
+fn wall_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    let rest = if f.len() > 2 { command[6 + f[1].len()..command.len()].clone() } else { "" }
+    match f[1] {
+        "filter" => {
+            mac.save_text("wallpaperFilter", rest)
+            a.walls.page = 0
+            wall_next(mut a)
+        }
+        "page" => {
+            a.walls.page = number(rest).to_u64()
+            wall_next(mut a)
+        }
+        "edit" => { a.walls.edit = !a.walls.edit }
+        "use" => if !a.walls.busy {
+            wall_next(mut a)
+            a.walls.busy = true
+            a.walls.bad = ""
+            send(a, "wall|fetch|${a.walls.turn}|$rest")
+        }
+        "put" => if f[2] == "${a.walls.turn}" { put_up(mut a, command[10 + f[2].len()..command.len()].clone()) }
+        "back" => {
+            wall_next(mut a)
+            a.walls.busy = true
+            send(a, "wall|back|${a.walls.turn}|")
+        }
+        "added" => {
+            mac.add_walls(rest.split("\n"))
+            if wall_filter() == "apple" { mac.save_text("wallpaperFilter", "own") }
+            a.walls.page = 0
+            wall_next(mut a)
+            a.walls.fresh = false
+        }
+        "hide" => {
+            let whole = false
+            for i in 0..a.walls.all.sources.len() { if a.walls.all.sources[i].path == rest && !a.walls.all.sources[i].folder {
+                mac.forget_wall(i)
+                whole = true
+                break
+            } }
+            if !whole {
+                let hidden = core.settings.Store.list("wallpaperExcludedOwnPaths")
+                hidden.push(rest.clone())
+                mac.save_list("wallpaperExcludedOwnPaths", hidden)
+            }
+            wall_next(mut a)
+            a.walls.fresh = false
+        }
+        "forget" => {
+            mac.forget_wall(number(rest).to_u64())
+            wall_next(mut a)
+            a.walls.fresh = false
+        }
+        "settings" => mac.open_url("x-apple.systempreferences:com.apple.Wallpaper-Settings.extension")
+        _ => {}
+    }
+}
+fn walls_pictured(mut a: App, list: mac.Obj) needs { mac.Mac } {
+    mac.cache_list(a.walls.seen, list)
+    if on_walls(a) { fill_tools(mut a, true) }
+}
+
+fn fill_walls(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    if a.walls.seen == mac.NIL { a.walls.seen = mac.new_cache() }
+    if !a.walls.fresh {
+        wall_next(mut a)
+        a.walls.fresh = true
+        a.walls.looking = true
+        send(a, "wall|look|${a.walls.turn}")
+    }
+    let filter = wall_filter()
+    let kinds: Vec<(str, str, bool)> = []
+    for (v, title) in [("all", "All"), ("own", "Your pictures"), ("apple", "Apple's")] { kinds.push((title.clone(), "wall|filter|$v", v == filter)) }
+    p.bar([mac.choices(t, kinds, 300.0), mac.button(t, "wall|add|pictures", "Add pictures…"), mac.button(t, "wall|add|folder", "Add folder…")])
+    if a.walls.bad != "" {
+        p.item([mac.view_of(mac.tile("exclamationmark", "orange", 26.0), 26.0)], a.walls.bad, "", [], 0.0)
+        p.end()
+    }
+    let all = walls_shown(a)
+    let pages = (all.len() + WALL_PAGE - 1) / WALL_PAGE
+    if a.walls.page >= pages { a.walls.page = if pages > 0 { pages - 1 } else { 0 } }
+    let part: Vec<mac.Picture> = []
+    let ask: Vec<str> = []
+    for i in a.walls.page * WALL_PAGE..std.num.min(all.len(), (a.walls.page + 1) * WALL_PAGE) {
+        part.push(all[i].clone())
+        if !mac.cached(a.walls.seen, all[i].small) { ask.push(all[i].small.clone()) }
+    }
+    if !ask.is_empty() && a.walls.asked == "" {
+        a.walls.asked = "asked"
+        // Shared among a few threads, each taking the next in turn.
+        for k in 0..4 {
+            let mine: Vec<str> = []
+            for i in 0..ask.len() { if i % 4 == k { mine.push(ask[i].clone()) } }
+            if !mine.is_empty() { send(a, "wall|small|${a.walls.turn}|${std.text.join(mine, "\n")}") }
+        }
+    }
+    if all.is_empty() {
+        if a.walls.looking { p.bar([mac.spinner(), mac.status("Looking for pictures", "dim")]) } else { p.drop_here(t, "wall|add|pictures", "photo", if filter == "apple" { "None of Apple's pictures are on this Mac" } else { "Drop pictures or a folder here" }) }
+    } else { p.gallery(t, part, a.walls.seen, a.walls.used, a.walls.edit) }
+    let own = false
+    for x in all { if x.own { own = true } }
+    let under: Vec<(mac.Obj, f64, f64)> = [mac.button(t, "wall|settings", "Wallpaper settings…")]
+    if own || a.walls.edit { under.push(mac.button(t, "wall|edit", if a.walls.edit { "Done" } else { "Take out…" })) }
+    if pages > 1 {
+        let numbers: Vec<(str, str, bool)> = []
+        for i in 0..pages { numbers.push(("Page ${i + 1} of $pages", "wall|page|$i", i == a.walls.page)) }
+        under.push(mac.popup(t, numbers, 130.0))
+    }
+    p.bar(under)
+    p.row("Every display and Space", [mac.switch_(t, "toggle|$EVERY", core.settings.on(EVERY), "Every display and Space")], false)
+    if mac.walls_kept() { p.row("Go back to the wallpaper before", [mac.button(t, "wall|back", "Undo")], false) }
+    p.end()
+    let first = true
+    for i in 0..a.walls.all.sources.len() {
+        let s = a.walls.all.sources[i]
+        if !s.folder && s.there { continue }
+        if first { p.heading("Your folders") }
+        first = false
+        p.row(if s.path == "" { "A place that can't be found" } else if s.there { s.title } else { "${s.title}, not here now" }, [mac.button(t, "wall|forget|$i", "Remove")], false)
+    }
+    p.end()
+    (if a.walls.busy { "Putting it up" } else { "" }, [])
+}

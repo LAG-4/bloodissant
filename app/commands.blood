@@ -17,10 +17,12 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         }
         "box" => {
             a.tool = std.num.min(number(f[1]).to_u64(), rooms().len() - 1)
+            a.walls.fresh = false
             open_tools(mut a)
         }
         "tooltab" => {
             a.tool = number(f[1]).to_u64()
+            a.walls.fresh = false
             fill_tools(mut a, false)
         }
         "sweep" => sweep_command(mut a, f)
@@ -28,6 +30,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "brew" => brew_command(mut a, command, f)
         "news" => news_command(mut a, command, f)
         "reel" => reel_command(mut a, command, f)
+        "wall" => wall_command(mut a, command, f)
         "reveal" => mac.reveal(command[7..command.len()])
         // Return in a search field.
         "find" => if f[1] == "brew" { brew_search(mut a) }
@@ -39,6 +42,10 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
                 one = p.clone()
                 break
             } }
+            if a.tools.shown() && a.tool == room_of(WALLS) {
+                wall_command(mut a, "wall|added|$given", "wall|added|$given".split("|"))
+                return
+            }
             // Pictures and films belong on their own page, wherever they were dropped.
             if a.tools.shown() && !std.text.lower(one).ends_with(".app") && drop_reels(mut a, files) { a.tool = room_of(REELS) } else {
                 let _ = take_leave(mut a, one, "")
@@ -158,6 +165,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
+    if f[0] == "wall" { return wall_work(mac.NIL, job, f) }
     if f[0] == "media" { return reel_work(mac.NIL, job, f) }
     if f[0] == "leave" { return leave_work(mac.NIL, job, f) }
     if finder_work(f) is .Some(result) { return result }
@@ -223,7 +231,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
-    if sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

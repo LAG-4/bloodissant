@@ -115,6 +115,10 @@ word bl_stopping(void) { return stopping; }
 static volatile word reel;
 void bl_set_reel(word n) { reel = n; }
 word bl_reel(void) { return reel; }
+// The wallpaper page's search that may go on.
+static volatile word wall;
+void bl_set_wall(word n) { wall = n; }
+word bl_wall(void) { return wall; }
 // Something worked out once and kept.
 static char *kept;
 void bl_keep(const char *s) { free(kept); kept = strdup(s); }
@@ -321,3 +325,33 @@ const char *bl_login_shell(void) {
 }
 // The same address, as text.
 const char *bl_as_text(const char *p) { return p; }
+
+#include <sys/stat.h>
+#include <fts.h>
+// Every picture under a folder, with \x01 between. Hidden files, links and what is inside packages are left alone. Ends early
+// when another search has started.
+void *bl_pictures(const char *folder, word turn) {
+    static const char *kinds[] = {"heic", "jpg", "jpeg", "png", "tif", "tiff", "gif", "bmp", "webp"};
+    void *out = SEND(void *, void *, void *)(objc_getClass("NSMutableString"), SEL_("string"));
+    char *paths[] = {(char *)folder, 0};
+    FTS *f = fts_open(paths, FTS_PHYSICAL | FTS_COMFOLLOW | FTS_NOCHDIR, 0);
+    if (!f) return out;
+    void *finder = SEND(void *, void *, void *)(objc_getClass("NSWorkspace"), SEL_("sharedWorkspace"));
+    for (FTSENT *e; (e = fts_read(f));) {
+        if (bl_wall() != turn) { fts_close(f); return 0; }
+        if (e->fts_level < 1 || e->fts_info == FTS_DP) continue;
+        const char *dot = strrchr(e->fts_name, '.');
+        if (e->fts_name[0] == '.' || (e->fts_statp && e->fts_statp->st_flags & UF_HIDDEN) || (e->fts_info == FTS_D && dot && SEND(signed char, void *, void *, void *)(finder, SEL_("isFilePackageAtPath:"), text(e->fts_path)))) {
+            fts_set(f, e, FTS_SKIP);
+            continue;
+        }
+        if (e->fts_info != FTS_F || !dot) continue;
+        for (int i = 0; i < 9; i++) if (!strcasecmp(dot + 1, kinds[i])) {
+            SEND(void, void *, void *, void *)(out, SEL_("appendString:"), text(e->fts_path));
+            SEND(void, void *, void *, void *)(out, SEL_("appendString:"), text("\x01"));
+            break;
+        }
+    }
+    fts_close(f);
+    return out;
+}

@@ -1,0 +1,387 @@
+/// Wallpapers: Apple's own pictures, the person's, and putting one behind the windows.
+namespace mac
+
+pub extern service Wall {
+    fn set_turn(n: u64) -> () = "bl_set_wall";
+    fn turn() -> u64 = "bl_wall";
+    fn pictures(folder: Obj, turn: u64) -> Obj = "bl_pictures";
+    fn bookmark(r: Obj, s: Sel, options: i64, keys: Obj, from: Obj, err: u64) -> Obj = "objc_msgSend";
+    fn follow(r: Obj, s: Sel, data: Obj, options: i64, from: Obj, stale: u64, err: u64) -> Obj = "objc_msgSend";
+    fn plist(r: Obj, s: Sel, data: Obj, options: i64, format: u64, err: u64) -> Obj = "objc_msgSend";
+    fn data(r: Obj, s: Sel, plist: Obj, format: i64, options: i64, err: u64) -> Obj = "objc_msgSend";
+    fn put(r: Obj, s: Sel, url: Obj, screen: Obj, options: Obj, err: u64) -> bool = "objc_msgSend";
+    fn sort(r: Obj, s: Sel, key: Obj, up: bool, by: Sel) -> Obj = "objc_msgSend";
+    fn inside(r: core.layout.Rect, move p: Point) -> bool = "CGRectContainsPoint";
+}
+
+/// One picture. `small` is a smaller copy to show, when there is one.
+@derive(std.Json, Eq)
+pub struct Picture { pub id: str, pub path: str, pub small: str, pub title: str, pub own: bool }
+/// Something the person added: a picture or a folder. A place that can't be reached now is still listed.
+@derive(std.Json, Eq)
+pub struct Source { pub title: str, pub path: str, pub folder: bool, pub there: bool }
+@derive(std.Json, Eq)
+pub struct Gallery { pub pictures: Vec<Picture> = [], pub sources: Vec<Source> = [] }
+
+const DESKTOPS: str = "/System/Library/Desktop Pictures"
+const OWN_WALLS: str = "wallpaperOwnBookmarks"
+const HIDDEN_WALLS: str = "wallpaperExcludedOwnPaths"
+/// Remembering a place and finding it again may not ask anything or connect to a server.
+const KEEP: i64 = 1 << 11
+const FIND: i64 = 1 << 10 | 1 << 8 | 1 << 9
+
+pub fn wall_turn(n: u64) needs { Wall } { Wall.set_turn(n) }
+fn is_still(name: str) -> bool {
+    for k in ["heic", "jpg", "jpeg", "png", "tif", "tiff", "gif", "bmp", "webp"] { if std.text.lower(core.media.end_of(name)) == k { return true } }
+    false
+}
+fn stem(path: str) -> str needs { Rt } { text(Rt.o(Rt.o(ns(path), Rt.sel(c"lastPathComponent")), Rt.sel(c"stringByDeletingPathExtension"))) }
+/// Puts pictures in order of their names, the way the Finder writes them.
+fn by_name(all: Vec<Picture>, whole: bool) -> Vec<Picture> needs { Rt, Wall } {
+    let list = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
+    for i in 0..all.len() { Rt.v_o(list, Rt.sel(c"addObject:"), table([("t", ns(if whole { core.media.leaf(all[i].path) } else { all[i].title.clone() })), ("i", boxed(i.to_i64()))])) }
+    let order = [Wall.sort(Rt.cls(c"NSSortDescriptor"), Rt.sel(c"sortDescriptorWithKey:ascending:selector:"), ns("t"), true, Rt.sel(c"localizedCaseInsensitiveCompare:")), Wall.sort(Rt.cls(c"NSSortDescriptor"), Rt.sel(c"sortDescriptorWithKey:ascending:selector:"), ns("i"), true, Rt.sel(c"compare:"))]
+    let sorted = Rt.o_o(list, Rt.sel(c"sortedArrayUsingDescriptors:"), array(order.to_vec()))
+    let out: Vec<Picture> = []
+    for i in 0..count(sorted) { out.push(all[(number(field(at(sorted, i), "i")) ?? 0).to_u64()].clone()) }
+    out
+}
+/// Apple's pictures: loose ones, and those behind a .madesktop file once they are downloaded.
+fn apple_pictures(folder: str) -> Vec<Picture> needs { Rt, Dust, Wall } {
+    let out: Vec<Picture> = []
+    for n in names_in(folder) {
+        if n.starts_with(".") { continue }
+        let id = "$folder/$n"
+        let name = stem(id)
+        if is_still(n) {
+            if is_file(id) { out.push(Picture { id: id.clone(), path: id.clone(), small: id.clone(), title: name, own: false }) }
+            continue
+        }
+        if std.text.lower(core.media.end_of(n)) != "madesktop" { continue }
+        let whole = "$folder/.wallpapers/$name/$name.heic"
+        if !is_file(whole) { continue }
+        let named = word_in(plist_at(id), "thumbnailPath")
+        let usual = "$folder/.thumbnails/$name.heic"
+        out.push(Picture { id, path: whole.clone(), small: if named != "" && is_file(named) { named } else if is_file(usual) { usual } else { whole }, title: name, own: false })
+    }
+    out
+}
+/// The places the person added, as stored. Reads them away from the main thread, because a disk may have to wake up.
+fn wall_sources() -> Vec<Source> needs { Rt, Wall } {
+    let kept = Rt.o_o(prefs(), Rt.sel(c"arrayForKey:"), ns(OWN_WALLS))
+    let out: Vec<Source> = []
+    if !kept.ok() { return out }
+    for i in 0..count(kept) {
+        let u = if Rt.b_o(at(kept, i), Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSData")) { Wall.follow(Rt.cls(c"NSURL"), Rt.sel(c"URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:"), at(kept, i), FIND, NIL, 0, 0) } else { NIL }
+        if !u.ok() {
+            out.push(Source { title: "", path: "", folder: false, there: false })
+            continue
+        }
+        let path = tidy_path(text(Rt.o(u, Rt.sel(c"path"))))
+        out.push(Source { title: core.media.leaf(path), path: path.clone(), folder: if is_file(path) { !is_still(path) || names_a_folder(path) } else { Rt.b(u, Rt.sel(c"hasDirectoryPath")) }, there: is_file(path) })
+    }
+    out
+}
+fn names_a_folder(path: str) -> bool needs { Rt } { text(field(Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0), "NSFileType")) == "NSFileTypeDirectory" }
+pub fn gallery(turn: u64) -> Option<Gallery> needs { Rt, Dust, Wall } { gallery_of(DESKTOPS, wall_sources(), texts(Rt.o_o(prefs(), Rt.sel(c"arrayForKey:"), ns(HIDDEN_WALLS))), turn) }
+pub fn gallery_of(apple: str, sources: Vec<Source>, hidden: Vec<str>, turn: u64) -> Option<Gallery> needs { Rt, Dust, Wall } {
+    let own: Vec<Picture> = []
+    let seen: Set<str> = Set.new()
+    let skip: Set<str> = Set.new()
+    for h in hidden { let _ = skip.insert(h.clone()) }
+    for s in sources {
+        if !s.there { continue }
+        let found: Vec<Picture> = []
+        let paths = if s.folder {
+            let l = Wall.pictures(c_path(s.path), turn)
+            if !l.ok() { return .None }
+            let words = text(l)
+            let list: Vec<str> = []
+            for w in words.split("\u{1}") { list.push(w.clone()) }
+            list
+        } else { [s.path.clone()].to_vec() }
+        for p in paths { if p != "" && !skip.contains(p) { found.push(Picture { id: p.clone(), path: p.clone(), small: p.clone(), title: stem(p), own: true }) } }
+        for p in by_name(found, true) { if seen.insert(p.id.clone()) { own.push(p.clone()) } }
+    }
+    let all = by_name(apple_pictures(apple), false)
+    for p in own { all.push(p.clone()) }
+    .Some(Gallery { pictures: by_name(all, false), sources: sources.clone() })
+}
+/// Remembers added pictures and folders. Adding one again also shows what was taken out of it.
+pub fn add_walls(paths: Vec<str>) needs { Rt, Wall } {
+    let kept = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
+    let old = Rt.o_o(prefs(), Rt.sel(c"arrayForKey:"), ns(OWN_WALLS))
+    let known = wall_sources()
+    let fresh: Vec<str> = []
+    for p in paths { if is_file(p) && (is_still(p) || names_a_folder(p)) { fresh.push(tidy_path(p)) } }
+    for i in 0..known.len() { if !fresh.contains(known[i].path) { Rt.v_o(kept, Rt.sel(c"addObject:"), at(old, i.to_i64())) } }
+    for p in fresh {
+        let d = Wall.bookmark(file_url(p), Rt.sel(c"bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:"), KEEP, NIL, NIL, 0)
+        if d.ok() { Rt.v_o(kept, Rt.sel(c"addObject:"), d) }
+    }
+    Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), kept, ns(OWN_WALLS))
+    show_again(fresh)
+}
+fn show_again(places: Vec<str>) needs { Rt } {
+    let left: Vec<str> = []
+    for h in texts(Rt.o_o(prefs(), Rt.sel(c"arrayForKey:"), ns(HIDDEN_WALLS))) {
+        let back = false
+        for p in places { if h == p || h.starts_with("$p/") { back = true } }
+        if !back { left.push(h.clone()) }
+    }
+    save_list(HIDDEN_WALLS, left)
+}
+/// Forgets one added place, by its number in the list. The files stay.
+pub fn forget_wall(i: u64) needs { Rt, Wall } {
+    let old = Rt.o_o(prefs(), Rt.sel(c"arrayForKey:"), ns(OWN_WALLS))
+    if !old.ok() || i.to_i64() >= count(old) { return }
+    let known = wall_sources()
+    let kept = Rt.o(Rt.cls(c"NSMutableArray"), Rt.sel(c"array"))
+    for k in 0..count(old) { if k != i.to_i64() { Rt.v_o(kept, Rt.sel(c"addObject:"), at(old, k)) } }
+    Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), kept, ns(OWN_WALLS))
+    if known[i].path != "" { show_again([known[i].path.clone()]) }
+}
+
+/// Small pictures for the page, a few at a time, as a list of `key`, then a place and its picture in turn.
+pub fn look_at_walls(target: Obj, key: str, turn: u64, paths: Vec<str>, w: f64, h: f64) needs { Rt, Draw, Lab, Wall } {
+    let out: Vec<Obj> = [ns(key)]
+    for p in paths {
+        if Wall.turn() != turn { return }
+        let i = if in_cloud(p) { NIL } else { thumb(p, w, h) }
+        out.push(ns(p))
+        out.push(if i.ok() { i } else { ns("") })
+        if out.len() >= 7 {
+            on_main(target, c"pictured:", array(out))
+            out = [ns(key)]
+        }
+    }
+    if out.len() > 1 { on_main(target, c"pictured:", array(out)) }
+}
+/// The picture cut to fill a box, sharp on a Retina display.
+fn thumb(path: str, w: f64, h: f64) -> Obj needs { Rt, Draw, Lab } {
+    let from = picture_size(path)
+    let size = if from is .Some(s) { s } else { return NIL }
+    let to = core.media.Size { w: w * 2.0, h: h * 2.0 }
+    let fill = core.media.Resize { kind: "exact", width: to.w.to_i64(), height: to.h.to_i64(), exact_mode: "fill" }
+    let most = core.media.read_at(size, to, fill) ?? 640
+    let s = Lab.open(file_url(path), NIL)
+    if !s.ok() { return NIL }
+    // Cameras and Apple put a small copy inside the file. It is used when it is large enough and shows all of the picture.
+    let i = Lab.thumbnail(s, 0, table([("kCGImageSourceCreateThumbnailWithTransform", yes(true)), ("kCGImageSourceThumbnailMaxPixelSize", boxed(most))]))
+    if i.ok() {
+        let iw = Lab.wide(i).to_f64()
+        let ih = Lab.high(i).to_f64()
+        if iw < to.w * 0.9 || ih < to.h * 0.9 || std.f64.abs(iw / ih - size.w / size.h) > 0.02 {
+            Lab.release(i)
+            i = NIL
+        }
+    }
+    if !i.ok() { i = upright(s, most) }
+    Lab.release(s)
+    if !i.ok() { return NIL }
+    let space = Lab.rgb()
+    let c = Lab.canvas(0, to.w.to_u64(), to.h.to_u64(), 8, 0, space, 1)
+    Lab.release(space)
+    let (x, y, dw, dh) = core.media.drawn_at(core.media.Size { w: Lab.wide(i).to_f64(), h: Lab.high(i).to_f64() }, to, fill)
+    Lab.smooth(c, 3)
+    Lab.draw(c, x, y, dw, dh, i)
+    Lab.release(i)
+    let cut = Lab.taken(c)
+    Lab.release(c)
+    let out = Rt.o(Draw.pictured(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithCGImage:size:"), cut, w, h), Rt.sel(c"autorelease"))
+    Lab.release(cut)
+    out
+}
+
+/// Whether a file is still in iCloud. Reading it would fetch all of it.
+fn in_cloud(path: str) -> bool needs { Rt } {
+    let v = Rt.o_oe(file_url(path), Rt.sel(c"resourceValuesForKeys:error:"), array([ns("NSURLIsUbiquitousItemKey"), ns("NSURLUbiquitousItemDownloadingStatusKey")]), 0)
+    (number(field(v, "NSURLIsUbiquitousItemKey")) ?? 0) == 1 && text(field(v, "NSURLUbiquitousItemDownloadingStatusKey")) != "NSURLUbiquitousItemDownloadingStatusCurrent"
+}
+/// Fetches a file from iCloud when it has to, for at most a minute.
+pub fn bring_down(path: str, turn: u64) -> bool needs { Rt, Wall, Ev } {
+    if !in_cloud(path) { return is_file(path) }
+    if !Rt.b_oe(files(), Rt.sel(c"startDownloadingUbiquitousItemAtURL:error:"), file_url(path), 0) { return false }
+    for _ in 0..240 {
+        if Wall.turn() != turn { return false }
+        if !in_cloud(path) { return true }
+        let _ = Ev.usleep(250000)
+    }
+    false
+}
+/// The displays to change: all, or the one the pointer is on.
+fn wall_screens(every: bool) -> Vec<Obj> needs { Rt, Win, Wall } {
+    let all = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    let out: Vec<Obj> = []
+    let p = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    for i in 0..count(all) { if every || Wall.inside(Win.rect(at(all, i), Rt.sel(c"frame")), p) { out.push(at(all, i)) } }
+    if out.is_empty() && count(all) > 0 { out.push(at(all, 0)) }
+    out
+}
+/// macOS ignores the same picture twice, so it is taken away first. Says whether that was needed; the new one goes up a moment later.
+pub fn clear_wall(path: str, every: bool) -> bool needs { Rt, Win, Wall } {
+    let some = false
+    for s in wall_screens(every) {
+        let now = Rt.o_o(workspace(), Rt.sel(c"desktopImageURLForScreen:"), s)
+        if now.ok() && tidy_path(text(Rt.o(now, Rt.sel(c"path")))) == path && Wall.put(workspace(), Rt.sel(c"setDesktopImageURL:forScreen:options:error:"), file_url(""), s, table([]), 0) { some = true }
+    }
+    some
+}
+/// Fills the displays with a picture, on the Space that is open.
+pub fn put_wall(path: str, every: bool) -> bool needs { Rt, Win, Wall } {
+    let ok = true
+    for s in wall_screens(every) { if !Wall.put(workspace(), Rt.sel(c"setDesktopImageURL:forScreen:options:error:"), file_url(path), s, table([("NSWorkspaceDesktopImageScalingKey", boxed(3)), ("NSWorkspaceDesktopImageAllowClippingKey", yes(true))]), 0) { ok = false } }
+    ok
+}
+
+fn wall_index() -> str needs { Rt } { "${home()}/Library/Application Support/com.apple.wallpaper/Store/Index.plist" }
+fn wall_before() -> str needs { Rt } { "${support_folder("Wallpaper")}/Before.plist" }
+/// Keeps what macOS has now, so it can be put back.
+pub fn keep_walls() -> bool needs { Rt } {
+    let d = Rt.o_o(Rt.cls(c"NSData"), Rt.sel(c"dataWithContentsOfFile:"), ns(wall_index()))
+    d.ok() && Rt.b_oie(d, Rt.sel(c"writeToFile:options:error:"), ns(wall_before()), 1, 0)
+}
+pub fn walls_kept() -> bool needs { Rt } { is_file(wall_before()) }
+pub fn walls_back() -> bool needs { Rt } {
+    let d = Rt.o_o(Rt.cls(c"NSData"), Rt.sel(c"dataWithContentsOfFile:"), ns(wall_before()))
+    if !d.ok() || !Rt.b_oie(d, Rt.sel(c"writeToFile:options:error:"), ns(wall_index()), 1, 0) { return false }
+    delete_file(wall_before())
+    let _ = run("/usr/bin/killall", ["WallpaperAgent"])
+    true
+}
+/// Puts a picture on every Space. macOS has no call for that, so its own list is changed and read again.
+pub fn put_everywhere(path: str, turn: u64) -> bool needs { Rt, Wall } {
+    if !change_index(wall_index(), wall_index(), path, turn) { return false }
+    let _ = run("/usr/bin/killall", ["WallpaperAgent"])
+    true
+}
+/// False when the list isn't laid out in a way known here. Then nothing is written.
+pub fn change_index(from: str, to: str, path: str, turn: u64) -> bool needs { Rt, Wall } {
+    let d = Rt.o_o(Rt.cls(c"NSData"), Rt.sel(c"dataWithContentsOfFile:"), ns(from))
+    if !d.ok() || !is_file(path) { return false }
+    let plists = Rt.cls(c"NSPropertyListSerialization")
+    let root = Wall.plist(plists, Rt.sel(c"propertyListWithData:options:format:error:"), d, 1, 0, 0)
+    if !is_table(root) || !change_all(root, wall_slot(path)) || Wall.turn() != turn { return false }
+    let out = Wall.data(plists, Rt.sel(c"dataWithPropertyList:format:options:error:"), root, 200, 0, 0)
+    out.ok() && Rt.b_oie(out, Rt.sel(c"writeToFile:options:error:"), ns(to), 1, 0)
+}
+fn is_table(o: Obj) -> bool needs { Rt } { o.ok() && Rt.b_o(o, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSDictionary")) }
+fn packed(o: Obj) -> Obj needs { Rt, Wall } { Wall.data(Rt.cls(c"NSPropertyListSerialization"), Rt.sel(c"dataWithPropertyList:format:options:error:"), o, 200, 0, 0) }
+fn wall_slot(path: str) -> Obj needs { Rt, Wall } {
+    let picture = packed(table([("type", ns("imageFile")), ("url", table([("relative", Rt.o(file_url(path), Rt.sel(c"absoluteString")))]))]))
+    // Fill the screen, which macOS calls Crop.
+    let fill = packed(table([("values", table([("placement", table([("picker", table([("_0", table([("id", ns("Crop"))]))]))]))]))]))
+    let now = Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date"))
+    let choice = table([("Provider", ns("com.apple.wallpaper.choice.image")), ("Files", array([])), ("Configuration", picture)])
+    table([("Content", table([("Choices", array([choice])), ("Shuffle", ns("$$null")), ("EncodedOptionValues", fill)])), ("LastSet", now), ("LastUse", now)])
+}
+fn change_all(root: Obj, slot: Obj) -> bool needs { Rt } {
+    if !change_slot(field(root, "AllSpacesAndDisplays"), slot) || !change_each(field(root, "Displays"), slot) { return false }
+    let spaces = field(root, "Spaces")
+    if spaces.ok() {
+        if !is_table(spaces) { return false }
+        for k in texts(Rt.o(spaces, Rt.sel(c"allKeys"))) {
+            let s = field(spaces, k)
+            if !is_table(s) || field(s, "Default").ok() && !change_slot(field(s, "Default"), slot) || !change_each(field(s, "Displays"), slot) { return false }
+        }
+    }
+    let usual = field(root, "SystemDefault")
+    !usual.ok() || change_slot(usual, slot)
+}
+fn change_each(all: Obj, slot: Obj) -> bool needs { Rt } {
+    if !all.ok() { return true }
+    if !is_table(all) { return false }
+    for k in texts(Rt.o(all, Rt.sel(c"allKeys"))) { if !change_slot(field(all, k), slot) { return false } }
+    true
+}
+/// A desktop that shares its picture with the screen saver keeps both under "Linked", any other its own under "Desktop".
+fn change_slot(d: Obj, slot: Obj) -> bool needs { Rt } {
+    if !is_table(d) { return false }
+    let kind = field(d, "Type")
+    let named = kind.ok() && Rt.b_o(kind, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString"))
+    let word = if named { text(kind) } else { "" }
+    let linked = field(d, "Linked")
+    if word == "linked" {
+        if linked.ok() && !is_table(linked) { return false }
+        Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), slot, ns("Linked"))
+        Rt.v_o(d, Rt.sel(c"removeObjectForKey:"), ns("Desktop"))
+        return true
+    }
+    if !(word == "individual" || is_table(field(d, "Desktop"))) && (!named || is_table(linked)) { return false }
+    Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), slot, ns("Desktop"))
+    true
+}
+
+/// Pictures in rows of three. Each is a button; the one in use has a ring, and `edit` puts a cross on those that can be taken out.
+pub fn Page.gallery(mut p: Page, target: Obj, all: Vec<Picture>, seen: Obj, used: str, edit: bool) needs { Rt, Draw, Win } {
+    p.end()
+    let i: u64 = 0
+    for x in all {
+        let left = EDGE + (i % 3).to_f64() * (WALL_W + WALL_GAP)
+        let top = p.y + (i / 3).to_f64() * (WALL_H + WALL_GAP)
+        i += 1
+        let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+        Rt.v_b(b, Rt.sel(c"setBordered:"), false)
+        Rt.v_o(b, Rt.sel(c"setTitle:"), ns(""))
+        let image = Rt.o_o(seen, Rt.sel(c"objectForKey:"), ns(x.small))
+        if image.ok() { Rt.v_o(b, Rt.sel(c"setImage:"), image) }
+        Rt.v_i(b, Rt.sel(c"setImagePosition:"), 1)
+        Rt.v_o(b, Rt.sel(c"setToolTip:"), ns(x.title))
+        Rt.v_o(b, Rt.sel(c"setAccessibilityLabel:"), ns(x.title))
+        Rt.v_b(b, Rt.sel(c"setWantsLayer:"), true)
+        let l = Rt.o(b, Rt.sel(c"layer"))
+        Rt.v_f(l, Rt.sel(c"setCornerRadius:"), 8.0)
+        Rt.v_b(l, Rt.sel(c"setMasksToBounds:"), true)
+        Rt.v_o(l, Rt.sel(c"setBackgroundColor:"), Rt.o(color("card"), Rt.sel(c"CGColor")))
+        if used == x.path {
+            Rt.v_f(l, Rt.sel(c"setBorderWidth:"), 3.0)
+            Rt.v_o(l, Rt.sel(c"setBorderColor:"), Rt.o(color("accent"), Rt.sel(c"CGColor")))
+        }
+        if edit { Rt.v_b(b, Rt.sel(c"setEnabled:"), false) }
+        send_to(b, target, "wall|use|${x.path}")
+        place(p, b, left, top, WALL_W, WALL_H)
+        if edit && x.own {
+            let c = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+            Rt.v_b(c, Rt.sel(c"setBordered:"), false)
+            Rt.v_o(c, Rt.sel(c"setTitle:"), ns(""))
+            Rt.v_o(c, Rt.sel(c"setImage:"), tile("xmark", "red", 22.0))
+            Rt.v_i(c, Rt.sel(c"setImagePosition:"), 1)
+            Rt.v_o(c, Rt.sel(c"setAccessibilityLabel:"), ns("Take out ${x.title}"))
+            send_to(c, target, "wall|hide|${x.path}")
+            place(p, c, left + WALL_W - 28.0, top + 6.0, 22.0, 22.0)
+        }
+    }
+    p.y += ((i + 2) / 3).to_f64() * (WALL_H + WALL_GAP) + 8.0
+}
+pub const WALL_W: f64 = 160.0
+pub const WALL_H: f64 = 100.0
+const WALL_GAP: f64 = 10.0
+/// Pictures kept by the place they came from. macOS lets go of them when memory runs short.
+pub fn new_cache() -> Obj needs { Rt } {
+    let c = Rt.o(alloc(Rt.cls(c"NSCache")), Rt.sel(c"init"))
+    Rt.v_i(c, Rt.sel(c"setCountLimit:"), 400)
+    c
+}
+pub fn cached(c: Obj, key: str) -> bool needs { Rt } { Rt.o_o(c, Rt.sel(c"objectForKey:"), ns(key)).ok() }
+/// Puts the pictures of a list of places and pictures in the cache.
+pub fn cache_list(c: Obj, list: Obj) needs { Rt } {
+    let i: i64 = 1
+    while i + 1 < count(list) {
+        if !Rt.b_o(at(list, i + 1), Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) { Rt.v_oo(c, Rt.sel(c"setObject:forKey:"), at(list, i + 1), at(list, i)) }
+        i += 2
+    }
+}
+pub fn choose_walls(folder: bool) -> Vec<str> needs { Rt } {
+    let p = Rt.o(Rt.cls(c"NSOpenPanel"), Rt.sel(c"openPanel"))
+    Rt.v_b(p, Rt.sel(c"setCanChooseFiles:"), !folder)
+    Rt.v_b(p, Rt.sel(c"setCanChooseDirectories:"), folder)
+    Rt.v_b(p, Rt.sel(c"setAllowsMultipleSelection:"), true)
+    if !folder { Rt.v_o(p, Rt.sel(c"setAllowedFileTypes:"), array([ns("public.image")])) }
+    Rt.v_o(p, Rt.sel(c"setPrompt:"), ns("Add"))
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    if Rt.i(p, Rt.sel(c"runModal")) != 1 { return [] }
+    let all = Rt.o(p, Rt.sel(c"URLs"))
+    let out: Vec<str> = []
+    for i in 0..count(all) { out.push(text(Rt.o(at(all, i), Rt.sel(c"path")))) }
+    out
+}

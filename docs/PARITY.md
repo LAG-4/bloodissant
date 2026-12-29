@@ -74,6 +74,9 @@ the text read from a page are the same to the byte. Films have the same codec, s
 varies a little between runs. A batch of 24 photos of 12 megapixels takes 0.5 s here and 1.6 s there, because four are worked on
 at once, and gives the same 24 files.
 
+`./oracle/walls.sh` compares the wallpaper page: the same 13 Apple pictures and the same ones in an added folder, in the same
+order. It also lets both change 400 made-up copies of macOS's wallpaper list: 119 changed, 281 refused by both, 0 differ.
+
 `./oracle/news.sh` lets both check this Mac for newer versions: 11 updates listed, 0 lines differ, 2.9 to 3.6 s against 2.1
 to 2.2 s here. An update was only carried through with the stand-in.
 
