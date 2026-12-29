@@ -1,0 +1,111 @@
+/// Filters for worn hardware: a mouse button that clicks twice, a key that types twice.
+namespace core.debounce
+
+pub const CLICK_MS: i64 = 25
+pub const KEY_MS: i64 = 5
+const STALE_NS: u64 = 5000000000
+
+/// Out-of-range settings fall back to the default instead of being clamped.
+pub fn click_ms(n: i64) -> i64 { if n >= 5 && n <= 100 { n } else { CLICK_MS } }
+pub fn key_ms(n: i64) -> i64 { if n >= 0 && n <= 500 { n } else { KEY_MS } }
+fn ns(ms: i64) -> u64 { std.num.max(ms, 0).to_u64() * 1000000 }
+fn within(now: u64, since: Option<u64>, window: u64) -> bool {
+    if since is .Some(t) { now >= t && now - t < window } else { false }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Press { Down, Drag, Up }
+
+@derive(Copy)
+struct Button { accepted: bool = false, dropped: bool = false, up: Option<u64> = .None, last: u64 = 0 }
+
+/// Left, right and middle. Other buttons belong to other features.
+@derive(Copy)
+pub struct Clicks { buttons: [Button; 3] = [Button {}; 3] }
+
+/// Whether to swallow the event. A swallowed press also swallows its drags and its release, so no app sees
+/// half a click.
+pub fn Clicks.drop(mut c: Clicks, button: i64, press: Press, at: u64, ms: i64) -> bool {
+    if button < 0 || button > 2 { return false }
+    let i = button.to_u64()
+    let b = c.buttons[i]
+    if at < b.last { b = Button {} }
+    b.last = at
+    let hide = match press {
+        .Down => {
+            if b.accepted || b.dropped {
+                true
+            } else if within(at, b.up, ns(ms)) {
+                b.dropped = true
+                true
+            } else {
+                b.accepted = true
+                false
+            }
+        }
+        .Drag => b.dropped
+        .Up => {
+            let was = b.dropped
+            if was {
+                b.dropped = false
+            } else if b.accepted {
+                b.accepted = false
+                b.up = .Some(at)
+            }
+            was
+        }
+    }
+    c.buttons[i] = b
+    hide
+}
+
+@derive(Copy)
+struct Key { down: bool = false, press: Option<u64> = .None, up: Option<u64> = .None, last: Option<u64> = .None }
+
+/// Virtual key codes fit in 7 bits; anything else passes unfiltered.
+pub const KEYS: i64 = 128
+pub struct Keyboard { keys: [Key; 128] = [Key {}; 128], recent: i64 = -1 }
+
+/// Whether to swallow a key press. Releases always pass, so no key can stick.
+pub fn Keyboard.drop(mut k: Keyboard, code: i64, repeat: bool, down: bool, at: u64, ms: i64) -> bool {
+    if code < 0 || code >= KEYS { return false }
+    let i = code.to_u64()
+    let s = k.keys[i]
+    if s.last is .Some(t) && (at < t || at - t > STALE_NS) {
+        s = Key {}
+        if k.recent == code { k.recent = -1 }
+    }
+    s.last = .Some(at)
+    let hide = false
+    if !down {
+        if s.down {
+            s.down = false
+            s.up = .Some(at)
+        }
+    } else if repeat {
+        s.down = true
+    } else if ms > 0 && ((s.down && within(at, s.press, ns(ms))) || (k.recent == code && within(at, s.up, ns(ms)))) {
+        // Another key in between means the second press was typed.
+        hide = true
+    } else {
+        s.down = true
+        s.press = .Some(at)
+        k.recent = code
+    }
+    k.keys[i] = s
+    hide
+}
+
+/// Per-key windows from "code:ms,code:ms"; every other key gets `all`.
+pub fn windows(all: i64, raw: str) -> [i16; 128] {
+    let out: [i16; 128] = [key_ms(all).to_i16(); 128]
+    for part in raw.split(",") {
+        let pair = part.split(":")
+        if pair.len() != 2 { continue }
+        let code = std.num.parse_i64(pair[0]) ?? -1
+        if code < 0 || code >= KEYS { continue }
+        let ms: Option<i64> = try std.num.parse_i64(pair[1])
+        if ms is .Some(n) { out[code.to_u64()] = key_ms(n).to_i16() }
+    }
+    out
+}

@@ -3,10 +3,23 @@
 # Usage: VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh [CASES]
 set -euo pipefail
 cd "$(dirname "$0")/.."
-src="${VORSSAINT:-../vorssaint-utils}/Sources/Vorssaint"
+src="${VORSSAINT:-../vorssaint-utils}/Sources/Vorssaint/Services"
 blood="${BLOOD:-blood}"
+cases="${1:-200000}"
 mkdir -p build/oracle
-swiftc -O oracle/scroll/main.swift "$src"/Services/{ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift -o build/oracle/scroll
-build/oracle/scroll "${1:-200000}" > build/oracle/scroll.txt
+
+# The areas don't depend on each other, so they compile at the same time.
+swiftc -O oracle/scroll/main.swift "$src"/{ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift -o build/oracle/scroll &
+scroll=$!
+swiftc -O oracle/debounce/main.swift "$src"/MouseClickDebounce/MouseClickDebounceSupport.swift "$src"/KeyboardDebounce/KeyboardDebounceSupport.swift -o build/oracle/debounce &
+debounce=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
-build/oracle/parity scroll build/oracle/scroll.txt
+wait $scroll
+wait $debounce
+
+failed=0
+for area in scroll debounce; do
+    build/oracle/$area "$cases" > build/oracle/$area.txt
+    build/oracle/parity $area build/oracle/$area.txt || failed=1
+done
+exit $failed

@@ -1,0 +1,32 @@
+namespace core.debounce
+
+fn t(ms: u64) -> u64 { 1000000000 + ms * 1000000 }
+
+test "a bounced click disappears whole, drag and release included" {
+    let c = Clicks {}
+    assert !c.drop(0, .Down, t(0), 25) && !c.drop(0, .Up, t(50), 25)
+    assert c.drop(0, .Down, t(60), 25) && c.drop(0, .Drag, t(61), 25) && c.drop(0, .Up, t(62), 25)
+    assert !c.drop(0, .Down, t(80), 25) && !c.drop(0, .Up, t(90), 25)
+    assert !c.drop(1, .Down, t(91), 25)
+    assert !c.drop(4, .Down, t(91), 25)
+}
+
+test "an unmatched release passes" {
+    let c = Clicks {}
+    assert !c.drop(0, .Up, t(0), 25)
+}
+
+test "chatter is dropped but a fast double letter with a key between is typed" {
+    let k = Keyboard {}
+    assert !k.drop(0, false, true, t(0), 20) && !k.drop(0, false, false, t(30), 20)
+    assert k.drop(0, false, true, t(40), 20)
+    assert !k.drop(0, false, false, t(45), 20)
+    assert !k.drop(1, false, true, t(46), 20)
+    assert !k.drop(0, false, true, t(48), 20)
+    assert !k.drop(0, true, true, t(49), 20)
+}
+
+test "per-key windows override the global one and ignore nonsense" {
+    let w = windows(9000, "0:0,49:80,bad,300:4,2:x,3:501")
+    assert w[0] == 0 && w[49] == 80 && w[1] == 5 && w[2] == 5 && w[3] == 5
+}
