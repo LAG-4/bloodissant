@@ -1,8 +1,9 @@
-/// `mac`: raw AppKit, CoreGraphics and libSystem bindings. Every unsafe call in the port lives here.
+/// `mac`: AppKit, CoreGraphics and libSystem. Every call into C and every callback from it lives here.
 Package {
     name: "mac"
+    deps: [Dep { name: "core" }]
     ffi: Ffi {
-        symbols: ["objc_*", "class_*", "sel_registerName", "vb_*", "@indirect"]
+        symbols: ["objc_*", "class_*", "sel_registerName", "CF*", "CG*", "AX*", "mach_*", "pthread_*", "bl_*", "usleep", "@indirect"]
         macos: Link { frameworks: ["AppKit", "CoreGraphics", "ApplicationServices", "CoreFoundation"] }
     }
 }

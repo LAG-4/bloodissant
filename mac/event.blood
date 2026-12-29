@@ -1,0 +1,316 @@
+/// Event taps and scroll events.
+namespace mac
+
+@derive(Copy) @repr(C)
+pub struct Point { pub x: f64, pub y: f64 }
+@derive(Copy) @repr(C)
+pub struct MachTimebase { pub numer: u32, pub denom: u32 }
+
+pub extern service Ev {
+    fn trusted() -> bool = "AXIsProcessTrusted";
+    fn trusted_with(options: Obj) -> bool = "AXIsProcessTrustedWithOptions";
+    fn tap_create(place: u32, at: u32, options: u32, mask: u64, cb: std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>, user: u64) -> Obj = "CGEventTapCreate";
+    fn tap_enable(tap: Obj, on: bool) -> () = "CGEventTapEnable";
+    fn get_i(e: Obj, field: u32) -> i64 = "CGEventGetIntegerValueField";
+    fn set_i(e: Obj, field: u32, v: i64) -> () = "CGEventSetIntegerValueField";
+    fn get_f(e: Obj, field: u32) -> f64 = "CGEventGetDoubleValueField";
+    fn set_f(e: Obj, field: u32, v: f64) -> () = "CGEventSetDoubleValueField";
+    fn flags(e: Obj) -> u64 = "CGEventGetFlags";
+    fn set_flags(e: Obj, f: u64) -> () = "CGEventSetFlags";
+    fn stamp(e: Obj) -> u64 = "CGEventGetTimestamp";
+    fn location(e: Obj) -> Point = "CGEventGetLocation";
+    fn set_location(e: Obj, move p: Point) -> () = "CGEventSetLocation";
+    fn create(source: Obj) -> Obj = "CGEventCreate";
+    fn set_type(e: Obj, t: u32) -> () = "CGEventSetType";
+    fn post(place: u32, e: Obj) -> () = "CGEventPost";
+    fn port_source(alloc: Obj, port: Obj, order: i64) -> Obj = "CFMachPortCreateRunLoopSource";
+    fn port_invalidate(port: Obj) -> () = "CFMachPortInvalidate";
+    fn loop_current() -> Obj = "CFRunLoopGetCurrent";
+    fn loop_add(l: Obj, source: Obj, mode: Obj) -> () = "CFRunLoopAddSource";
+    fn loop_run(mode: Obj, seconds: f64, once: bool) -> i32 = "CFRunLoopRunInMode";
+    fn string(alloc: Obj, s: std.ffi.CStr, encoding: u32) -> Obj = "CFStringCreateWithCString";
+    fn usleep(us: u32) -> i32 = "usleep";
+    fn loop_stop(l: Obj) -> () = "CFRunLoopStop";
+    fn release(o: Obj) -> () = "CFRelease";
+    fn ticks() -> u64 = "mach_absolute_time";
+    fn timebase(mut t: MachTimebase) -> i32 = "mach_timebase_info";
+    fn thread(mut id: u64, attr: u64, f: std.ffi.CFn<fn(u64) -> u64>, arg: u64) -> i32 = "pthread_create";
+    fn join(id: u64, out: u64) -> i32 = "pthread_join";
+    @c_symbol("bl_wheel_tap") fn wheel_tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    @c_symbol("bl_wheel_hid") fn wheel_hid() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    @c_symbol("bl_wheel_thread") fn wheel_thread() -> std.ffi.CFn<fn(u64) -> u64>;
+}
+
+pub const SCROLL: u32 = 22
+pub const FLAGS_CHANGED: u32 = 12
+const OFF_TIMEOUT: u32 = 0xFFFFFFFE
+const OFF_USER: u32 = 0xFFFFFFFF
+const STAGE_HID: u32 = 0
+const STAGE_SESSION: u32 = 1
+const STAGE_ANNOTATED: u32 = 2
+
+const F_LINE: u32 = 11
+const F_FIXED: u32 = 93
+const F_POINT: u32 = 96
+const F_CONTINUOUS: u32 = 88
+const F_PHASE: u32 = 99
+const F_COUNT: u32 = 100
+const F_MOMENTUM: u32 = 123
+const F_SOURCE_PID: u32 = 41
+const F_TAG: u32 = 42
+
+fn read_axis(e: Obj, i: u32) -> core.wheel.Axis needs { Ev } {
+    core.wheel.Axis { line: Ev.get_i(e, F_LINE + i), point: Ev.get_i(e, F_POINT + i), fixed: Ev.get_f(e, F_FIXED + i) }
+}
+pub fn read_wheel(e: Obj) -> core.wheel.Wheel needs { Ev } {
+    core.wheel.Wheel {
+        v: read_axis(e, 0), h: read_axis(e, 1), flags: Ev.flags(e), continuous: Ev.get_i(e, F_CONTINUOUS) != 0
+        momentum: Ev.get_i(e, F_MOMENTUM), phase: Ev.get_i(e, F_PHASE), count: Ev.get_i(e, F_COUNT), tag: Ev.get_i(e, F_TAG)
+    }
+}
+
+/// Line counts first: writing one makes macOS re-derive that axis's other two fields.
+pub fn write_wheel(e: Obj, was: core.wheel.Wheel, now: core.wheel.Wheel) needs { Ev } {
+    if now.v != was.v { Ev.set_i(e, F_LINE, now.v.line) }
+    if now.h != was.h { Ev.set_i(e, F_LINE + 1, now.h.line) }
+    if now.v != was.v && now.v.exact { write_exact(e, 0, now.v) }
+    if now.h != was.h && now.h.exact { write_exact(e, 1, now.h) }
+    if now.flags != was.flags { Ev.set_flags(e, now.flags) }
+    if now.tag != was.tag { Ev.set_i(e, F_TAG, now.tag) }
+}
+fn write_exact(e: Obj, i: u32, a: core.wheel.Axis) needs { Ev } {
+    Ev.set_i(e, F_POINT + i, a.point)
+    Ev.set_f(e, F_FIXED + i, a.fixed)
+}
+
+/// Everything the input thread owns. The main thread reaches it only through `prefs`.
+pub linear struct WheelTap {
+    prefs: std.sync.Shared<std.sync.Atomic<u64>>
+    carry: core.wheel.Carry
+    pinch: core.wheel.Pinch
+    ledger: core.stamp.Ledger
+    base: core.stamp.Timebase
+    /// Time of the last event with a gesture phase; 0 when there was none.
+    gesture_ns: u64
+    hid: Obj
+    tap: Obj
+}
+
+/// The main thread's side of a running tap. `link` is the thread's run loop once it is up, `FAILED` if macOS
+/// refused the tap and `DONE` once everything has been handed back.
+pub linear struct WheelHandle { prefs: std.sync.Shared<std.sync.Atomic<u64>>, link: std.sync.Shared<std.sync.Atomic<u64>>, thread: u64 }
+linear struct WheelStart { prefs: std.sync.Shared<std.sync.Atomic<u64>>, link: std.sync.Shared<std.sync.Atomic<u64>> }
+
+const FAILED: u64 = 1
+const DONE: u64 = 2
+/// Set beside the packed settings to end the thread.
+const STOP: u64 = 0x8000000000000000
+
+pub fn timebase() -> core.stamp.Timebase needs { Ev } {
+    let t = MachTimebase { numer: 1, denom: 1 }
+    let _ = Ev.timebase(mut t)
+    core.stamp.Timebase { numer: t.numer.to_u64(), denom: t.denom.to_u64() }
+}
+
+fn post_pinch(phase: i64, amount: f64, p: core.wheel.Pinch) needs { Ev } {
+    let e = Ev.create(NIL)
+    if !e.ok() { return }
+    Ev.set_location(e, Point { x: p.x, y: p.y })
+    Ev.set_type(e, 29)
+    Ev.set_i(e, 110, 8)
+    Ev.set_i(e, 132, phase)
+    Ev.set_f(e, 113, amount)
+    Ev.post(STAGE_SESSION, e)
+    Ev.release(e)
+}
+
+/// One event at the annotated stage. Returns whether to deliver it.
+pub fn on_wheel(mut t: WheelTap, e: Obj) -> bool needs { Ev } {
+    let ns = core.stamp.nanos(Ev.stamp(e), Ev.ticks(), t.base)
+    let source = Ev.get_i(e, F_SOURCE_PID)
+    if !t.ledger.passed(ns, source) { return true }
+    let was = read_wheel(e)
+    if was.tag == core.wheel.SYNTHETIC_TAG { return true }
+    let since: Option<f64> = if t.gesture_ns == 0 || ns < t.gesture_ns { .None } else { .Some((ns - t.gesture_ns).to_f64() / 1e9) }
+    if was.momentum != 0 || was.phase != 0 { t.gesture_ns = ns }
+    if !core.wheel.is_mouse(was, since) { return true }
+    let prefs = core.wheel.Prefs.unpack(t.prefs.with { a => a.load(.Acquire) })
+    let now = was
+    match core.wheel.apply(mut now, prefs, core.wheel.Spot {}, mut t.carry) {
+        .Drop => false
+        .Zoom { delta, key } => {
+            let at = Ev.location(e)
+            let old = t.pinch
+            let step = t.pinch.at(key, at.x, at.y)
+            if step.ends { post_pinch(4, 0.0, old) }
+            if step.begins { post_pinch(1, 0.0, t.pinch) }
+            post_pinch(2, delta * 0.005, t.pinch)
+            false
+        }
+        .Pass => {
+            write_wheel(e, was, now)
+            true
+        }
+    }
+}
+
+@c_fn("bl_wheel_tap")
+pub fn wheel_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Ev } {
+        let t = std.hot.box_take<WheelTap>(user)
+        let keep = true
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            if t.tap.ok() { Ev.tap_enable(t.tap, true) }
+            if t.hid.ok() { Ev.tap_enable(t.hid, true) }
+        } else if kind == FLAGS_CHANGED {
+            let held = if t.pinch.key is .Some(k) { k.alone(Ev.flags(e)) } else { true }
+            if !held && t.pinch.end() { post_pinch(4, 0.0, t.pinch) }
+        } else if kind == SCROLL {
+            keep = on_wheel(mut t, e)
+        }
+        std.hot.box_put<WheelTap>(user, move t)
+        if keep { e } else { NIL }
+    }
+}
+
+/// Notes what came in at the hardware stage. An active tap, so the note is always there before the event
+/// reaches `wheel_tap`. Same thread as that one.
+@c_fn("bl_wheel_hid")
+pub fn wheel_hid(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Ev } {
+        if kind == SCROLL {
+            let t = std.hot.box_take<WheelTap>(user)
+            t.ledger.note(core.stamp.nanos(Ev.stamp(e), Ev.ticks(), t.base))
+            std.hot.box_put<WheelTap>(user, move t)
+        } else if kind == OFF_TIMEOUT || kind == OFF_USER {
+            let t = std.hot.box_take<WheelTap>(user)
+            if t.hid.ok() { Ev.tap_enable(t.hid, true) }
+            std.hot.box_put<WheelTap>(user, move t)
+        }
+        e
+    }
+}
+
+fn peek(s: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { s.with { a => a.load(.Acquire) } }
+
+fn attach(port: Obj, l: Obj, mode: Obj) needs { Ev } {
+    let source = Ev.port_source(NIL, port, 0)
+    if source.ok() {
+        Ev.loop_add(l, source, mode)
+        Ev.release(source)
+    }
+    Ev.tap_enable(port, true)
+}
+fn detach(port: Obj) needs { Ev } {
+    if !port.ok() { return }
+    Ev.tap_enable(port, false)
+    Ev.port_invalidate(port)
+    Ev.release(port)
+}
+
+pub fn wheel_state(move prefs: std.sync.Shared<std.sync.Atomic<u64>>) -> WheelTap needs { Ev } {
+    WheelTap { prefs: move prefs, carry: core.wheel.Carry {}, pinch: core.wheel.Pinch {}, ledger: core.stamp.Ledger {}, base: timebase(), gesture_ns: 0, hid: NIL, tap: NIL }
+}
+pub fn wheel_state_free(move t: WheelTap) {
+    let WheelTap { prefs, .. } = move t
+    std.sync.Shared.release_atomic(move prefs)
+}
+
+@c_fn("bl_wheel_thread")
+pub fn wheel_thread(arg: u64) -> u64 {
+    provide { Ev } {
+        let WheelStart { prefs, link } = std.hot.box_into_inner<WheelStart>(arg)
+        let stop = prefs.share()
+        let user: u64 = match std.hot.try_box_new_shared<WheelTap>(wheel_state(move prefs)) {
+            .Ok(id) => id
+            .Err(t) => {
+                wheel_state_free(move t)
+                link.with { a => a.store(FAILED, .Release) }
+                std.sync.Shared.release_atomic(move stop)
+                std.sync.Shared.release_atomic(move link)
+                return 0
+            }
+        }
+        let mode = Ev.string(NIL, c"kCFRunLoopDefaultMode", 0x08000100)
+        let l = Ev.loop_current()
+        let scroll: u64 = 1 << SCROLL.to_u64()
+        let tap = Ev.tap_create(STAGE_ANNOTATED, 1, 0, scroll | 1 << FLAGS_CHANGED.to_u64(), Ev.wheel_tap(), user)
+        if tap.ok() {
+            // Without this one remote scrolling counts as local; the wheel features still work.
+            let hid = Ev.tap_create(STAGE_HID, 1, 0, scroll, Ev.wheel_hid(), user)
+            let t = std.hot.box_take<WheelTap>(user)
+            t.tap = tap
+            t.hid = hid
+            t.ledger.watching = hid.ok()
+            std.hot.box_put<WheelTap>(user, move t)
+            if hid.ok() { attach(hid, l, mode) }
+            attach(tap, l, mode)
+            link.with { a => a.store(l.raw, .Release) }
+            while (peek(stop) & STOP) == 0 { let _ = Ev.loop_run(mode, 1e9, false) }
+            detach(tap)
+            detach(hid)
+        }
+        let t = std.hot.box_into_inner<WheelTap>(user)
+        if t.pinch.end() { post_pinch(4, 0.0, t.pinch) }
+        wheel_state_free(move t)
+        Ev.release(mode)
+        link.with { a => a.store(if tap.ok() { DONE } else { FAILED }, .Release) }
+        std.sync.Shared.release_atomic(move stop)
+        std.sync.Shared.release_atomic(move link)
+        0
+    }
+}
+
+/// Starts the wheel taps on their own thread, so scrolling never waits for the interface. `.None` when macOS
+/// refuses, which is what happens without Accessibility.
+pub fn wheel_start(p: core.wheel.Prefs) -> Option<WheelHandle> needs { Ev } {
+    let prefs = std.sync.Shared.new_atomic<u64>(p.pack())
+    let link = std.sync.Shared.new_atomic<u64>(0)
+    let arg: u64 = match std.hot.try_box_new_shared<WheelStart>(WheelStart { prefs: prefs.share(), link: link.share() }) {
+        .Ok(id) => id
+        .Err(w) => {
+            let WheelStart { prefs: p2, link: l2 } = move w
+            std.sync.Shared.release_atomic(move p2)
+            std.sync.Shared.release_atomic(move l2)
+            std.sync.Shared.release_atomic(move prefs)
+            std.sync.Shared.release_atomic(move link)
+            return .None
+        }
+    }
+    let thread: u64 = 0
+    let rc = Ev.thread(mut thread, 0, Ev.wheel_thread(), arg)
+    if rc != 0 {
+        let WheelStart { prefs: p2, link: l2 } = std.hot.box_into_inner<WheelStart>(arg)
+        std.sync.Shared.release_atomic(move p2)
+        std.sync.Shared.release_atomic(move l2)
+        std.sync.Shared.release_atomic(move prefs)
+        std.sync.Shared.release_atomic(move link)
+        return .None
+    }
+    while peek(link) == 0 { let _ = Ev.usleep(200) }
+    if peek(link) == FAILED {
+        let _ = Ev.join(thread, 0)
+        std.sync.Shared.release_atomic(move prefs)
+        std.sync.Shared.release_atomic(move link)
+        return .None
+    }
+    .Some(WheelHandle { prefs: move prefs, link: move link, thread })
+}
+
+pub fn WheelHandle.set(h: WheelHandle, p: core.wheel.Prefs) { h.prefs.with { a => a.store(p.pack(), .Release) } }
+
+pub fn wheel_stop(move h: WheelHandle) needs { Ev } {
+    let WheelHandle { prefs, link, thread } = move h
+    prefs.with { a => a.store(STOP, .Release) }
+    // A stop that lands just before the loop starts waiting is lost, so ask until it answers.
+    loop {
+        let l = peek(link)
+        if l == DONE { break }
+        Ev.loop_stop(Obj { raw: l })
+        let _ = Ev.usleep(200)
+        continue
+    }
+    let _ = Ev.join(thread, 0)
+    std.sync.Shared.release_atomic(move prefs)
+    std.sync.Shared.release_atomic(move link)
+}

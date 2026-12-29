@@ -1,0 +1,80 @@
+/// The menu bar item, its menu and stored preferences.
+namespace mac
+
+pub layer Defaults: core.settings.Store needs { Rt } {
+    fn flag(key: str) -> Option<bool> {
+        let v = Rt.o_o(prefs(), Rt.sel(c"objectForKey:"), ns(key))
+        if v.ok() && is_number(v) { .Some(Rt.i(v, Rt.sel(c"integerValue")) != 0) } else { .None }
+    }
+    fn int(key: str) -> Option<i64> {
+        let v = Rt.o_o(prefs(), Rt.sel(c"objectForKey:"), ns(key))
+        if v.ok() && is_number(v) { .Some(Rt.i(v, Rt.sel(c"integerValue"))) } else { .None }
+    }
+    fn text(key: str) -> Option<str> {
+        let v = Rt.o_o(prefs(), Rt.sel(c"stringForKey:"), ns(key))
+        if v.ok() { .Some(text(v)) } else { .None }
+    }
+}
+
+fn prefs() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSUserDefaults"), Rt.sel(c"standardUserDefaults")) }
+fn is_number(v: Obj) -> bool needs { Rt } { Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSNumber")) }
+pub fn save_flag(key: str, on: bool) needs { Rt } { Rt.v_bo(prefs(), Rt.sel(c"setBool:forKey:"), on, ns(key)) }
+pub fn save_int(key: str, n: i64) needs { Rt } { Rt.v_io(prefs(), Rt.sel(c"setInteger:forKey:"), n, ns(key)) }
+pub fn save_text(key: str, s: str) needs { Rt } { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), ns(s), ns(key)) }
+
+pub fn shared_app() -> Obj needs { Rt } { Rt.o(Rt.cls(c"NSApplication"), Rt.sel(c"sharedApplication")) }
+
+pub fn menu(title: str) -> Obj needs { Rt } {
+    let m = Rt.o_o(Rt.o(Rt.cls(c"NSMenu"), Rt.sel(c"alloc")), Rt.sel(c"initWithTitle:"), ns(title))
+    Rt.v_b(m, Rt.sel(c"setAutoenablesItems:"), false)
+    Rt.o(m, Rt.sel(c"autorelease"))
+}
+pub fn menu_item(m: Obj, title: str, target: Obj, tag: i64, on: bool) -> Obj needs { Rt } {
+    let it = Rt.o_oso(Rt.o(Rt.cls(c"NSMenuItem"), Rt.sel(c"alloc")), Rt.sel(c"initWithTitle:action:keyEquivalent:"), ns(title), if target.ok() { Rt.sel(c"choose:") } else { Sel { raw: 0 } }, ns(""))
+    Rt.v_o(it, Rt.sel(c"setTarget:"), target)
+    Rt.v_i(it, Rt.sel(c"setTag:"), tag)
+    Rt.v_i(it, Rt.sel(c"setState:"), if on { 1 } else { 0 })
+    Rt.v_o(m, Rt.sel(c"addItem:"), it)
+    Rt.v(it, Rt.sel(c"release"))
+    it
+}
+pub fn menu_enable(it: Obj, on: bool) needs { Rt } { Rt.v_b(it, Rt.sel(c"setEnabled:"), on) }
+pub fn menu_sub(it: Obj, sub: Obj) needs { Rt } { Rt.v_o(it, Rt.sel(c"setSubmenu:"), sub) }
+pub fn menu_line(m: Obj) needs { Rt } { Rt.v_o(m, Rt.sel(c"addItem:"), Rt.o(Rt.cls(c"NSMenuItem"), Rt.sel(c"separatorItem"))) }
+pub fn tag(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"tag")) }
+
+/// A menu bar item showing an SF Symbol. It lives as long as the app.
+pub fn status_item(symbol: str, label: str) -> Obj needs { Rt } {
+    let bar = Rt.o(Rt.cls(c"NSStatusBar"), Rt.sel(c"systemStatusBar"))
+    let it = Rt.o(Rt.o_f(bar, Rt.sel(c"statusItemWithLength:"), -1.0), Rt.sel(c"retain"))
+    let image = Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(symbol), ns(label))
+    Rt.v_o(Rt.o(it, Rt.sel(c"button")), Rt.sel(c"setImage:"), image)
+    it
+}
+pub fn set_menu(item: Obj, m: Obj) needs { Rt } { Rt.v_o(item, Rt.sel(c"setMenu:"), m) }
+
+/// An object whose `name` method is a Blood function. `state` comes back from `state_of`.
+pub fn target(class: std.ffi.CStr, name: std.ffi.CStr, f: std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>, state: u64) -> Obj needs { Rt } {
+    let c = Rt.alloc_class(Rt.cls(c"NSObject"), class, 0)
+    let _ = Rt.add_method(c, Rt.sel(name), f, c"v@:@")
+    Rt.register_class(c)
+    let t = Rt.o(Rt.o(c, Rt.sel(c"alloc")), Rt.sel(c"init"))
+    Rt.attach(t, Rt.sel(c"bl_state"), state, 0)
+    t
+}
+pub fn state_of(this: Obj) -> u64 needs { Rt } { Rt.attached(this, Rt.sel(c"bl_state")) }
+
+/// Asks for Accessibility with the system prompt. Returns whether it is already granted.
+pub fn ask_trust() -> bool needs { Rt, Ev } {
+    let yes = Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithInteger:"), 1)
+    let opts = Rt.o_oo(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithObject:forKey:"), yes, ns("AXTrustedCheckOptionPrompt"))
+    Ev.trusted_with(opts)
+}
+pub fn trusted() -> bool needs { Ev } { Ev.trusted() }
+
+pub fn run_app(policy: i64) needs { Rt } {
+    let app = shared_app()
+    let _ = Rt.b_i(app, Rt.sel(c"setActivationPolicy:"), policy)
+    Rt.v(app, Rt.sel(c"run"))
+}
+pub fn quit() needs { Rt } { Rt.v_o(shared_app(), Rt.sel(c"terminate:"), NIL) }

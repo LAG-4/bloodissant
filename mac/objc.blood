@@ -7,10 +7,8 @@ pub struct Obj { pub raw: u64 }
 @derive(Copy, Eq) @repr(transparent)
 pub struct Sel { pub raw: u64 }
 
-@repr(C) @derive(Copy)
-pub struct Point { pub x: f64, pub y: f64 }
-@repr(C) @derive(Copy)
-pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+pub const NIL: Obj = Obj { raw: 0 }
+pub fn Obj.ok(o: Obj) -> bool { o.raw != 0 }
 
 pub extern service Rt {
     fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName";
@@ -18,15 +16,39 @@ pub extern service Rt {
     fn alloc_class(sup: Obj, name: std.ffi.CStr, extra: u64) -> Obj = "objc_allocateClassPair";
     fn register_class(c: Obj) -> () = "objc_registerClassPair";
     fn add_method(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    /// Policy 0 stores the word as it is, which is how a callback finds its state from `self`.
+    fn attach(o: Obj, key: Sel, value: u64, policy: u64) -> () = "objc_setAssociatedObject";
+    fn attached(o: Obj, key: Sel) -> u64 = "objc_getAssociatedObject";
     fn o(r: Obj, s: Sel) -> Obj = "objc_msgSend";
     fn o_o(r: Obj, s: Sel, a: Obj) -> Obj = "objc_msgSend";
-    fn o_cstr(r: Obj, s: Sel, a: std.ffi.CStr) -> Obj = "objc_msgSend";
+    fn o_i(r: Obj, s: Sel, a: i64) -> Obj = "objc_msgSend";
     fn o_f(r: Obj, s: Sel, a: f64) -> Obj = "objc_msgSend";
+    fn o_cstr(r: Obj, s: Sel, a: std.ffi.CStr) -> Obj = "objc_msgSend";
+    fn o_oso(r: Obj, s: Sel, a: Obj, b: Sel, c: Obj) -> Obj = "objc_msgSend";
+    fn o_oo(r: Obj, s: Sel, a: Obj, b: Obj) -> Obj = "objc_msgSend";
+    fn v(r: Obj, s: Sel) -> () = "objc_msgSend";
     fn v_o(r: Obj, s: Sel, a: Obj) -> () = "objc_msgSend";
     fn v_i(r: Obj, s: Sel, a: i64) -> () = "objc_msgSend";
-    fn b_i(r: Obj, s: Sel, a: i64) -> bool = "objc_msgSend";
+    fn v_b(r: Obj, s: Sel, a: bool) -> () = "objc_msgSend";
+    fn v_oo(r: Obj, s: Sel, a: Obj, b: Obj) -> () = "objc_msgSend";
+    fn v_bo(r: Obj, s: Sel, a: bool, b: Obj) -> () = "objc_msgSend";
+    fn v_io(r: Obj, s: Sel, a: i64, b: Obj) -> () = "objc_msgSend";
     fn i(r: Obj, s: Sel) -> i64 = "objc_msgSend";
-    fn v(r: Obj, s: Sel) -> () = "objc_msgSend";
-    @c_symbol("vb_tick") fn tick_ptr() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>;
+    fn i_o(r: Obj, s: Sel, a: Obj) -> i64 = "objc_msgSend";
+    fn b_i(r: Obj, s: Sel, a: i64) -> bool = "objc_msgSend";
+    fn b_o(r: Obj, s: Sel, a: Obj) -> bool = "objc_msgSend";
+    fn cstr(r: Obj, s: Sel) -> std.ffi.CStr = "objc_msgSend";
     fn timer(r: Obj, s: Sel, t: f64, target: Obj, action: Sel, info: Obj, rep: bool) -> Obj = "objc_msgSend";
+}
+
+/// An autoreleased NSString. Text with a NUL inside becomes empty.
+pub fn ns(s: str) -> Obj needs { Rt } {
+    provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(s) ?? c""
+        Rt.o_cstr(Rt.cls(c"NSString"), Rt.sel(c"stringWithUTF8String:"), c)
+    }
+}
+pub fn text(o: Obj) -> str needs { Rt } {
+    if !o.ok() { return "" }
+    Rt.cstr(o, Rt.sel(c"UTF8String")).to_str() ?? ""
 }
