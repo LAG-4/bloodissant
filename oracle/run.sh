@@ -42,6 +42,8 @@ swiftc -O oracle/hyper/main.swift build/oracle/hyper.swift "$src"/SuperKey/Super
 hyper=$!
 swiftc -O oracle/trace/main.swift "$src"/Cleaner/Cleaner{Support,Policy}.swift "$src"/Uninstall/UninstallerSupport.swift -o build/oracle/trace &
 trace=$!
+swiftc -O oracle/brew/main.swift "$src"/Homebrew/Homebrew{Support,Environment}.swift "$src"/BoundedProcessRunner.swift -o build/oracle/brew &
+brew=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -59,9 +61,10 @@ wait $colors
 wait $screen
 wait $hyper
 wait $trace
+wait $brew
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew; do
     build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1
 done

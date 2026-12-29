@@ -1,0 +1,624 @@
+/// Homebrew: the commands it is given and what its answers mean.
+namespace core.brew
+
+/// A package. `cask` ones are apps, the others are command line tools and libraries.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Package {
+    pub cask: bool
+    pub name: str
+    pub title: str
+    pub about: str = ""
+    /// The version here, empty when it isn't installed, and the newest one Homebrew knows.
+    pub here: str = ""
+    pub newest: str = ""
+    pub home: str = ""
+    /// The version to update to, empty when there is none.
+    pub next: str = ""
+    pub pinned: bool = false
+    /// Somebody asked for it by name. Nothing when Homebrew doesn't say.
+    pub asked: Option<bool> = .None
+    pub needs_: Vec<str> = []
+    /// How often it was installed in the last month, and its place among the others.
+    pub count: i64 = 0
+    pub rank: u64 = 0
+}
+pub fn Package.id(p: Package) -> str { if p.cask { "cask:${p.name}" } else { "formula:${p.name}" } }
+
+/// A name that is safe to pass on.
+pub fn is_token(s: str) -> bool {
+    if s == "" || s.contains("..") || s.contains("//") || !is_plain(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        match s.byte(i) { '.' | '_' | '+' | '@' | '/' | '-' => {}, b => if !is_plain(b) { return false } }
+    }
+    true
+}
+fn is_plain(b: u8) -> bool { b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' }
+
+/// What `brew` is asked for each kind of work. Nothing when the package's name can't be passed on.
+pub fn arguments(what: str, cask: bool, name: str) -> Vec<str> {
+    match what {
+        "list" => ["info", "--json=v2", "--installed"]
+        "outdated" => ["outdated", "--json=v2"]
+        "outdated-apps" => ["outdated", "--cask", "--greedy", "--json=v2"]
+        "update" => ["update"]
+        "upgrade-all" => ["upgrade"]
+        "search" => ["search", if cask { "--cask" } else { "--formula" }, name.clone()]
+        "info" => ["info", "--json=v2", if cask { "--cask" } else { "--formula" }, name.clone()]
+        "trust" => if is_token(name) { ["trust", "--tap", name.clone()] } else { [] }
+        "install" | "uninstall" | "upgrade" => if !is_token(name) { [] } else if cask { [what.clone(), "--cask", name.clone()] } else { [what.clone(), name.clone()] }
+        _ => []
+    }
+}
+/// Updates the chosen apps, those that also update themselves included.
+pub fn upgrade_apps(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = ["upgrade", "--cask", "--greedy"]
+    for n in names { if is_token(n) { out.push(n.clone()) } }
+    if out.len() == 3 { [] } else { out }
+}
+
+/// The tap Homebrew won't load until it is trusted.
+pub fn tap_named(output: str) -> Option<str> {
+    let lead = "from untrusted tap "
+    let from: u64 = 0
+    while true {
+        let r: Option<u64> = try output[from..output.len()].find(lead)
+        let at = if r is .Some(i) { from + i + lead.len() } else { return .None }
+        let end = at
+        let slash: u64 = 0
+        while end < output.len() {
+            let b = output.byte(end)
+            if b == '/' && slash == 0 && end > at { slash = end } else if !is_plain(b) && b != '.' && b != '_' && b != '-' { break }
+            end += 1
+        }
+        if slash != 0 && end > slash + 1 {
+            // The sentence ends right after the name.
+            while end > at && output.byte(end - 1) == '.' { end -= 1 }
+            while at < end && output.byte(at) == '.' { at += 1 }
+            let name = output[at..end].clone()
+            return if is_token(name) { .Some(name) } else { .None }
+        }
+        from = at
+    }
+    .None
+}
+/// Homebrew needs a password, which only a terminal can ask for.
+pub fn wants_terminal(output: str) -> bool {
+    let l = std.text.lower(output)
+    for s in ["sudo:", "a terminal is required", "password is required", "password:", "administrator privileges"] { if l.contains(s) { return true } }
+    false
+}
+
+pub fn quote(s: str) -> str {
+    let plain = s != ""
+    for i in 0..s.len() {
+        match s.byte(i) { '.' | '_' | '+' | '@' | '%' | '/' | '=' | ':' | ',' | '-' => {}, b => if !is_plain(b) { plain = false } }
+    }
+    if plain { s.clone() } else { "'${s.replace("'", "'\\''")}'" }
+}
+pub fn command_line(brew: str, args: Vec<str>) -> str {
+    let out = quote(brew)
+    for a in args { out.push(" ${quote(a)}") }
+    out
+}
+fn last(path: str) -> str {
+    let r: Option<u64> = try path.rfind("/")
+    if r is .Some(i) { path[i + 1..path.len()].clone() } else { path.clone() }
+}
+/// A script that removes itself, then has the person's own shell run the command as if they had typed it.
+pub fn script(command: str, shell: str) -> str {
+    let sh = if shell == "" { "/bin/sh" } else { shell.clone() }
+    let how = match last(sh) { "csh" | "tcsh" => "-i -c", _ => "-l -i -c" }
+    "#!/bin/sh\nrm -f -- \"$$0\"\nexec ${quote(sh)} $how ${quote(command)}\n"
+}
+/// The line that lets a shell find `brew`, the file it goes in, and every file it may already be in.
+pub fn shell_line(brew: str, shell: str) -> str { if last(shell) == "fish" { "eval (${quote(brew)} shellenv fish)" } else { "eval \"$$(${quote(brew)} shellenv)\"" } }
+pub fn shell_file(home: str, shell: str) -> str { match last(shell) { "bash" => "$home/.bash_profile", "fish" => "$home/.config/fish/config.fish", "zsh" => "$home/.zprofile", _ => "$home/.profile" } }
+pub fn shell_files(home: str, shell: str) -> Vec<str> {
+    let out: Vec<str> = [shell_file(home, shell)]
+    for f in [".config/fish/config.fish", ".zprofile", ".zshrc", ".bash_profile", ".bashrc", ".profile"] {
+        let p = "$home/$f"
+        if !out.contains(p) { out.push(p) }
+    }
+    out
+}
+pub fn shell_setup(brew: str, home: str, shell: str) -> str {
+    let file = shell_file(home, shell)
+    let line = shell_line(brew, shell)
+    let r: Option<u64> = try file.rfind("/")
+    let steps: Vec<str> = [
+        "PROFILE=${quote(file)}"
+        "LINE=${quote(line)}"
+        "/bin/mkdir -p ${quote(file[0..r ?? 0].clone())}"
+        "/usr/bin/touch \"$$PROFILE\""
+        "if /usr/bin/grep -qxF \"$$LINE\" \"$$PROFILE\" 2>/dev/null; then echo \"Homebrew shell setup already exists in $$PROFILE\"; else { echo; echo \"$$LINE\"; } >> \"$$PROFILE\"; echo \"Added Homebrew shell setup to $$PROFILE\"; fi"
+    ]
+    "/bin/sh -c ${quote(std.text.join(steps, "; "))}; $line; brew --version"
+}
+pub const INSTALLER: str = "/bin/bash -c \"$$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)\""
+
+/// JSON values that may be missing or of another kind.
+fn member(c: std.json.Value, key: str) -> Option<view std.json.Value> from { c } { c.get_view(key) }
+fn word(c: std.json.Value, key: str) -> Option<str> { if c.get_view(key) is .Some(v) { v.as_str() } else { .None } }
+/// Yes and no may also be written as 1 and 0.
+fn truth(c: std.json.Value, key: str) -> Option<bool> {
+    let v = if c.get_view(key) is .Some(x) { x } else { return .None }
+    if v.as_f64() is .Some(n) { return if n == 1.0 { .Some(true) } else if n == 0.0 { .Some(false) } else { .None } }
+    v.as_bool()
+}
+/// Items that are all objects. One of another kind spoils the list, as a mistake in the answer would.
+fn objects(c: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+    let v = if c.get_view(key) is .Some(x) { x } else { return .None }
+    if !v.is_array() { return .None }
+    let out: Vec<std.json.Value> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(o) {
+        if !o.is_object() { return .None }
+        out.push(o.to_owned())
+    } }
+    .Some(out)
+}
+fn words_at(c: std.json.Value, key: str) -> Option<Vec<str>> {
+    let v = if c.get_view(key) is .Some(x) { x } else { return .None }
+    if !v.is_array() { return .None }
+    let out: Vec<str> = []
+    for i in 0..v.len() { if v.at_view(i) is .Some(o) { if o.as_str() is .Some(s) { out.push(s) } else { return .None } } }
+    .Some(out)
+}
+fn whole(s: str) -> Option<std.json.Value> {
+    let r: Option<std.json.Value> = try std.json.Value.parse(s)
+    r
+}
+/// The answer, or every object in it when warnings surround it. True when it was the answer alone.
+fn answer(output: str) -> (Vec<std.json.Value>, bool) {
+    if whole(output) is .Some(v) { return ([v], true) }
+    let out: Vec<std.json.Value> = []
+    let from: Option<u64> = .None
+    let depth: u64 = 0
+    let quoted = false
+    let escaped = false
+    for i in 0..output.len() {
+        let b = output.byte(i)
+        if from is .Some(start) {
+            if quoted {
+                if escaped { escaped = false } else if b == '\\' { escaped = true } else if b == '"' { quoted = false }
+            } else if b == '"' { quoted = true } else if b == '{' { depth += 1 } else if b == '}' {
+                depth -= 1
+                if depth == 0 {
+                    if whole(output[start..i + 1].clone()) is .Some(v) { out.push(v) }
+                    from = .None
+                }
+            }
+        } else if b == '{' {
+            from = .Some(i)
+            depth = 1
+            quoted = false
+            escaped = false
+        }
+    }
+    (out, false)
+}
+
+fn formula(c: std.json.Value) -> Option<Package> {
+    let name = word(c, "name") ?? ""
+    if !is_token(name) { return .None }
+    let full = word(c, "full_name")
+    let id = if full is .Some(f) { if is_token(f) { f.clone() } else { name.clone() } } else { name.clone() }
+    let versions: Vec<str> = []
+    let wants: Vec<str> = []
+    let asked: Option<bool> = .None
+    for i in objects(c, "installed") ?? [] {
+        if word(i, "version") is .Some(v) { versions.push(v) }
+        if truth(i, "installed_on_request") is .Some(b) { asked = .Some(b || (asked ?? false)) }
+        for d in objects(i, "runtime_dependencies") ?? [] { if word(d, "full_name") is .Some(n) { wants.push(n) } }
+    }
+    let newest = if member(c, "versions") is .Some(v) { word(v, "stable") ?? "" } else { "" }
+    .Some(Package { cask: false, name: id, title: full ?? name, about: word(c, "desc") ?? "", here: std.text.join(versions, ", "), newest, home: word(c, "homepage") ?? "", asked, needs_: wants })
+}
+fn first_name(c: std.json.Value) -> str {
+    let all = words_at(c, "name") ?? []
+    if all.is_empty() { "" } else { all[0].clone() }
+}
+fn cask(c: std.json.Value) -> Option<Package> {
+    let name = word(c, "token") ?? ""
+    if !is_token(name) { return .None }
+    let title = first_name(c)
+    let wants: Vec<str> = if member(c, "depends_on") is .Some(d) { words_at(d, "formula") ?? [] } else { [] }
+    .Some(Package { cask: true, name: name.clone(), title: if title == "" { name } else { title }, about: word(c, "desc") ?? "", here: word(c, "installed") ?? "", newest: word(c, "version") ?? "", home: word(c, "homepage") ?? "", needs_: wants })
+}
+fn by_title(a: Package, b: Package) -> std.Ordering { std.text.lower(a.title).cmp(std.text.lower(b.title)) }
+/// The packages in an answer of `brew info`, apps first, each half by name. Nothing when it can't be read.
+pub fn packages(output: str) -> Option<Vec<Package>> {
+    let (all, alone) = answer(output)
+    for c in all {
+        if !c.is_object() || !alone && !(member(c, "formulae") is .Some(_)) && !(member(c, "casks") is .Some(_)) { continue }
+        let apps: Vec<Package> = []
+        let tools: Vec<Package> = []
+        for o in objects(c, "formulae") ?? [] { if formula(o) is .Some(p) { tools.push(p) } }
+        for o in objects(c, "casks") ?? [] { if cask(o) is .Some(p) { apps.push(p) } }
+        apps.sort_by(by_title)
+        tools.sort_by(by_title)
+        for t in tools { apps.push(t.clone()) }
+        return .Some(apps)
+    }
+    if alone { .Some([]) } else { .None }
+}
+
+/// What can be updated: the package's `id`, the version it would get, those it has now, and whether it is held back.
+@derive(Eq)
+pub struct Newer { pub id: str, pub next: str, pub here: str, pub pinned: bool }
+pub fn newer(output: str) -> Option<Vec<Newer>> {
+    let (all, alone) = answer(output)
+    for c in all {
+        if !c.is_object() { continue }
+        let tools = objects(c, "formulae")
+        let apps = objects(c, "casks")
+        if !alone {
+            if !(tools is .Some(_)) && !(apps is .Some(_)) { continue }
+            let any = (tools ?? []).is_empty() && (apps ?? []).is_empty()
+            for o in tools ?? [] { if told_version(o) { any = true } }
+            for o in apps ?? [] { if told_version(o) { any = true } }
+            if !any { continue }
+        }
+        let out: Vec<Newer> = []
+        for (l, kind) in [(tools ?? [], "formula"), (apps ?? [], "cask")] { for o in l {
+            let name = word(o, "name") ?? word(o, "token") ?? ""
+            let next = word(o, "current_version") ?? ""
+            if is_token(name) && next != "" { out.push(Newer { id: "$kind:$name", next, here: std.text.join(words_at(o, "installed_versions") ?? [], ", "), pinned: truth(o, "pinned") ?? false }) }
+        } }
+        return .Some(out)
+    }
+    if alone { .Some([]) } else { .None }
+}
+fn told_version(o: std.json.Value) -> bool { member(o, "current_version") is .Some(_) || member(o, "installed_versions") is .Some(_) }
+pub fn mark(mut all: Vec<Package>, news: Vec<Newer>) {
+    let by: Map<str, u64> = Map.new()
+    for i in 0..news.len() { by.insert(news[i].id.clone(), i) }
+    for i in 0..all.len() {
+        if by.get_cloned(all[i].id()) is .Some(n) {
+            all[i].next = news[n].next.clone()
+            all[i].pinned = news[n].pinned
+        } else {
+            all[i].next = ""
+            all[i].pinned = false
+        }
+    }
+}
+/// The names a search printed, with what is already here filled in.
+pub fn found(output: str, cask: bool, all: Vec<Package>) -> Vec<Package> {
+    let out: Vec<Package> = []
+    let seen: Set<str> = Set.new()
+    for line in rows(output) {
+        let name = std.text.trim(line)
+        if !is_token(name) || seen.contains(name) { continue }
+        let _ = seen.insert(name.clone())
+        let known = false
+        for p in all { if p.cask == cask && p.name == name {
+            out.push(p.clone())
+            known = true
+            break
+        } }
+        if !known { out.push(Package { cask, name: name.clone(), title: name }) }
+    }
+    out
+}
+
+/// An installed app of Homebrew's: its token, name and version, the names of its bundles and where they go.
+@derive(Eq)
+pub struct Cask { pub name: str, pub title: str, pub here: str, pub files: Vec<str>, pub paths: Vec<str> }
+/// Where a path ends up without `.`, `..` and doubled slashes.
+pub fn straight(path: str) -> str {
+    let out: Vec<str> = []
+    for p in path.split("/") {
+        if p == "" || p == "." { continue }
+        if p == ".." { let _ = try out.pop() } else { out.push(p.clone()) }
+    }
+    let s = std.text.join(out, "/")
+    if path.starts_with("/") { "/$s" } else { s }
+}
+/// Nothing when any of them can't be read whole: then nobody may say an app isn't Homebrew's.
+pub fn casks(output: str) -> Option<Vec<Cask>> {
+    let (answers, _) = answer(output)
+    for c in answers {
+        let all = if objects(c, "casks") is .Some(l) { l } else { continue }
+        let out: Vec<Cask> = []
+        for o in all {
+            let name = word(o, "token") ?? ""
+            let here = word(o, "installed") ?? ""
+            let parts = if objects(o, "artifacts") is .Some(l) { l } else { return .None }
+            if here == "" || !is_token(name) { return .None }
+            let title = ""
+            for n in words_at(o, "name") ?? [] { if title == "" { title = n.clone() } }
+            let k = Cask { name: name.clone(), title: if title == "" { name } else { title }, here, files: [], paths: [] }
+            for a in parts {
+                let apps = if member(a, "app") is .Some(v) { v } else { continue }
+                if !apps.is_array() { continue }
+                // A package may give its app another name; that one counts.
+                let to: Vec<str> = []
+                let from: Vec<str> = []
+                if word(a, "target") is .Some(t) { to.push(t) }
+                for n in 0..apps.len() { if apps.at_view(n) is .Some(i) { if i.as_str() is .Some(t) { from.push(t) } else if word(i, "target") is .Some(t) { to.push(t) } } }
+                for n in if to.is_empty() { from.clone() } else { to.clone() } {
+                    let f = last(straight(n))
+                    if f.ends_with(".app") && !k.files.contains(f) { k.files.push(f) }
+                }
+                for l in [to, from] { for n in l { if n.starts_with("/") {
+                    let p = straight(n)
+                    if p.ends_with(".app") && !k.paths.contains(p) { k.paths.push(p) }
+                } } }
+            }
+            out.push(k)
+        }
+        return .Some(out)
+    }
+    .None
+}
+@derive(Eq)
+pub enum Owner { Nobody, Unsure, By(Cask) }
+/// Whose app this is. A copy of the same name somewhere else doesn't count, and a doubt is never a no.
+pub fn owner(path: str, all: Vec<Cask>) -> Owner {
+    let at = straight(path)
+    let mine: Vec<u64> = []
+    for i in 0..all.len() { if all[i].paths.contains(at) { mine.push(i) } }
+    if mine.len() == 1 { return .By(all[mine[0]].clone()) }
+    if !mine.is_empty() { return .Unsure }
+    for c in all { if c.paths.is_empty() && c.files.contains(last(at)) { return .Unsure } }
+    .Nobody
+}
+
+/// The packages somebody asked for, each with what it brought along, and those nothing needs any more. Positions in `all`.
+@derive(Eq)
+pub struct Folded { pub rows: Vec<u64>, pub under: Map<u64, Vec<u64>>, pub idle: Vec<u64> }
+pub fn fold(shown: Vec<u64>, all: Vec<Package>) -> Folded {
+    let told = false
+    for p in all { if p.asked is .Some(_) { told = true } }
+    if !told { return Folded { rows: shown.clone(), under: Map.new(), idle: [] } }
+    let by: Map<str, u64> = Map.new()
+    for i in 0..all.len() { if !all[i].cask {
+        by.insert(all[i].name.clone(), i)
+        // Those of Homebrew's own tap are called by their short name.
+        let short = last(all[i].name)
+        if !by.contains(short) { by.insert(short, i) }
+    } }
+    let visible: Set<u64> = Set.new()
+    for i in shown { let _ = visible.insert(i) }
+    let under: Map<u64, Vec<u64>> = Map.new()
+    let reached: Set<u64> = Set.new()
+    let wanted: Set<u64> = Set.new()
+    for root in 0..all.len() {
+        if all[root].asked == .Some(false) { continue }
+        let seen: Set<u64> = Set.new()
+        let _ = seen.insert(root)
+        let got: Vec<u64> = []
+        let queue = all[root].needs_.clone()
+        while !queue.is_empty() {
+            let next = queue[queue.len() - 1].clone()
+            let _ = try queue.pop()
+            let i = if by.get_cloned(next) is .Some(i) { i } else { continue }
+            if seen.contains(i) { continue }
+            let _ = seen.insert(i)
+            got.push(i)
+            for n in all[i].needs_ { queue.push(n.clone()) }
+        }
+        for i in got { let _ = wanted.insert(i) }
+        if !visible.contains(root) || got.is_empty() { continue }
+        for i in got { let _ = reached.insert(i) }
+        got.sort_by({ a, b => std.text.lower(all[a].title).cmp(std.text.lower(all[b].title)) })
+        under.insert(root, got)
+    }
+    let first: Vec<u64> = []
+    let rest: Vec<u64> = []
+    let idle: Vec<u64> = []
+    for i in shown {
+        let by_need = all[i].asked == .Some(false)
+        if by_need && !wanted.contains(i) { idle.push(i) }
+        if by_need && (!wanted.contains(i) || reached.contains(i)) { continue }
+        let news = all[i].next != ""
+        for d in under.get_cloned(i) ?? [] { if all[d].next != "" { news = true } }
+        if news { first.push(i) } else { rest.push(i) }
+    }
+    for i in rest { first.push(i) }
+    Folded { rows: first, under, idle }
+}
+
+/// How often each package was installed, from formulae.brew.sh, most first.
+pub fn counts(json: str, cask: bool) -> Vec<(str, i64)> {
+    let c = if whole(json) is .Some(v) { v } else { return [] }
+    let key = if cask { "cask" } else { "formula" }
+    let sums: Map<str, i64> = Map.new()
+    let names: Vec<str> = []
+    if objects(c, "items") is .Some(l) { for o in l {
+        let name = word(o, key) ?? ""
+        let n = if amount(o) is .Some(n) { n } else { continue }
+        if !is_token(name) { continue }
+        if sums.get_cloned(name) is .Some(old) { sums.insert(name, old + n) } else {
+            names.push(name.clone())
+            sums.insert(name, n)
+        }
+    } }
+    if member(c, "formulae") is .Some(g) { if g is std.json.Value.Object { keys, .. } {
+        for i in 0..keys.len() {
+            let name = keys[i].clone()
+            let n: i64 = 0
+            let exact: Option<i64> = .None
+            let told = false
+            for o in objects(g, name) ?? [] {
+                if !told && (word(o, key) ?? "") == name {
+                    told = true
+                    exact = amount(o)
+                }
+                n += amount(o) ?? 0
+            }
+            if !is_token(name) || (exact ?? n) <= 0 { continue }
+            if !sums.contains(name) { names.push(name.clone()) }
+            sums.insert(name, exact ?? n)
+        }
+    } }
+    let out: Vec<(str, i64)> = []
+    for n in names { out.push((n.clone(), sums.get_cloned(n) ?? 0)) }
+    out.sort_by({ a, b => if a.1 == b.1 { std.text.lower(a.0).cmp(std.text.lower(b.0)) } else { b.1.cmp(a.1) } })
+    out
+}
+fn amount(c: std.json.Value) -> Option<i64> {
+    let v = if member(c, "count") is .Some(x) { x } else { return .None }
+    if v.as_i64() is .Some(n) { return .Some(n) }
+    if v.as_bool() is .Some(b) { return .Some(if b { 1 } else { 0 }) }
+    let s = v.as_str()
+    let digits = ""
+    for ch in (s ?? "").chars() { if ch >= '0' && ch <= '9' { digits.push_char(ch) } }
+    let r: Option<i64> = try std.num.parse_i64(digits)
+    r
+}
+/// Fills in how popular each one is and puts the most popular first.
+pub fn rank(all: Vec<Package>, counts: Vec<(str, i64)>) -> Vec<Package> {
+    let at: Map<str, u64> = Map.new()
+    for i in 0..counts.len() { at.insert(counts[i].0.clone(), i) }
+    let out: Vec<Package> = []
+    for p in all {
+        let q = p.clone()
+        q.count = 0
+        q.rank = 0
+        if at.get_cloned(p.name) is .Some(i) {
+            q.count = counts[i].1
+            q.rank = i + 1
+        }
+        out.push(q)
+    }
+    out.sort_by({ a, b => if (a.rank > 0) != (b.rank > 0) { (b.rank > 0).cmp(a.rank > 0) } else if a.count != b.count { b.count.cmp(a.count) } else { by_title(a, b) } })
+    out
+}
+
+@derive(Copy, Eq)
+pub enum Stage { Preparing, Downloading, Installing, Removing, Updating, Finishing, Refreshing }
+/// How far along the last percentage says it is, from 0 to 1.
+pub fn share(output: str) -> Option<f64> {
+    let out: Option<f64> = .None
+    for i in 0..output.len() {
+        if output.byte(i) != '%' { continue }
+        let from = digits_before(output, i, i)
+        if from == i { continue }
+        if from > 0 && output.byte(from - 1) == '.' && digits_before(output, from - 1, 3) < from - 1 { from = digits_before(output, from - 1, 3) } else if i - from > 3 { from = i - 3 }
+        let r: Option<f64> = try std.num.parse_f64(output[from..i])
+        if r is .Some(v) { out = .Some(std.f64.min(v / 100.0, 1.0)) }
+    }
+    out
+}
+fn digits_before(s: str, end: u64, most: u64) -> u64 {
+    let i = end
+    while i > 0 && end - i < most && s.byte(i - 1) >= '0' && s.byte(i - 1) <= '9' { i -= 1 }
+    i
+}
+pub fn stage(output: str, what: str) -> Option<Stage> {
+    let l = std.text.lower(uncolored(output))
+    if any_in(l, ["downloading", "fetching", "downloaded"]) { return .Some(.Downloading) }
+    if any_in(l, ["uninstalling", "zap", "purging"]) { return .Some(.Removing) }
+    if any_in(l, ["upgrading", "upgraded"]) { return .Some(.Updating) }
+    if what == "update" && any_in(l, ["updating", "updated", "already up-to-date", "already up to date"]) { return .Some(.Refreshing) }
+    if any_in(l, ["installing", "pouring", "moving app", "linking"]) { return .Some(match what { "uninstall" => .Removing, "upgrade" | "upgrade-all" => .Updating, "update" => .Refreshing, _ => .Installing }) }
+    if any_in(l, ["cleanup", "cleaning", "caveats", "summary", "installed!", "uninstalled"]) { return .Some(.Finishing) }
+    .None
+}
+fn any_in(s: str, all: Vec<str>) -> bool {
+    for a in all { if s.contains(a) { return true } }
+    false
+}
+/// The last line that says something.
+pub fn doing(output: str) -> Option<str> {
+    let out: Option<str> = .None
+    for l in spoken(output) { out = .Some(l.clone()) }
+    out
+}
+/// The end of what it said, for when it failed.
+pub fn problem(output: str) -> str {
+    let all = spoken(output)
+    let from = if all.len() > 3 { all.len() - 3 } else { 0 }
+    std.text.join(all[from..all.len()].to_vec(), "\n")
+}
+fn spoken(output: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in rows(uncolored(output)) {
+        let l = std.text.trim(r)
+        for lead in ["==>", "->"] { while l.starts_with(lead) { l = std.text.trim(l[lead.len()..l.len()].clone()) } }
+        if l != "" && !l.starts_with("$$ ") && !is_bar(l) { out.push(l) }
+    }
+    out
+}
+fn is_bar(l: str) -> bool {
+    let all: u64 = 0
+    let bars: u64 = 0
+    for c in l.chars() {
+        if std.text.is_whitespace(c) { continue }
+        all += 1
+        if c == '#' || c == '=' || c == '-' || c == '>' || c == '.' || c == ':' || c == '%' || c >= '0' && c <= '9' { bars += 1 }
+    }
+    all == 0 || bars.to_f64() / all.to_f64() > 0.85
+}
+fn rows(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let now = ""
+    for c in s.chars() {
+        if c == '\n' || c == '\r' || c == '\u{b}' || c == '\u{c}' || c == '\u{85}' || c == '\u{2028}' || c == '\u{2029}' {
+            if now != "" { out.push(std.mem.replace(mut now, "")) }
+        } else { now.push_char(c) }
+    }
+    if now != "" { out.push(now) }
+    out
+}
+/// Without the codes that colour a terminal.
+pub fn uncolored(s: str) -> str {
+    if !s.contains("\u{1b}[") { return s.clone() }
+    let out = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == 0x1b && i + 1 < s.len() && s.byte(i + 1) == '[' {
+            let j = i + 2
+            while j < s.len() && (s.byte(j) >= '0' && s.byte(j) <= '9' || s.byte(j) == ';' || s.byte(j) == '?') { j += 1 }
+            while j < s.len() && s.byte(j) >= ' ' && s.byte(j) <= '/' { j += 1 }
+            if j < s.len() && s.byte(j) >= '@' && s.byte(j) <= '~' {
+                out.push(s[from..i])
+                i = j + 1
+                from = i
+                continue
+            }
+        }
+        i += 1
+    }
+    out.push(s[from..s.len()])
+    out
+}
+/// The log's end, which holds the result. Whole letters only.
+pub fn kept(log: str, most: u64) -> str {
+    if log.len() <= most { return log.clone() }
+    let from = log.len() - (most - 4)
+    while from < log.len() && (log.byte(from) & 0xc0) == 0x80 { from += 1 }
+    "…\n${log[from..log.len()]}"
+}
+/// 1.2M, 34K.
+pub fn short_count(n: i64) -> str {
+    for (unit, sign) in [(1000000i64, "M"), (1000i64, "K")] { if n >= unit {
+        let v = n.to_f64() / unit.to_f64()
+        return if v >= 10.0 { "${std.f64.round(v).to_i64()}$sign" } else {
+            let t = core.calc.fixed(v, 1, core.calc.Marks {})
+            "$t${if t.contains(".") { "" } else { ".0" }}$sign"
+        }
+    } }
+    "${std.num.max(n, 0)}"
+}
+
+/// What the login shell exported that `brew` keeps. `dump` is everything it printed, its own greeting included.
+pub fn exports(dump: str, mark: str) -> Vec<(str, str)> {
+    let r: Option<u64> = try dump.rfind(mark)
+    let from = if r is .Some(i) { i + mark.len() } else { 0 }
+    let out: Vec<(str, str)> = []
+    for e in dump[from..dump.len()].clone().split("\u{0}") {
+        let c: Option<u64> = try e.find("=")
+        let at = if c is .Some(i) { i } else { continue }
+        let name = e[0..at].clone()
+        let good = name != "" && !(name.byte(0) >= '0' && name.byte(0) <= '9')
+        for i in 0..name.len() { if !is_plain(name.byte(i)) && name.byte(i) != '_' { good = false } }
+        if good && passes(name) { out.push((name, e[at + 1..e.len()].clone())) }
+    }
+    out
+}
+fn passes(name: str) -> bool {
+    name.starts_with("HOMEBREW_") || match name { "http_proxy" | "https_proxy" | "ftp_proxy" | "no_proxy" | "all_proxy" | "HTTPS_PROXY" | "FTP_PROXY" | "ALL_PROXY" => true, _ => false }
+}

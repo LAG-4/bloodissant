@@ -9,6 +9,24 @@ fn apps(s: str) -> core.trace.Apps {
     for i in many(s) { a.add(i) }
     a
 }
+/// Reads `{name;id;children}` one after another.
+fn nodes(s: str, mut at: u64) -> Vec<core.trace.Node> {
+    let out: Vec<core.trace.Node> = []
+    while at < s.len() && s.byte(at) == '{' {
+        let part = ["", ""]
+        at += 1
+        for i in 0..2 {
+            let from = at
+            while s.byte(at) != ';' { at += 1 }
+            part[i] = s[from..at].clone()
+            at += 1
+        }
+        let inside = nodes(s, mut at)
+        at += 1
+        out.push(core.trace.Node { name: part[0].clone(), id: part[1].clone(), inside })
+    }
+    out
+}
 /// What the cleaner and the uninstaller think of a name.
 pub fn trace(all: str) -> u64 needs { std.sys.Stdio } {
     let bad: u64 = 0
@@ -60,6 +78,21 @@ pub fn trace(all: str) -> u64 needs { std.sys.Stdio } {
             "S" => {
                 want = [f[2].clone(), f[7].clone(), f[9].clone()]
                 got = [bit(core.trace.shot_name(f[1], "2026-03-09", halves)), bit(core.trace.shot_forgotten((std.num.parse_f64(f[3]) ?? 0.0), (std.num.parse_f64(f[4]) ?? 0.0), (std.num.parse_f64(f[5]) ?? 0.0), 1800000000.0, std.num.parse_i64(f[6]) ?? 0)), core.trace.shot_folder(f[8].replace("¶", "\n"), "/Users/someone")]
+            }
+            "H" => {
+                want = [f[8].clone()]
+                let ids = many(f[1])
+                let w = core.trace.who(ids[0], ids, core.trace.titles(many(f[2])), many(f[3]), many(f[4]))
+                let at: u64 = 0
+                let tree: Vec<core.trace.Node> = if f[7] == "-" { [] } else { nodes(f[7], mut at) }
+                let clear = true
+                for i in 0..w.ids.len() { for k in 0..i { if std.text.grapheme_count(w.ids[i]) == std.text.grapheme_count(w.ids[k]) { clear = false } } }
+                let out = ""
+                for h in core.trace.hits(tree, w, std.num.parse_u64(f[6]) ?? 0, f[5] == "1", "") {
+                    let n = core.files.name(h.path)
+                    out.push("${if out == "" { "" } else { "|" }}${h.path}=${sure(h.sure)}=${h.id}=${if clear { core.trace.owner_among(n, w, f[5] == "1") } else { "?" }}=${core.trace.group_named(n, w)}")
+                }
+                got = [out]
             }
             _ => {
                 want = [f[4].clone(), f[6].clone()]

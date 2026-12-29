@@ -91,4 +91,21 @@ for i in 0..<Int(CommandLine.arguments[1])! {
         line(["L", label ?? "-", list(programs), list(programs.map { flag(!there.contains($0)) }), flag(CleanerSupport.launchPlistIsRemovableOrphan(label: label, executables: programs, executableIsConfirmedAbsent: { !there.contains($0) })), p, flag(UninstallerSupport.leftoverSpotlightPathIsAllowed(p, roots: roots.map { URL(fileURLWithPath: $0) }))])
     }
 }
+// Whole folders of entries, up to three deep.
+func node(_ ids: [String], _ names: [String], _ deeper: Int) -> UninstallerSupport.DirListing {
+    var n = entry(ids, names)
+    while n.isEmpty || n.contains("/") || n.contains("{") { n = entry(ids, names) }
+    let b = one(6) ? pick(ids + [id()]) : nil
+    return .init(name: n, children: deeper > 0 && one(2) ? (0..<g.next() % 4).map { _ in node(ids, names, deeper - 1) } : [], bundleIdentifier: b)
+}
+func text(_ all: [UninstallerSupport.DirListing]) -> String { all.map { "{" + $0.name + ";" + ($0.bundleIdentifier ?? "") + ";" + text($0.children) + "}" }.joined() }
+for _ in 0..<Int(CommandLine.arguments[1])! / 10 {
+    let ids = [id()] + some(2, id), names = some(2, { pick(titles) }), t = some(1, { pick(teams) }), groups = some(1, { "group." + pick(ids) }), crash = one(4), deeper = Int(g.next() % 3)
+    let w = UninstallerSupport.identity(primaryBundleID: ids[0], bundleIDs: Set(ids), displayNames: UninstallerSupport.displayNames(localizedName: names.first ?? "", fileName: "", bundleName: nil, bundleDisplayName: names.last), teamIDs: Set(t), groupIDs: Set(groups))
+    let all = (0..<g.next() % 5).map { _ in node(ids, names, deeper) }
+    let found = UninstallerSupport.leftoverHitRecords(listings: all, identity: w, extraChildDepth: deeper, crashReporter: crash)
+    // Two of the same length have no order of their own in a set.
+    let clear = Set(w.bundleIDs.map(\.count)).count == w.bundleIDs.count
+    line(["H", list(ids), list([names.first ?? "", "", names.last ?? ""]), list(t), list(groups), flag(crash), "\(deeper)", text(all).isEmpty ? "-" : text(all), found.map { "\($0.path)=\(show($0.confidence))=\($0.bundleIdentifier ?? "")=" + (clear ? UninstallerSupport.ownerBundleID(for: ($0.path as NSString).lastPathComponent, identity: w, crashReporter: crash) ?? "" : "?") + "=" + (UninstallerSupport.matchingGroupID(($0.path as NSString).lastPathComponent, identity: w) ?? "") }.joined(separator: "|")])
+}
 print(out, terminator: "")

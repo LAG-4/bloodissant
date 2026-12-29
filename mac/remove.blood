@@ -1,0 +1,442 @@
+/// Removing an app with everything it left around: what belongs to it, who else uses that, and moving it to the Trash.
+namespace mac
+
+pub extern service Seal {
+    fn code(url: Obj, flags: u32, mut out: u64) -> i32 = "SecStaticCodeCreateWithPath";
+    fn valid(code: Obj, flags: u32, need: Obj) -> i32 = "SecStaticCodeCheckValidity";
+    fn about(code: Obj, flags: u32, mut out: u64) -> i32 = "SecCodeCopySigningInformation";
+    fn inside(apps: Obj) -> std.ffi.CStr = "bl_inside";
+    fn own(caches: u64) -> std.ffi.CStr = "bl_own";
+    fn straight(path: Obj) -> u64 = "bl_straight";
+    fn free(p: std.ffi.CStr) -> () = "free";
+}
+
+/// A file of the app's. `owner` is the identifier of the app's that it goes with, `shared` a container shared between
+/// apps, and `proof` the identifier found on it.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Trail { pub path: str, pub group: str, pub size: i64 = 0, pub sure: bool = false, pub on: bool = false, pub mark: str = "", pub owner: str = "", pub shared: str = "", pub proof: str = "" }
+/// An app that may be removed, with the marks that say which files on disk it was. `cask` is its name in Homebrew.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Goodbye { pub app: str, pub id: str, pub name: str, pub mark: str, pub info: str, pub cask: str = "", pub trail: Vec<Trail> = [] }
+
+fn tidy_path(path: str) -> str needs { Rt } { text(Rt.o(Rt.o(file_url(path), Rt.sel(c"URLByStandardizingPath")), Rt.sel(c"path"))) }
+fn info_file(app: str) -> str needs { Rt, Dust } {
+    // Apps made for iPhone keep the real one in a folder of its own.
+    if kind_at("$app/WrappedBundle") != 3 { return "$app/Contents/Info.plist" }
+    let to = text(Rt.o_oe(files(), Rt.sel(c"destinationOfSymbolicLinkAtPath:error:"), ns("$app/WrappedBundle"), 0))
+    let real = tidy_path("$app/$to")
+    if to == "" || to.starts_with("/") || !real.starts_with("$app/Wrapper/") || !real.ends_with(".app") { return "$app/Contents/Info.plist" }
+    if kind_at("$real/Contents") == 2 { "$real/Contents/Info.plist" } else { "$real/Info.plist" }
+}
+fn good_id(id: str) -> bool { core.trace.is_id(id) && !core.trace.is_protected(id) }
+/// The app at a path, or why it stays.
+pub fn consider(path: str) -> (Option<Goodbye>, str) needs { Rt, Dust, Seal } {
+    let name = app_name(path)
+    let no: Option<Goodbye> = .None
+    if !path.starts_with("/") { return (no, "That isn't an app.") }
+    let at = tidy_path(path)
+    if std.text.lower(parent(at)).contains(".app/") || std.text.lower(parent(at)).ends_with(".app") { return (no, "$name is part of another app, which needs it.") }
+    let looks = std.text.lower(at).ends_with(".app")
+    if !info_of(at).ok() { return (no, if looks { "macOS can't read what $name is, so it stays." } else { "That isn't an app." }) }
+    let real = real_path(file_url(at))
+    if real.starts_with("/System/") || real.starts_with("/Library/Apple/") { return (no, "$name is part of macOS.") }
+    let id = id_of(at)
+    if !core.trace.is_id(id) { return (no, if looks { "$name doesn't say who it is, so its files can't be told apart." } else { "That isn't an app." }) }
+    if core.trace.is_ours(id) && !std.text.lower(id).ends_with("bloodissant") { return (no, "$name removes itself, in its own settings.") }
+    if core.trace.is_ours(id) { return (no, "That's this app. Quit it and drag it to the Trash.") }
+    if core.trace.is_protected(id) { return (no, "macOS and other apps share files with $name, so it stays.") }
+    if Seal.straight(c_path(at)) == 0 { return (no, "$name is only a link to an app somewhere else.") }
+    let info = info_file(at)
+    if mark_of(at) == "" || mark_of(info) == "" || Seal.straight(c_path(info)) == 0 { return (no, "macOS can't read what $name is, so it stays.") }
+    (.Some(Goodbye { app: at.clone(), id, name, mark: mark_of(at), info: mark_of(info) }), "")
+}
+/// Whether the app is still the one that was chosen.
+fn is_there(g: Goodbye) -> bool needs { Rt, Dust, Seal } { Seal.straight(c_path(g.app)) == 1 && mark_of(g.app) == g.mark && mark_of(info_file(g.app)) == g.info && id_of(g.app) == g.id }
+
+/// Every app known to this Mac, by path, and which identifiers each carries, its extensions and helpers included.
+struct Roster { apps: Vec<str>, carries: Map<str, Vec<str>> }
+/// Identifiers in small letters mapped to the apps that carry them.
+fn roster(ids: Vec<str>) -> Roster needs { Rt, Dust, Seal, Seek, Ev } {
+    let seen: Map<str, bool> = Map.new()
+    let all: Vec<str> = []
+    for r in ["/Applications", "/System/Applications", "${home()}/Applications"] { list_apps(mut all, r, 3) }
+    for p in found_by("kMDItemContentType == \"com.apple.application-bundle\"", [], 5000) { all.push(p.clone()) }
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    for i in 0..count(list) {
+        let u = Rt.o(at(list, i), Rt.sel(c"bundleURL"))
+        if u.ok() { all.push(text(Rt.o(u, Rt.sel(c"path")))) }
+    }
+    for id in ids {
+        let urls = Rt.o_o(workspace(), Rt.sel(c"URLsForApplicationsWithBundleIdentifier:"), ns(id))
+        for i in 0..count(urls) { all.push(text(Rt.o(at(urls, i), Rt.sel(c"path")))) }
+    }
+    let apps: Vec<str> = []
+    let lines = ""
+    for p in all {
+        let real = real_path(file_url(p))
+        if seen.contains(real) || !std.text.lower(real).ends_with(".app") || !is_file(real) { continue }
+        seen.insert(real.clone(), true)
+        apps.push(real.clone())
+        lines.push("$real\n")
+    }
+    let carries: Map<str, Vec<str>> = Map.new()
+    for p in apps { carried(mut carries, p, p) }
+    let k: u64 = 0
+    for p in walk_inside(lines) {
+        // They come app by app, in the same order.
+        while k < apps.len() && !p.starts_with("${apps[k]}/") { k += 1 }
+        if k < apps.len() { carried(mut carries, apps[k], p) }
+    }
+    Roster { apps, carries }
+}
+fn carried(mut m: Map<str, Vec<str>>, app: str, bundle: str) needs { Rt, Dust } {
+    let id = id_of(bundle)
+    if good_id(id) { m.push_entry(std.text.lower(id), app.clone()) }
+}
+fn walk_inside(lines: str) -> Vec<str> needs { Rt, Seal } {
+    let c = Seal.inside(Rt.o(ns(lines), Rt.sel(c"UTF8String")))
+    let s = c.to_str() ?? ""
+    Seal.free(c)
+    let out: Vec<str> = []
+    for l in s.split("\n") { if l != "" { out.push(l.clone()) } }
+    out
+}
+fn list_apps(mut out: Vec<str>, folder: str, deeper: u64) needs { Rt, Dust } {
+    for n in names_in(folder) {
+        let p = "$folder/$n"
+        if n.starts_with(".") || kind_at(p) != 2 { continue }
+        if std.text.lower(n).ends_with(".app") { out.push(p) } else if deeper > 1 { list_apps(mut out, p, deeper - 1) }
+    }
+}
+/// Paths Spotlight knows that fit a search, everywhere or in some folders.
+fn found_by(words: str, folders: Vec<str>, most: i64) -> Vec<str> needs { Rt, Ev, Seek } {
+    let out: Vec<str> = []
+    let q = Seek.create(NIL, ns(words), NIL, NIL)
+    if !q.ok() { return out }
+    Seek.most(q, most)
+    if !folders.is_empty() {
+        let scopes: Vec<Obj> = []
+        for f in folders { scopes.push(ns(f)) }
+        Seek.within(q, array(scopes), 0)
+    }
+    if Seek.run(q, 1) { for i in 0..Seek.count(q) {
+        let p = Seek.told(Seek.result(q, i), ns("kMDItemPath"))
+        if p.ok() {
+            out.push(text(p))
+            Ev.release(p)
+        }
+    } }
+    Ev.release(q)
+    out
+}
+/// Nobody but the app itself carries this identifier.
+fn Roster.alone(r: Roster, id: str, app: str) -> bool {
+    for p in r.carries.get_cloned(std.text.lower(id)) ?? [] { if p != app && !p.starts_with("$app/") { return false } }
+    true
+}
+
+/// Identifiers in the app and what it carries.
+fn ids_in(app: str) -> Vec<str> needs { Rt, Dust, Seal } {
+    let out: Vec<str> = []
+    let all: Vec<str> = [app.clone()]
+    for p in walk_inside("$app\n") { all.push(p.clone()) }
+    for p in all {
+        let id = id_of(p)
+        if good_id(id) && !out.contains(id) { out.push(id) }
+    }
+    out
+}
+/// Who signed a bundle and which containers it shares. Nothing when `check` finds the signature broken.
+fn signed(path: str, check: bool) -> (str, Vec<str>) needs { Rt, Seal, Ev } {
+    let raw: u64 = 0
+    if Seal.code(file_url(path), 0, mut raw) != 0 || raw == 0 { return ("", []) }
+    let code = Obj { raw }
+    let groups: Vec<str> = []
+    let team = ""
+    if !check || Seal.valid(code, 0, NIL) == 0 {
+        let about: u64 = 0
+        if Seal.about(code, 2, mut about) == 0 && about != 0 {
+            let d = Obj { raw: about }
+            team = word_in(d, "teamid")
+            let rights = field(d, "entitlements-dict")
+            let list = if rights.ok() { field(rights, "com.apple.security.application-groups") } else { NIL }
+            if list.ok() && Rt.b_o(list, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSArray")) { for g in texts(list) { if g != "" { groups.push(g.clone()) } } }
+            Ev.release(d)
+        }
+    }
+    Ev.release(code)
+    (team, groups)
+}
+/// The same for the app and everything it carries.
+fn signers(app: str, check: bool) -> (Vec<str>, Vec<str>) needs { Rt, Seal, Ev } {
+    let teams: Vec<str> = []
+    let groups: Vec<str> = []
+    let all: Vec<str> = [app.clone()]
+    for p in walk_inside("$app\n") { all.push(p.clone()) }
+    for i in 0..all.len() {
+        let (t, g) = signed(all[i], check)
+        // A broken app speaks for nobody.
+        if i == 0 && check && t == "" && g.is_empty() && !sealed(app) { return ([], []) }
+        if t != "" && !teams.contains(t) { teams.push(t) }
+        for x in g { if !groups.contains(x) { groups.push(x.clone()) } }
+    }
+    (teams, groups)
+}
+fn sealed(app: str) -> bool needs { Rt, Seal, Ev } {
+    let raw: u64 = 0
+    if Seal.code(file_url(app), 0, mut raw) != 0 || raw == 0 { return false }
+    let ok = Seal.valid(Obj { raw }, 0, NIL) == 0
+    Ev.release(Obj { raw })
+    ok
+}
+/// Shared containers that no other app uses.
+fn own_groups(all: Vec<str>, app: str, r: Roster) -> Vec<str> needs { Rt, Seal, Ev } {
+    if all.is_empty() { return [] }
+    let used: Vec<str> = []
+    for p in r.apps {
+        if p == app || p.starts_with("$app/") { continue }
+        let (_, g) = signers(p, false)
+        for x in g { if all.contains(x) { used.push(x.clone()) } }
+    }
+    let out: Vec<str> = []
+    for g in all { if !used.contains(g) { out.push(g.clone()) } }
+    out
+}
+fn in_apps(path: str) -> bool needs { Rt } { path.starts_with("/Applications/") || path.starts_with("${home()}/Applications/") }
+
+fn read_folder(folder: str, deeper: u64) -> Vec<core.trace.Node> needs { Rt, Dust } {
+    let out: Vec<core.trace.Node> = []
+    for n in names_in(folder) {
+        let p = "$folder/$n"
+        let kind = kind_at(p)
+        if n.starts_with(".") || kind == 3 { continue }
+        let id = if kind == 2 && is_bundle(n) { id_of(p) } else { "" }
+        out.push(core.trace.Node { name: n.clone(), id: if good_id(id) { id } else { "" }, inside: if deeper > 0 && kind == 2 { read_folder(p, deeper - 1) } else { [] } })
+    }
+    out
+}
+fn is_bundle(name: str) -> bool {
+    let l = std.text.lower(name)
+    let d: Option<u64> = try l.rfind(".")
+    let at = if d is .Some(i) { i } else { return false }
+    match l[at + 1..l.len()] {
+        "app" | "appex" | "bundle" | "framework" | "plugin" | "webplugin" | "prefpane" | "qlgenerator" | "mdimporter" | "service" | "saver" | "colorpicker" => true
+        "wdgt" | "component" | "vst" | "vst3" | "clap" | "dpm" | "aaxplugin" | "dictionary" | "action" | "workflow" | "mailbundle" => true
+        _ => false
+    }
+}
+fn kind_word(k: core.trace.Kind) -> str { match k { .Support => "support", .Caches => "caches", .Preferences => "preferences", .Containers => "containers", .Logs => "logs", .State => "state", .Other => "other" } }
+/// Folders outside which nothing may ever be listed.
+fn roots() -> Vec<str> needs { Rt, Seal } {
+    let me = home()
+    let out: Vec<str> = ["$me/Library", "/Library", "$me/.config", "$me/.cache", "$me/.local/share", "/private/var/db/receipts", "/Users/Shared/Library"]
+    for k in [1u64, 0] { if own_folder(k) != "" { out.push(own_folder(k)) } }
+    out
+}
+fn own_folder(caches: u64) -> str needs { Seal } {
+    let p = Seal.own(caches).to_str() ?? ""
+    let q = if p.ends_with("/") { p[0..p.len() - 1].clone() } else { p.clone() }
+    if q.starts_with("/var/") { "/private$q" } else { q }
+}
+fn trail(path: str, group: str, name: str, id: str, sure: bool, on: bool, w: core.trace.Who, crash: bool) -> Option<Trail> {
+    let called = if id != "" { id.clone() } else { core.trace.owner_of(name) ?? "" }
+    let shared = if called == "" { "" } else { core.trace.group_named(called, w) }
+    if shared == "" { shared = core.trace.group_named(name, w) }
+    if shared != "" { return .Some(Trail { path: path.clone(), group: group.clone(), sure, on, shared }) }
+    let owner = if called == "" { "" } else { core.trace.owner_among(called, w, false) }
+    if owner == "" { owner = core.trace.owner_among(name, w, crash) }
+    if owner == "" { owner = core.trace.shortest(w) }
+    if owner == "" { .None } else { .Some(Trail { path: path.clone(), group: group.clone(), sure, on, owner, proof: called }) }
+}
+/// Everything of the app's, the app first and then by kind, largest first. `gone` is for an app already in the Trash.
+pub fn look_around(g: Goodbye, gone: bool) -> Vec<Trail> needs { Rt, Dust, Seal, Seek, Ev } {
+    let p = Rt.pool()
+    let out = around(g, gone)
+    Rt.drain(p)
+    out
+}
+fn around(g: Goodbye, gone: bool) -> Vec<Trail> needs { Rt, Dust, Seal, Seek, Ev } {
+    let turn = Dust.turn()
+    let ids = ids_in(g.app)
+    // A copy somewhere else says nothing about files the installed one uses.
+    let claims = gone || in_apps(g.app)
+    let r = if claims { roster(ids) } else { Roster { apps: [], carries: Map.new() } }
+    claims = claims && r.alone(g.id, g.app)
+    let mine: Vec<str> = []
+    if claims { for i in ids { if r.alone(i, g.app) { mine.push(i.clone()) } } }
+    let (teams, groups) = signers(g.app, true)
+    let own = if claims { own_groups(groups, g.app, r) } else { [] }
+    let info = info_of(g.app)
+    let names: Vec<str> = [text(Rt.o_o(files(), Rt.sel(c"displayNameAtPath:"), ns(g.app))), leaf(g.app), word_in(info, "CFBundleName"), word_in(info, "CFBundleDisplayName")]
+    let titles = core.trace.titles(names)
+    if word_in(info, "CFBundleExecutable") != "" { titles.push(word_in(info, "CFBundleExecutable")) }
+    let w = core.trace.who(g.id, mine, titles, teams, own)
+    let found: Vec<Trail> = []
+    if !gone { found.push(Trail { path: g.app.clone(), group: "app", sure: true, on: true }) }
+    if !searching(turn) { return [] }
+    for f in core.trace.places(home(), own_folder(1), own_folder(0)) {
+        let here = if f.signed { core.trace.Who { groups: w.groups.clone() } } else if f.names { w.clone() } else { w.strict() }
+        if here.ids.is_empty() && here.groups.is_empty() { continue }
+        let all = read_folder(f.path, f.deeper)
+        let taken: Vec<str> = []
+        for h in core.trace.hits(all, here, f.deeper, f.crash, "") {
+            taken.push(h.path.clone())
+            if trail("${f.path}/${h.path}", kind_word(f.kind), leaf(h.path), h.id, h.sure == .Exact, h.sure == .Exact, here, f.crash) is .Some(t) { found.push(t) }
+        }
+        if !f.states { continue }
+        for n in all {
+            if taken.contains(n.name) { continue }
+            // Named after another app, or by a number: only what it states inside counts.
+            let id = word_in(plist_at("${f.path}/${n.name}/.com.apple.containermanagerd.metadata.plist"), "MCMMetadataIdentifier")
+            if id == "" { continue }
+            let sure = core.trace.matches_owner(id, here)
+            if sure == .No { continue }
+            let t = Trail { path: "${f.path}/${n.name}", group: "containers", sure: sure == .Exact, on: sure == .Exact, shared: core.trace.group_named(id, here) }
+            if t.shared == "" { t.shared = core.trace.group_named(n.name, here) }
+            if t.shared == "" {
+                t.owner = core.trace.owner_among(id, here, false)
+                if t.owner == "" { t.owner = core.trace.owner_among(n.name, here, false) }
+                if t.owner == "" { t.owner = core.trace.shortest(here) }
+                if good_id(id) { t.proof = id }
+            }
+            if t.owner != "" || t.shared != "" { found.push(t) }
+        }
+    }
+    if !searching(turn) { return [] }
+    let wide: Vec<str> = []
+    for p in ["${home()}/Library", "/Library", "/Users/Shared/Library"] { if is_file(p) { wide.push(p.clone()) } }
+    let words = if mine.is_empty() { "" } else { core.trace.spotlight(w) }
+    let extra: u64 = 0
+    if words != "" { for p in found_by(words, wide, 200) {
+        if extra == 80 || !core.trace.may_show(p, wide) { continue }
+        let here = core.trace.who_at(p, w)
+        let n = leaf(p)
+        let sure = core.trace.matches(n, here, false)
+        if sure == .No { continue }
+        if trail(p, kind_of_path(p), n, "", sure == .Exact, false, here, false) is .Some(t) {
+            found.push(t)
+            extra += 1
+        }
+    } }
+    let ways: Vec<core.trace.Way> = []
+    for t in found { ways.push(core.trace.Way { path: t.path.clone(), sure: t.sure, on: t.on }) }
+    let out: Vec<Trail> = []
+    let inside = roots()
+    for (i, on) in core.trace.distinct(ways) {
+        if !searching(turn) { return [] }
+        let t = found[i].clone()
+        let allowed = t.path == g.app
+        for r in inside { if t.path.starts_with("$r/") { allowed = true } }
+        if !allowed || Seal.straight(c_path(t.path)) == 0 { continue }
+        t.on = on && !gone
+        t.mark = mark_of(t.path)
+        t.size = room(t.path)
+        if t.mark != "" { out.push(t) }
+    }
+    out.sort_by({ a, b => if rank(a.group) == rank(b.group) { b.size.cmp(a.size) } else { rank(a.group).cmp(rank(b.group)) } })
+    out
+}
+/// The kinds of file, in the order they are shown.
+pub const KINDS: [str; 8] = ["app", "support", "caches", "preferences", "containers", "logs", "state", "other"]
+fn rank(g: str) -> u64 {
+    for i in 0..KINDS.len() { if KINDS[i] == g { return i } }
+    KINDS.len()
+}
+fn kind_of_path(p: str) -> str { if p.contains("/Caches") { "caches" } else if p.contains("/Preferences") { "preferences" } else if p.contains("/Group Containers") || p.contains("/Containers") { "containers" } else if p.contains("/Logs") { "logs" } else if p.contains("/Saved Application State") { "state" } else if p.contains("/Application Support") { "support" } else { "other" } }
+
+/// Asks the app, and whatever it carries that is running, to quit. Waits a few seconds for them.
+fn quit_whole(app: str) needs { Rt, Ev } {
+    for round in 0..15 {
+        let left = false
+        let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+        for i in 0..count(list) {
+            let u = Rt.o(at(list, i), Rt.sel(c"bundleURL"))
+            let p = if u.ok() { real_path(u) } else { "" }
+            if p != app && !p.starts_with("$app/") { continue }
+            left = true
+            if round == 0 { let _ = Rt.b(at(list, i), Rt.sel(c"terminate")) }
+        }
+        if !left { return }
+        pause(200000)
+    }
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Gone { pub freed: i64 = 0, pub stayed: Vec<str> = [] }
+/// Moves the chosen files to the Trash, checking again that each still belongs only to this app. `brewed` says Homebrew
+/// has just removed the app itself.
+pub fn say_goodbye(g: Goodbye, brewed: bool) -> Gone needs { Rt, Dust, Seal, Seek, Ev } {
+    let out = Gone {}
+    let there = is_there(g)
+    if there { quit_whole(g.app) }
+    let away = brewed && is_gone(g.app)
+    let ids: Vec<str> = [g.id.clone()]
+    for t in g.trail { for i in [t.owner, t.proof] { if i != "" && !ids.contains(i) { ids.push(i.clone()) } } }
+    let r = roster(ids)
+    let claims = (there || away) && r.alone(g.id, g.app)
+    let now = if there { ids_in(g.app) } else { [] }
+    let groups: Vec<str> = []
+    if there {
+        let (_, x) = signers(g.app, true)
+        groups = x
+    }
+    let shared: Vec<str> = []
+    for t in g.trail { if t.shared != "" && !shared.contains(t.shared) && (away || groups.contains(t.shared)) { shared.push(t.shared.clone()) } }
+    let own = if claims { own_groups(shared, g.app, r) } else { [] }
+    let inside = roots()
+    let took = away
+    let stuck: Vec<Trail> = []
+    for t in g.trail {
+        let mine = if t.group == "app" { t.path == g.app } else if !claims { false } else if t.shared != "" { own.contains(t.shared) } else { t.owner != "" && r.alone(t.owner, g.app) && (away || among(now, t.owner)) && (t.proof == "" || r.alone(t.proof, g.app)) }
+        // Something new in the app's place means it was updated, not removed.
+        let steady = if took && t.group != "app" { is_gone(g.app) } else { is_there(g) }
+        if !mine || !steady { out.stayed.push(t.path.clone()) } else if !still(t, g, inside) {
+            // Somebody else may have taken it already.
+            if is_gone(t.path) { out.freed += t.size } else { out.stayed.push(t.path.clone()) }
+        } else if trash_file(t.path) {
+            if t.group == "app" { took = true }
+            out.freed += t.size
+        } else { stuck.push(t.clone()) }
+    }
+    let ask: Vec<str> = []
+    for t in stuck {
+        let steady = if took && t.group != "app" { is_gone(g.app) } else { is_there(g) }
+        if steady && still(t, g, inside) { ask.push(t.path.clone()) }
+    }
+    if !ask.is_empty() { finder_trash(ask) }
+    for t in stuck { if is_gone(t.path) { out.freed += t.size } else { out.stayed.push(t.path.clone()) } }
+    out
+}
+fn among(ids: Vec<str>, id: str) -> bool {
+    for i in ids { if std.text.lower(i) == std.text.lower(id) { return true } }
+    false
+}
+fn still(t: Trail, g: Goodbye, inside: Vec<str>) -> bool needs { Rt, Dust, Seal } {
+    if t.mark == "" || mark_of(t.path) != t.mark || Seal.straight(c_path(t.path)) == 0 || is_vital(t.path) { return false }
+    if t.path == g.app { return true }
+    for r in inside { if t.path.starts_with("$r/") { return true } }
+    false
+}
+
+/// Apps that may be removed, by name, with their size and when they were last opened, in seconds since 1970.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Resident { pub path: str, pub name: str, pub size: i64 = 0, pub used: f64 = 0.0 }
+pub fn residents() -> Vec<Resident> needs { Rt, Dust, Seal } {
+    let all: Vec<str> = []
+    for r in ["/Applications", "${home()}/Applications"] { list_apps(mut all, r, 3) }
+    let out: Vec<Resident> = []
+    for p in all {
+        let (g, _) = consider(p)
+        if g is .Some(x) { out.push(Resident { path: x.app, name: x.name }) }
+    }
+    out.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    out
+}
+pub fn last_opened(path: str) -> f64 needs { Rt, Seek, Ev } {
+    let i = Seek.item(NIL, ns(path))
+    if !i.ok() { return 0.0 }
+    let d = Seek.told(i, ns("kMDItemLastUsedDate"))
+    let t = if d.ok() { Rt.f(d, Rt.sel(c"timeIntervalSince1970")) } else { 0.0 }
+    if d.ok() { Ev.release(d) }
+    Ev.release(i)
+    t
+}

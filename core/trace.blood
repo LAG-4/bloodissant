@@ -244,6 +244,7 @@ pub fn token(s: str) -> str {
     out
 }
 fn combining(c: u32) -> bool { c >= 0x300 && c <= 0x36F || c >= 0x483 && c <= 0x489 || c >= 0x591 && c <= 0x5BD || c >= 0x610 && c <= 0x61A || c >= 0x64B && c <= 0x669 || c >= 0x93A && c <= 0x94F && c != 0x93D || c >= 0x1AB0 && c <= 0x1ACE || c >= 0x1DC0 && c <= 0x1DFF || c >= 0x20D0 && c <= 0x20F0 || c >= 0x3099 && c <= 0x309A || c >= 0xFE00 && c <= 0xFE0F || c >= 0xFE20 && c <= 0xFE2F }
+fn letters(s: str) -> u64 { std.text.grapheme_count(s) }
 fn long(s: str, n: u64) -> bool { std.text.grapheme_count(s) >= n }
 /// Last parts and names too common to say anything.
 fn common(s: str) -> bool {
@@ -427,3 +428,84 @@ pub fn who_at(path: str, w: Who) -> Who {
     w.clone()
 }
 pub fn Who.strict(w: Who) -> Who { Who { ids: w.ids.clone(), teams: w.teams.clone(), groups: w.groups.clone() } }
+
+/// A folder's content as far as it was read. `id` is what a bundle calls itself.
+pub struct Node { pub name: str, pub id: str = "", pub inside: Vec<Node> = [] }
+pub struct Hit { pub path: str, pub sure: Match, pub id: str = "" }
+/// Entries that belong to the app. A folder that only seems related gives way to better finds inside it.
+pub fn hits(all: Vec<Node>, w: Who, deeper: u64, crash: bool, above: str) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for n in all {
+        let path = if above == "" { n.name.clone() } else { "$above/${n.name}" }
+        let by_id: Match = if n.id == "" { .No } else { matches(n.id, w, crash) }
+        let by_name = matches(n.name, w, crash)
+        let sure: Match = if by_id == .Exact || by_name == .Exact { .Exact } else if by_id == .Related || by_name == .Related { .Related } else { .No }
+        let inner: Vec<Hit> = if sure != .Exact && deeper > 0 && !n.inside.is_empty() { hits(n.inside, w, deeper - 1, crash, path) } else { [] }
+        if sure != .No && inner.is_empty() { out.push(Hit { path, sure, id: if by_id == .No { "" } else { n.id.clone() } }) } else { for h in inner { out.push(h.clone()) } }
+    }
+    out
+}
+/// Which of the app's identifiers something goes with, longest first, or its shortest when only a name matched.
+pub fn owner_among(entry: str, w: Who, crash: bool) -> str {
+    let ids = w.ids.clone()
+    ids.sort()
+    ids.sort_by({ a, b => letters(b).cmp(letters(a)) })
+    for i in ids { if matches(entry, Who { ids: [i.clone()] }, crash) != .No { return i.clone() } }
+    if matches(entry, w, crash) != .No { shortest(w) } else { "" }
+}
+pub fn shortest(w: Who) -> str {
+    let out = ""
+    for i in w.ids { if out == "" || letters(i) < letters(out) || letters(i) == letters(out) && i.cmp(out) == .Less { out = i.clone() } }
+    out
+}
+/// The shared container's identifier that a name stands for.
+pub fn group_named(name: str, w: Who) -> str {
+    let b = bare(name)
+    for g in w.groups { if g == name || g == b { return g.clone() } }
+    ""
+}
+/// A found path and how sure it is.
+@derive(Eq)
+pub struct Way { pub path: str, pub sure: bool, pub on: bool }
+/// Which of these to keep, by position: one line for a path, none for what is inside another, and nothing that only seems
+/// related around something sure.
+pub fn distinct(all: Vec<Way>) -> Vec<(u64, bool)> {
+    let order: Vec<u64> = []
+    for i in 0..all.len() { order.push(i) }
+    order.sort_by({ a, b => all[a].path.len().cmp(all[b].path.len()) })
+    let out: Vec<(u64, bool)> = []
+    for i in order {
+        let c = all[i]
+        let skip = false
+        if !c.sure { for d in all { if d.sure && d.path.starts_with("${c.path}/") { skip = true } } }
+        if skip { continue }
+        for k in 0..out.len() {
+            let (j, on) = out[k]
+            if all[j].path == c.path {
+                out[k] = (if !all[j].sure && c.sure { i } else { j }, on || c.on)
+                skip = true
+            } else if c.path.starts_with("${all[j].path}/") { skip = true }
+        }
+        if !skip { out.push((i, c.on)) }
+    }
+    out
+}
+
+/// An app the Finder moved from an Applications folder to the Trash arrives as two renames, one right after the other, of
+/// the same file.
+pub struct Moves { at: u64 = 0, file: u64 = 0, from: str = "" }
+pub fn Moves.take(mut m: Moves, path: str, file: u64, at: u64, home: str) -> Option<str> {
+    let (was_at, was_file, from) = (m.at, m.file, m.from.clone())
+    m.at = 0
+    m.file = 0
+    m.from = ""
+    if file == 0 || !low(path).ends_with(".app") { return .None }
+    if path.starts_with("/Applications/") || path.starts_with("$home/Applications/") {
+        m.at = at
+        m.file = file
+        m.from = path.clone()
+        return .None
+    }
+    if from == "" || was_at + 1 != at || was_file != file { return .None }
+    .Some(from)
+}

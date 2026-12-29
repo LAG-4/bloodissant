@@ -8,6 +8,7 @@ pub extern service Seek {
     fn run(q: Obj, how: u64) -> bool = "MDQueryExecute";
     fn count(q: Obj) -> i64 = "MDQueryGetResultCount";
     fn result(q: Obj, i: i64) -> Obj = "MDQueryGetResultAtIndex";
+    fn item(from: Obj, path: Obj) -> Obj = "MDItemCreate";
     fn told(item: Obj, name: Obj) -> Obj = "MDItemCopyAttribute";
 }
 

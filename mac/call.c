@@ -173,3 +173,80 @@ void bl_ask_notify(void *center) {
 void bl_notify(void *center, void *request) {
     ((void (*)(void *, void *, void *, void *))objc_msgSend)(center, sel_registerName("addNotificationRequest:withCompletionHandler:"), request, (void *)^(void *error) {});
 }
+
+// Programs an app carries: extensions, services and login items. Takes and returns paths, one per line.
+static void inside(int dir, const char *path, int depth, int *left, char **out, size_t *used, size_t *room) {
+    DIR *d = fdopendir(dir);
+    if (!d) { close(dir); return; }
+    for (struct dirent *e; *left > 0 && (e = readdir(d));) {
+        if (e->d_type != DT_DIR || e->d_name[0] == '.') continue;
+        size_t a = strlen(path), b = strlen(e->d_name);
+        char *next = malloc(a + b + 2);
+        if (!next) break;
+        memcpy(next, path, a);
+        next[a] = '/';
+        memcpy(next + a + 1, e->d_name, b + 1);
+        const char *dot = strrchr(e->d_name, '.');
+        int login = dot && !strcasecmp(dot, ".app") && strstr(next, "/Contents/Library/LoginItems/");
+        if (dot && (login || !strcasecmp(dot, ".appex") || !strcasecmp(dot, ".xpc"))) {
+            size_t n = a + b + 2;
+            if (*used + n + 1 > *room) {
+                char *more = realloc(*out, (*room + n) * 2);
+                if (more) { *out = more; *room = (*room + n) * 2; }
+            }
+            if (*used + n + 1 <= *room) {
+                memcpy(*out + *used, next, n - 1);
+                (*out)[*used + n - 1] = '\n';
+                *used += n;
+                (*out)[*used] = 0;
+                --*left;
+            }
+        }
+        int fd = depth < 24 ? openat(dirfd(d), e->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+        if (fd >= 0) inside(fd, next, depth + 1, left, out, used, room);
+        free(next);
+    }
+    closedir(d);
+}
+char *bl_inside(const char *apps) {
+    size_t count = 0;
+    for (const char *p = apps; p && *p; p++) if (*p == '\n') count++;
+    char **found = calloc(count + 1, sizeof *found), *list = strdup(apps ? apps : "");
+    char **each = calloc(count + 1, sizeof *each);
+    size_t k = 0;
+    for (char *save = 0, *p = list ? strtok_r(list, "\n", &save) : 0; p && each && k <= count; p = strtok_r(0, "\n", &save)) each[k++] = p;
+    if (found && each) dispatch_apply(k, DISPATCH_APPLY_AUTO, ^(size_t i) {
+        int left = 256, fd = open(each[i], O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        size_t used = 0, room = 0;
+        if (fd >= 0) inside(fd, each[i], 0, &left, &found[i], &used, &room);
+    });
+    size_t all = 1;
+    for (size_t i = 0; found && i < k; i++) if (found[i]) all += strlen(found[i]);
+    char *out = calloc(all, 1), *at = out;
+    for (size_t i = 0; found && i < k; i++) if (found[i]) { if (at) at = stpcpy(at, found[i]); free(found[i]); }
+    free(found);
+    free(each);
+    free(list);
+    return out;
+}
+// This account's own folder for caches (1) or for short lived files (0).
+const char *bl_own(word caches) {
+    static char at[2][1024];
+    word k = caches != 0;
+    if (!at[k][0]) confstr(caches ? _CS_DARWIN_USER_CACHE_DIR : _CS_DARWIN_USER_TEMP_DIR, at[k], sizeof at[k]);
+    return at[k];
+}
+// Whether no part of this path is a link.
+word bl_straight(const char *path) {
+    char at[2048];
+    struct stat s;
+    size_t n = path ? strlen(path) : 0;
+    if (!n || n >= sizeof at || path[0] != '/' || strstr(path, "/../")) return 0;
+    memcpy(at, path, n + 1);
+    for (size_t i = 1; i <= n; i++) if (path[i] == '/' || path[i] == 0) {
+        at[i] = 0;
+        if (lstat(at, &s) != 0 || S_ISLNK(s.st_mode)) return 0;
+        at[i] = path[i];
+    }
+    return 1;
+}

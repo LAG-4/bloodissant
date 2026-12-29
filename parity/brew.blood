@@ -1,0 +1,133 @@
+namespace parity
+
+/// Text written in hexadecimal; `-` is nothing.
+fn plain_of(s: str) -> str { if s == "-" { "" } else { unhex(s) } }
+fn hex_of(s: str) -> str { if s == "" { "-" } else { hexed(s) } }
+fn sorted_list(v: Vec<str>) -> str {
+    let w = v.clone()
+    w.sort_by({ a, b => a.cmp(b) })
+    std.text.join(w, "\u{1}")
+}
+fn shown(p: core.brew.Package) -> str {
+    let asked = if p.asked is .Some(b) { bit(b) } else { "?" }
+    std.text.join([if p.cask { "cask" } else { "formula" }, p.name.clone(), p.title.clone(), p.about.clone(), p.here.clone(), p.newest.clone(), p.home.clone(), asked, std.text.join(p.needs_, ","), p.next.clone(), bit(p.pinned)], "\u{2}")
+}
+fn package_of(s: str) -> core.brew.Package {
+    let f = s.split("\u{2}")
+    core.brew.Package { cask: f[0] == "cask", name: f[1].clone(), title: f[2].clone(), here: f[4].clone(), asked: match f[7] { "1" => .Some(true), "0" => .Some(false), _ => .None }, needs_: if f[8] == "" { [] } else { f[8].split(",") }, next: f[9].clone() }
+}
+fn stage_name(s: Option<core.brew.Stage>) -> str {
+    if s is .Some(x) { match x { .Preparing => "preparing", .Downloading => "downloading", .Installing => "installing", .Removing => "removing", .Updating => "updating", .Finishing => "finishing", .Refreshing => "refreshing" } } else { "-" }
+}
+fn readable(v: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for s in v { out.push(if s.starts_with("x") { unhex(s).replace("\u{1}", " / ").replace("\u{2}", ";") } else { s.clone() }) }
+    std.text.join(out, " | ")
+}
+fn names_of(at: Vec<u64>, all: Vec<core.brew.Package>, with: str) -> str {
+    let out: Vec<str> = []
+    for i in at { out.push(all[i].name.clone()) }
+    std.text.join(out, with)
+}
+/// Homebrew's answers, commands and shell set-up.
+pub fn brew(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    for line in all.lines() {
+        let f = line.split("\t")
+        let want: Vec<str> = []
+        let got: Vec<str> = []
+        match f[0] {
+            "T" => {
+                let t = plain_of(f[1])
+                want = f[2..4].to_vec()
+                got = [bit(core.brew.is_token(t)), hex_of(core.brew.quote(t))]
+            }
+            "I" => {
+                want = [f[2].clone()]
+                got = [if core.brew.packages(plain_of(f[1])) is .Some(l) {
+                    let v: Vec<str> = []
+                    for p in l { v.push(shown(p)) }
+                    hex_of(sorted_list(v))
+                } else { "none" }]
+            }
+            "O" => {
+                want = f[3..f.len()].to_vec()
+                if core.brew.casks(plain_of(f[1])) is .Some(l) {
+                    let v: Vec<str> = []
+                    for c in l { v.push(std.text.join([c.name.clone(), c.title.clone(), c.here.clone(), std.text.join(c.files, ","), std.text.join(c.paths, ",")], "\u{2}")) }
+                    let who = match core.brew.owner(plain_of(f[2]), l) { .Nobody => "nobody", .Unsure => "unsure", .By(c) => "by ${c.name} ${c.title} ${c.here}" }
+                    got = [hex_of(std.text.join(v, "\u{1}")), hex_of(who)]
+                } else { got = ["none"] }
+            }
+            "N" => {
+                want = [f[2].clone()]
+                got = [if core.brew.newer(plain_of(f[1])) is .Some(l) {
+                    let v: Vec<str> = []
+                    for p in l { v.push(std.text.join([p.id.clone(), p.next.clone(), p.here.clone(), bit(p.pinned)], "\u{2}")) }
+                    hex_of(sorted_list(v))
+                } else { "none" }]
+            }
+            "G" => {
+                want = f[3..6].to_vec()
+                let l: Vec<core.brew.Package> = []
+                for s in plain_of(f[1]).split("\u{1}") { l.push(package_of(s)) }
+                let visible = f[2].split(",")
+                let at: Vec<u64> = []
+                for i in 0..l.len() { if visible.contains(l[i].name) { at.push(i) } }
+                let g = core.brew.fold(at, l)
+                let under: Vec<str> = []
+                for i in g.rows { under.push(names_of(g.under.get_cloned(i) ?? [], l, "+")) }
+                got = ["=${names_of(g.rows, l, ",")}", "=${std.text.join(under, ",")}", "=${names_of(g.idle, l, ",")}"]
+            }
+            "P" => {
+                want = f[3..9].to_vec()
+                let s = plain_of(f[1])
+                let share = if core.brew.share(s) is .Some(v) { "${v.to_bits()}" } else { "-" }
+                got = [share, stage_name(core.brew.stage(s, f[2])), if core.brew.doing(s) is .Some(d) { hex_of(d) } else { "none" }, hex_of(core.brew.problem(s)), bit(core.brew.wants_terminal(s)), core.brew.tap_named(s) ?? "-"]
+            }
+            "S" => {
+                let brew = plain_of(f[1])
+                let shell = plain_of(f[2])
+                let home = plain_of(f[3])
+                want = f[5..7].to_vec()
+                // The command inside varies, so the script around it is compared through its own first words.
+                let script = plain_of(f[4])
+                let args = "${core.brew.quote(brew)} upgrade "
+                let mine = core.brew.script("@@", shell)
+                let same = script.contains(if brew.contains("'") { "upgrade" } else { args }) && script.starts_with(mine[0..(mine.len() - core.brew.quote("@@").len() - 1)])
+                got = [hex_of(std.text.join(core.brew.shell_files(home, shell), "\u{1}")), hex_of(core.brew.shell_setup(brew, home, shell))]
+                if !same { got.push("script") }
+            }
+            "C" => {
+                want = [f[3].clone(), f[5].clone()]
+                let v: Vec<str> = []
+                for (name, c) in core.brew.counts(plain_of(f[1]), f[2] == "1") { v.push("$name:$c") }
+                v.sort_by({ a, b => a.cmp(b) })
+                got = ["=${std.text.join(v, ",")}", core.brew.short_count(std.num.parse_i64(f[4]) ?? 0)]
+            }
+            "E" => {
+                want = [f[2].clone(), "1"]
+                let last: Map<str, str> = Map.new()
+                let names: Vec<str> = []
+                for (k, x) in core.brew.exports(plain_of(f[1]), "__VORSSAINT_ENV_DUMP__") {
+                    if !names.contains(k) { names.push(k.clone()) }
+                    last.insert(k.clone(), x.clone())
+                }
+                let v: Vec<str> = []
+                for k in names { v.push("$k=${last.get_cloned(k) ?? ""}") }
+                let long = plain_of(f[3])
+                let end = core.brew.kept(long, 40)
+                got = [hex_of(sorted_list(v)), bit(if long.len() <= 40 { end == long } else { end.len() <= 40 && end.len() > 34 && long.ends_with(end[4..end.len()]) })]
+            }
+            _ => {}
+        }
+        n += 1
+        if got != want {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("${f[0]} ${plain_of(f[1])}\n  want ${readable(want)}\n  got  ${readable(got)}") }
+        }
+    }
+    std.sys.Stdio.eprintln("brew: $n cases, $bad differ")
+    bad
+}
