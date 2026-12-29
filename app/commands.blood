@@ -15,6 +15,15 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             a.tab = std.num.parse_u64(f[1]) ?? 0
             fill_settings(a, false)
         }
+        "box" => {
+            a.tool = std.num.min(number(f[1]).to_u64(), rooms().len() - 1)
+            open_tools(mut a)
+        }
+        "tooltab" => {
+            a.tool = number(f[1]).to_u64()
+            fill_tools(mut a, false)
+        }
+        "sweep" => sweep_command(mut a, f)
         "keys" => new_keys(mut a, f)
         "snip" => snippet_command(mut a, f)
         "login" => if !mac.set_at_login(!mac.at_login()) { a.note = "macOS didn't change the login item" }
@@ -122,6 +131,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 /// Runs on another thread. Returns the job's name, with what went wrong after a `!`.
 fn work(job: str) -> str needs { mac.Mac } {
     let f = job.split("|")
+    if f[0] == "sweep" { return sweep_work(job, f) }
     if finder_work(f) is .Some(result) { return result }
     if extra_work(job, f) is .Some(result) { return result }
     if bar_work(job, f) is .Some(result) { return result }
@@ -185,7 +195,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
-    if finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if sweep_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

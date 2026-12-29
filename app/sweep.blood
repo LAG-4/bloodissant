@@ -1,0 +1,362 @@
+/// The Tools window, and its first page: finding what can go, choosing, and moving that to the Trash.
+namespace app
+
+struct Sweep {
+    /// Counts searches, so what an old one still finds is ignored.
+    turn: u64 = 0
+    phase: Phase = .Idle
+    /// The kind being looked for now.
+    at: str = ""
+    found: Vec<mac.Dirt> = []
+    /// Kinds whose list is open, and how many lines each shows.
+    open: Vec<str> = []
+    more: u64 = 1
+    freed: i64 = 0
+    failed: i64 = 0
+    /// When the next automatic cleaning is due, in seconds since 1970, and whether one is running.
+    due: f64 = 0.0
+    running: bool = false
+}
+@derive(Copy, Eq)
+enum Phase { Idle, Looking, Ready, Moving, Done }
+
+const CLEAN_WHEN: str = "cleanerScheduleFrequency"
+const LINES: u64 = 100
+
+struct Look { group: str, title: str, symbol: str, tint: str, why: str }
+fn looks() -> Vec<Look> {
+    [
+        Look { group: "caches", title: "App caches", symbol: "shippingbox.fill", tint: "blue", why: "Apps make these again when they need them" }
+        Look { group: "leftovers", title: "Left by removed apps", symbol: "puzzlepiece.fill", tint: "orange", why: "A good guess, so nothing here starts ticked" }
+        Look { group: "logs", title: "Logs", symbol: "text.alignleft", tint: "teal", why: "Notes apps keep for finding faults" }
+        Look { group: "developer", title: "Xcode files", symbol: "hammer.fill", tint: "indigo", why: "Built again when you open a project" }
+        Look { group: "startup", title: "Startup items without an app", symbol: "power", tint: "red", why: "Their programs are gone" }
+        Look { group: "shots", title: "Forgotten screenshots", symbol: "camera.viewfinder", tint: "purple", why: "Never renamed or opened again" }
+        Look { group: "backups", title: "iPhone and iPad backups", symbol: "iphone", tint: "pink", why: "The only copy, if you don't use iCloud" }
+        Look { group: "trash", title: "The Trash", symbol: "trash.fill", tint: "gray", why: "Emptying it can't be undone" }
+    ]
+}
+fn group_title(g: str) -> str {
+    for l in looks() { if l.group == g { return l.title.clone() } }
+    ""
+}
+
+fn rooms() -> Vec<Tab> {
+    [
+        Tab { title: CLEAN, symbol: "sparkles", tint: "teal" }
+    ]
+}
+const CLEAN: str = "Clean up"
+
+fn open_tools(mut a: App) needs { mac.Mac } {
+    a.tools.open("Bloodissant Tools")
+    fill_tools(mut a, false)
+    a.tools.front()
+}
+fn fill_tools(mut a: App, keep: bool) needs { mac.Mac } {
+    let all = rooms()
+    let rows: Vec<(str, str, str, str)> = []
+    for i in 0..all.len() { rows.push((all[i].title.clone(), all[i].symbol.clone(), all[i].tint.clone(), "tooltab|$i")) }
+    a.tools.list(a.target, rows, a.tool)
+    let p = mac.page(mac.PAGE_W, a.target)
+    p.title(all[a.tool].title)
+    let under: (str, Vec<(mac.Obj, f64, f64)>) = match all[a.tool].title { _ => fill_clean(mut p, a) }
+    a.tools.under(a.target, under.0, under.1)
+    a.tools.fill(move p, keep)
+}
+
+fn chosen_size(s: Sweep) -> i64 {
+    let n: i64 = 0
+    for d in s.found { if d.on { n += d.size } }
+    n
+}
+/// The clean-up page. Returns what goes under it: words and the main button.
+fn fill_clean(mut p: mac.Page, a: App) -> (str, Vec<(mac.Obj, f64, f64)>) needs { mac.Mac } {
+    let t = a.target
+    let s = a.sweep
+    let (whole, free) = mac.disk_room()
+    match s.phase {
+        .Idle | .Done => {
+            p.shares([((whole - free).to_f64() / std.f64.max(whole.to_f64(), 1.0), "blue")])
+            p.note("${mac.size_text(free)} free of ${mac.size_text(whole)}")
+            if s.phase == .Done {
+                p.item([mac.view_of(mac.tile(if s.failed == 0 { "checkmark" } else { "exclamationmark" }, if s.failed == 0 { "green" } else { "orange" }, 28.0), 28.0)], if s.freed == 0 && s.failed > 0 { "Nothing was moved" } else { "${mac.size_text(s.freed)} is out of the way" }, if s.failed == 0 { "It's in the Trash, so you can still take things back." } else { "${count_words(s.failed.to_u64(), "item")} stayed, because something still uses ${if s.failed == 1 { "it" } else { "them" }} or macOS protects ${if s.failed == 1 { "it" } else { "them" }}." }, [], 0.0)
+            }
+            fill_schedule(mut p, a)
+            ("", [mac.main_button(t, "sweep|look", if s.phase == .Done { "Look again" } else { "Look for what can go" }, true)])
+        }
+        .Looking => {
+            let n: i64 = 0
+            for d in s.found { n += d.size }
+            p.shares(shares_of(s, whole))
+            p.item([mac.spinner()], if s.at == "" { "Listing your apps" } else { group_title(s.at) }, "${mac.size_text(n)} found so far", [], 0.0)
+            ("", [mac.button(t, "sweep|stop", "Stop")])
+        }
+        .Moving => {
+            p.item([mac.spinner()], "Moving to the Trash", mac.size_text(chosen_size(s)), [], 0.0)
+            ("", [])
+        }
+        .Ready => {
+            let all: i64 = 0
+            for d in s.found { all += d.size }
+            if s.found.is_empty() {
+                p.note("Nothing to clean up. Your Mac is tidy.")
+                return ("", [mac.button(t, "sweep|stop", "Done")])
+            }
+            p.shares(shares_of(s, all))
+            for l in looks() { fill_group(mut p, t, s, l) }
+            let n = chosen_size(s)
+            let trash = false
+            for d in s.found { if d.on && d.group == "trash" { trash = true } }
+            let some = false
+            for d in s.found { if d.on { some = true } }
+            ("${mac.size_text(n)} of ${mac.size_text(all)} chosen", [mac.button(t, "sweep|look", "Look again"), mac.main_button(t, if trash { "sweep|take|empty" } else { "sweep|take" }, if trash { "Empty and Move to Trash" } else { "Move to Trash" }, some)])
+        }
+    }
+}
+fn shares_of(s: Sweep, whole: i64) -> Vec<(f64, str)> {
+    let out: Vec<(f64, str)> = []
+    for l in looks() {
+        let n: i64 = 0
+        for d in s.found { if d.group == l.group { n += d.size } }
+        if n > 0 { out.push((n.to_f64() / std.f64.max(whole.to_f64(), 1.0), l.tint.clone())) }
+    }
+    out
+}
+fn fill_group(mut p: mac.Page, t: mac.Obj, s: Sweep, l: Look) needs { mac.Mac } {
+    let n: u64 = 0
+    let on: u64 = 0
+    let size: i64 = 0
+    for d in s.found { if d.group == l.group {
+        n += 1
+        size += d.size
+        if d.on { on += 1 }
+    } }
+    if n == 0 { return }
+    let state: i64 = if on == 0 { 0 } else if on == n { 1 } else { -1 }
+    let open = s.open.contains(l.group)
+    let turn: Vec<(mac.Obj, f64, f64)> = [mac.status(mac.size_text(size), "")]
+    if l.group != "trash" { turn.push(mac.sign(t, "sweep|fold|${l.group}", if open { "chevron.down" } else { "chevron.right" }, if open { "Close the list" } else { "Show the list" })) }
+    p.item([mac.tick(t, "sweep|all|${l.group}", state, l.title), mac.view_of(mac.tile(l.symbol, l.tint, 26.0), 26.0)], if n == 1 { l.title.clone() } else { "${l.title}   $n" }, l.why, turn, 0.0)
+    if !open { return }
+    let shown: u64 = 0
+    for i in 0..s.found.len() {
+        let d = s.found[i]
+        if d.group != l.group { continue }
+        if shown == LINES * s.more {
+            p.item([], "${n - shown} more", "", [mac.button(t, "sweep|more", "Show more")], 28.0)
+            return
+        }
+        shown += 1
+        let name = core.files.name(d.path)
+        let where_ = core.files.folder(d.path, mac.home())
+        p.item([mac.tick(t, "sweep|tick|$i", if d.on { 1 } else { 0 }, name)], name, if d.detail == "" || d.detail == name { where_ } else if d.group == "backups" { d.detail.clone() } else { "${d.detail}  ·  $where_" }, [mac.status(mac.size_text(d.size), "dim"), mac.sign(t, "sweep|show|$i", "magnifyingglass", "Show in the Finder")], 28.0)
+    }
+}
+
+const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+fn stored(key: str, or: i64) -> i64 needs { mac.Mac } { core.settings.Store.int(key) ?? or }
+fn fill_schedule(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    p.heading("Clean by itself")
+    let now = core.settings.Store.text(CLEAN_WHEN) ?? "off"
+    let items: Vec<(str, str, bool)> = []
+    for (v, title) in [("off", "Never"), ("daily", "Every day"), ("weekly", "Every week")] { items.push((title.clone(), "set|$CLEAN_WHEN|$v", v == now)) }
+    p.row("How often", [mac.popup(t, items, 150.0)], false)
+    if now == "daily" || now == "weekly" {
+        if now == "weekly" {
+            let day = stored("cleanerScheduleWeekday", 2)
+            let days: Vec<(str, str, bool)> = []
+            for i in 0..7 { days.push((DAYS[i].clone(), "set|cleanerScheduleWeekday|${i + 1}", day == i.to_i64() + 1)) }
+            p.row("Day", [mac.popup(t, days, 150.0)], true)
+        }
+        let hour = stored("cleanerScheduleHour", 9)
+        let minute = stored("cleanerScheduleMinute", 0)
+        let hours: Vec<(str, str, bool)> = []
+        for h in 0..24 { hours.push((mac.hour_text(h.to_i64()), "set|cleanerScheduleHour|$h", hour == h.to_i64())) }
+        let minutes: Vec<(str, str, bool)> = []
+        for m in [0i64, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55] { minutes.push((if m < 10 { ":0$m" } else { ":$m" }, "set|cleanerScheduleMinute|$m", minute == m)) }
+        p.row("Time", [mac.popup(t, hours, 90.0), mac.popup(t, minutes, 70.0)], true)
+        p.row("Tell me what it did", [mac.switch_(t, "toggle|cleanerScheduleNotify", core.settings.on("cleanerScheduleNotify"), "Tell me what it did")], true)
+        let last = mac.saved_real("cleanerLastAutoRun")
+        let bad = stored("cleanerLastAutoFailed", 0)
+        p.note("Only takes what starts ticked, and only to the Trash.${if a.sweep.due > 0.0 { " Next: ${mac.moment_text(a.sweep.due)}." } else { "" }}${if last > 0.0 { " Last: ${mac.moment_text(last)}, ${mac.size_text(stored("cleanerLastAutoFreed", 0))}${if bad > 0 { ", ${count_words(bad.to_u64(), "item")} stayed" } else { "" }}." } else { "" }}")
+    }
+    p.heading("Screenshots")
+    let age = stored("cleanerScreenshotAgeDays", 30)
+    let ages: Vec<(str, str, bool)> = [("Never", "set|cleanerScreenshotAgeDays|0", age == 0)]
+    for d in [7i64, 14, 30, 60, 90] { ages.push(("$d days", "set|cleanerScreenshotAgeDays|$d", age == d)) }
+    p.row("Forgotten after", [mac.popup(t, ages, 150.0)], false)
+}
+
+/// `sweep|what|…`, from the page.
+fn sweep_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    match f[1] {
+        "look" => {
+            a.sweep.turn += 1
+            a.sweep.phase = .Looking
+            a.sweep.at = ""
+            a.sweep.found = []
+            a.sweep.open = []
+            a.sweep.more = 1
+            mac.stop_searches(a.sweep.turn)
+            send(a, "sweep|scan|${a.sweep.turn}|${stored("cleanerScreenshotAgeDays", 30)}")
+        }
+        "stop" => {
+            a.sweep.turn += 1
+            mac.stop_searches(a.sweep.turn)
+            a.sweep.phase = .Idle
+            a.sweep.found = []
+        }
+        "fold" => {
+            let left: Vec<str> = []
+            for g in a.sweep.open { if g != f[2] { left.push(g.clone()) } }
+            if left.len() == a.sweep.open.len() { left.push(f[2].clone()) }
+            a.sweep.open = left
+        }
+        "more" => { a.sweep.more += 1 }
+        "tick" => {
+            let i = number(f[2]).to_u64()
+            if i < a.sweep.found.len() { a.sweep.found[i].on = !a.sweep.found[i].on }
+        }
+        "all" => {
+            let every = true
+            for d in a.sweep.found { if d.group == f[2] && !d.on { every = false } }
+            for i in 0..a.sweep.found.len() { if a.sweep.found[i].group == f[2] { a.sweep.found[i].on = !every } }
+        }
+        "show" => {
+            let i = number(f[2]).to_u64()
+            if i < a.sweep.found.len() { mac.reveal(a.sweep.found[i].path) }
+        }
+        "take" => {
+            let list: Vec<mac.Dirt> = []
+            for d in a.sweep.found { if d.on { list.push(d.clone()) } }
+            if list.is_empty() || a.sweep.phase != .Ready { return }
+            a.sweep.phase = .Moving
+            send(a, "sweep|take|${a.sweep.turn}|${std.json.encode(list)}")
+        }
+        _ => {}
+    }
+}
+/// Looks for each kind in turn on another thread, telling the app as it goes.
+fn sweep_scan(target: mac.Obj, f: Vec<str>) needs { mac.Mac } {
+    let turn = number(f[2]).to_u64()
+    let o = mac.owners()
+    let known: Vec<str> = []
+    for g in mac.GROUPS {
+        if !mac.searching(turn) { return }
+        mac.on_main(target, c"done:", mac.ns("sweep|at|$turn|$g"))
+        let found = mac.sweep(g, o, known, number(f[3]))
+        for d in found { known.push(d.path.clone()) }
+        if !found.is_empty() { mac.on_main(target, c"done:", mac.ns("sweep|found|$turn|${std.json.encode(found)}")) }
+    }
+    mac.on_main(target, c"done:", mac.ns("sweep|end|$turn"))
+}
+/// What the background part of cleaning answers.
+fn sweep_work(job: str, f: Vec<str>) -> str needs { mac.Mac } {
+    match f[1] {
+        "take" => {
+            let read: Option<Vec<mac.Dirt>> = try std.json.decode<Vec<mac.Dirt>>(job[12 + f[2].len()..job.len()])
+            let done = mac.take_out(read ?? [], true)
+            "sweep|gone|${f[2]}|${done.freed}|${done.failed}"
+        }
+        // Nobody is watching: only what starts ticked, and no questions.
+        "auto" => {
+            let o = mac.owners()
+            let known: Vec<str> = []
+            let list: Vec<mac.Dirt> = []
+            for g in mac.GROUPS {
+                if g == "shots" || g == "trash" || g == "backups" { continue }
+                for d in mac.sweep(g, o, known, 0) {
+                    known.push(d.path.clone())
+                    if d.advised { list.push(d.clone()) }
+                }
+            }
+            let done = if list.is_empty() { mac.Swept {} } else { mac.take_out(list, false) }
+            "sweep|auto|${done.freed}|${done.failed}"
+        }
+        // Prints what a search finds, for checking.
+        _ => {
+            let o = mac.owners()
+            let out = ""
+            let known: Vec<str> = []
+            for g in mac.GROUPS { for d in mac.sweep(g, o, known, 30) {
+                known.push(d.path.clone())
+                out.push("${d.group}\t${d.size}\t${if d.advised { "1" } else { "0" }}\t${d.path}\n")
+            } }
+            out
+        }
+    }
+}
+fn sweep_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("sweep|") { return false }
+    let f = result.split("|")
+    if f[1] == "auto" {
+        a.sweep.running = false
+        mac.save_real("cleanerLastAutoRun", mac.now_seconds())
+        mac.save_int("cleanerLastAutoFreed", number(f[2]))
+        mac.save_int("cleanerLastAutoFailed", number(f[3]))
+        if core.settings.on("cleanerScheduleNotify") {
+            let words = if number(f[2]) > 0 { "Moved ${mac.size_text(number(f[2]))} to the Trash." } else { "" }
+            if number(f[3]) > 0 { words = "$words${if words == "" { "" } else { " " }}${count_words(number(f[3]).to_u64(), "item")} stayed." }
+            mac.notify("Cleaned by itself", if words == "" { "Nothing to clean up." } else { words })
+        }
+        plan_cleaning(mut a, false)
+    } else if number(f[2]).to_u64() == a.sweep.turn {
+        match f[1] {
+            "at" => { a.sweep.at = f[3].clone() }
+            "found" => {
+                let read: Option<Vec<mac.Dirt>> = try std.json.decode<Vec<mac.Dirt>>(result[13 + f[2].len()..result.len()])
+                for d in read ?? [] { a.sweep.found.push(d.clone()) }
+            }
+            "end" => { a.sweep.phase = .Ready }
+            _ => {
+                a.sweep.phase = .Done
+                a.sweep.freed = number(f[3])
+                a.sweep.failed = number(f[4])
+                a.sweep.found = []
+            }
+        }
+    }
+    if a.tools.shown() { fill_tools(mut a, f[1] != "gone") }
+    true
+}
+
+fn next_clean(from: f64, day: i64) -> f64 needs { mac.Mac } { mac.next_time(from, stored("cleanerScheduleHour", 9), stored("cleanerScheduleMinute", 0), day) }
+/// Works out when to clean next. A time that passed while the Mac was off or asleep is made up for two minutes later.
+fn plan_cleaning(mut a: App, woke: bool) needs { mac.Mac } {
+    let how = core.settings.Store.text(CLEAN_WHEN) ?? "off"
+    if how != "daily" && how != "weekly" {
+        a.sweep.due = 0.0
+        a.sweep_timer.set(0.0, 0.0, a.target, c"clean:")
+        return
+    }
+    let now = mac.now_seconds()
+    let missed = woke && a.sweep.due > 0.0 && a.sweep.due <= now
+    let day = if how == "weekly" { std.num.max(stored("cleanerScheduleWeekday", 2), 1) } else { 0 }
+    let last = mac.saved_real("cleanerLastAutoRun")
+    let owed = last > 0.0 && next_clean(last, day) <= now
+    a.sweep.due = if missed || owed { now + 120.0 } else { next_clean(now, day) }
+    wait_to_clean(mut a)
+}
+/// Looks at the clock at least every hour, so that changes to it don't matter.
+fn wait_to_clean(mut a: App) needs { mac.Mac } {
+    let left = std.f64.max(std.f64.min(a.sweep.due - mac.now_seconds(), 3600.0), 1.0)
+    a.sweep_timer.set(left, std.f64.min(left / 10.0, 30.0), a.target, c"clean:")
+}
+fn clean_tick(mut a: App) needs { mac.Mac } {
+    if a.sweep.due <= 0.0 { return }
+    if mac.now_seconds() < a.sweep.due {
+        wait_to_clean(mut a)
+        return
+    }
+    // Someone is choosing: not now.
+    if a.sweep.running || a.sweep.phase != .Idle && a.sweep.phase != .Done {
+        a.sweep.due = mac.now_seconds() + 600.0
+        wait_to_clean(mut a)
+        return
+    }
+    a.sweep.running = true
+    a.sweep_timer.set(0.0, 0.0, a.target, c"clean:")
+    send(a, "sweep|auto")
+}

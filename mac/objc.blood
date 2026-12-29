@@ -30,6 +30,7 @@ pub extern service Rt {
     fn o(r: Obj, s: Sel) -> Obj = "objc_msgSend";
     fn o_o(r: Obj, s: Sel, a: Obj) -> Obj = "objc_msgSend";
     fn o_i(r: Obj, s: Sel, a: i64) -> Obj = "objc_msgSend";
+    fn o_ii(r: Obj, s: Sel, a: i64, b: i64) -> Obj = "objc_msgSend";
     fn o_f(r: Obj, s: Sel, a: f64) -> Obj = "objc_msgSend";
     fn o_cstr(r: Obj, s: Sel, a: std.ffi.CStr) -> Obj = "objc_msgSend";
     fn o_oso(r: Obj, s: Sel, a: Obj, b: Sel, c: Obj) -> Obj = "objc_msgSend";
@@ -138,4 +139,4 @@ pub fn boxed(n: i64) -> Obj needs { Rt } { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"
 pub fn unboxed(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"integerValue")) }
 
 /// Everything the app may ask of macOS.
-pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot, Draw, Typist, Pick, Folds, Sorted, Seek, Quiet, Lens, Metal, Keys }
+pub bundle Mac = { Rt, Dust, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot, Draw, Typist, Pick, Folds, Sorted, Seek, Quiet, Lens, Metal, Keys }

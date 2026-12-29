@@ -1,0 +1,382 @@
+/// Finding what can go, and moving it to the Trash. The rules are in `core.trace`; this looks at the disk for them, and
+/// looks again right before anything moves.
+namespace mac
+
+pub extern service Dust {
+    fn set_turn(n: u64) -> () = "bl_set_turn";
+    fn turn() -> u64 = "bl_turn";
+    fn file(path: Obj, what: u64) -> u64 = "bl_file";
+    fn extra(path: Obj, name: std.ffi.CStr, mut size: u64) -> u64 = "bl_extra";
+    fn room(path: Obj) -> u64 = "bl_room";
+    fn ask_notify(center: Obj) -> () = "bl_ask_notify";
+    fn notify(center: Obj, request: Obj) -> () = "bl_notify";
+    fn info(url: Obj) -> Obj = "CFBundleCopyInfoDictionaryInDirectory";
+}
+
+/// Something that could go. `mark` says which file on disk it was.
+@derive(std.Json, Eq) @std.Json(rename_all: "camelCase")
+pub struct Dirt { pub path: str, pub group: str, pub size: i64 = 0, pub detail: str = "", pub advised: bool = false, pub on: bool = false, pub mark: str = "" }
+
+fn c_path(path: str) -> Obj needs { Rt } { Rt.o(ns(path), Rt.sel(c"fileSystemRepresentation")) }
+fn kind_at(path: str) -> u64 needs { Rt, Dust } { Dust.file(c_path(path), 2) }
+pub fn is_gone(path: str) -> bool needs { Rt, Dust } { kind_at(path) == 0 }
+fn mark_of(path: str) -> str needs { Rt, Dust } {
+    let n = Dust.file(c_path(path), 0)
+    if n == 0 { "" } else { "${Dust.file(c_path(path), 1)}/$n" }
+}
+pub fn room(path: str) -> i64 needs { Rt, Dust } { Dust.room(c_path(path)).to_i64() }
+pub fn stop_searches(n: u64) needs { Dust } { Dust.set_turn(n) }
+pub fn searching(n: u64) -> bool needs { Dust } { Dust.turn() == n }
+
+/// A property list file as a dictionary, or nothing.
+fn plist_at(path: str) -> Obj needs { Rt } { Rt.o_o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithContentsOfFile:"), ns(path)) }
+/// Text in a dictionary from a file, where anything could be stored.
+fn word_in(d: Obj, key: str) -> str needs { Rt } {
+    let v = field(d, key)
+    if v.ok() && Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) { text(v) } else { "" }
+}
+/// An app's own description of itself.
+fn info_of(app: str) -> Obj needs { Rt, Dust } {
+    let d = Dust.info(file_url(app))
+    if d.ok() { Rt.o(d, Rt.sel(c"autorelease")) } else { NIL }
+}
+pub fn id_of(app: str) -> str needs { Rt, Dust } { word_in(info_of(app), "CFBundleIdentifier") }
+
+/// Identifiers of every app on this Mac, those that open at login with them, and what is running.
+pub fn all_apps() -> core.trace.Apps needs { Rt, Dust } {
+    let out = core.trace.Apps {}
+    for r in ["/Applications", "/System/Applications", "${home()}/Applications"] { gather_apps(mut out, r, 3) }
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    for i in 0..count(list) {
+        out.add(text(Rt.o(at(list, i), Rt.sel(c"bundleIdentifier"))))
+        let u = Rt.o(at(list, i), Rt.sel(c"bundleURL"))
+        if u.ok() { out.add(id_of(text(Rt.o(u, Rt.sel(c"path"))))) }
+    }
+    out
+}
+fn gather_apps(mut out: core.trace.Apps, folder: str, deeper: u64) needs { Rt, Dust } {
+    for n in names_in(folder) {
+        let p = joined(folder, n)
+        if n.starts_with(".") || kind_at(p) != 2 { continue }
+        if std.text.lower(n).ends_with(".app") {
+            out.add(id_of(p))
+            gather_apps(mut out, "$p/Contents/Library/LoginItems", 1)
+        } else if deeper > 1 { gather_apps(mut out, p, deeper - 1) }
+    }
+}
+/// Sound plug-ins, whose files keep licenses.
+pub fn plugins() -> core.trace.Apps needs { Rt, Dust } {
+    let out = core.trace.Apps {}
+    for l in ["${home()}/Library", "/Library"] { for f in ["Audio/Plug-Ins", "Application Support/Avid/Audio/Plug-Ins"] { gather_plugins(mut out, "$l/$f", 6) } }
+    out
+}
+fn gather_plugins(mut out: core.trace.Apps, folder: str, deeper: u64) needs { Rt, Dust } {
+    for n in names_in(folder) {
+        let p = joined(folder, n)
+        let l = std.text.lower(n)
+        if n.starts_with(".") || kind_at(p) != 2 { continue }
+        let known = false
+        for e in [".component", ".vst", ".vst3", ".clap", ".aaxplugin"] { if l.ends_with(e) { known = true } }
+        if known { out.add(id_of(p)) } else if deeper > 0 && !l.ends_with(".app") && !l.ends_with(".bundle") { gather_plugins(mut out, p, deeper - 1) }
+    }
+}
+fn registered(id: str) -> bool needs { Rt } { Rt.o_o(workspace(), Rt.sel(c"URLForApplicationWithBundleIdentifier:"), ns(id)).ok() }
+fn lives(id: str, apps: core.trace.Apps) -> bool needs { Rt } { apps.owns(id) || apps.knows_vendor(id) || registered(id) }
+/// The same, minding folders named like a web address, such as Battle.net.
+fn lives_at(id: str, path: str, apps: core.trace.Apps) -> bool needs { Rt, Dust } {
+    if lives(id, apps) { return true }
+    let up = parent(path)
+    (up == "${home()}/Library/Application Support" || up == "/Library/Application Support") && apps.owns_domain(leaf(path)) && kind_at(path) != 1
+}
+
+/// Everyone who may still own something.
+pub struct Owners { apps: core.trace.Apps, plugins: core.trace.Apps, both: core.trace.Apps }
+pub fn owners() -> Owners needs { Rt, Dust } {
+    let apps = all_apps()
+    let more = plugins()
+    let both = core.trace.Apps {}
+    for l in [apps.list(), more.list()] { for id in l { both.add(id) } }
+    Owners { apps, plugins: more, both }
+}
+/// Caches and logs of a sound plug-in go with it, so there only apps count as owners.
+fn Owners.at(o: Owners, folder: str) -> view core.trace.Apps from { o } needs { Rt } { if folder.ends_with("/Caches") || folder == "${home()}/Library/Logs" { o.apps } else { o.both } }
+
+fn owner_at(path: str, container: bool) -> Option<str> needs { Rt } {
+    let n = leaf(path)
+    if std.text.lower(n).ends_with(".localized") { return .None }
+    if container {
+        let stated = word_in(plist_at("$path/.com.apple.containermanagerd.metadata.plist"), "MCMMetadataIdentifier")
+        if stated != "" && !core.trace.is_group(stated) { if core.trace.owner_of(stated) is .Some(o) { return .Some(o) } }
+    }
+    if core.trace.is_group(n) { .None } else { core.trace.owner_of(n) }
+}
+fn dirt(path: str, group: str, detail: str, advised: bool) -> Dirt needs { Rt, Dust } { Dirt { path: path.clone(), group: group.clone(), size: room(path), detail: detail.clone(), advised, on: advised, mark: mark_of(path) } }
+
+/// The kinds of thing looked for, in the order they are shown.
+pub const GROUPS: [str; 8] = ["leftovers", "startup", "caches", "logs", "developer", "trash", "backups", "shots"]
+/// What one kind of search found, largest first. `known` holds paths already listed.
+pub fn sweep(group: str, o: Owners, known: Vec<str>, days: i64) -> Vec<Dirt> needs { Rt, Dust, Tool, Ev } {
+    let p = Rt.pool()
+    let out = look_for(group, o, known, days)
+    Rt.drain(p)
+    out
+}
+fn look_for(group: str, o: Owners, known: Vec<str>, days: i64) -> Vec<Dirt> needs { Rt, Dust, Tool, Ev } {
+    let out: Vec<Dirt> = []
+    let turn = Dust.turn()
+    let me = home()
+    match group {
+        "leftovers" => for lib in ["$me/Library", "/Library"] { for place in core.trace.PLACES {
+            let folder = "$lib/$place"
+            let cache = place == "Caches"
+            for n in names_in(folder) {
+                if !searching(turn) { return [] }
+                let p = joined(folder, n)
+                if n.starts_with(".") || cache && core.trace.hides_cache(n, o.plugins) || kind_at(p) == 3 { continue }
+                // macOS asks its privacy service each time a container is opened, so one named after a living app stays shut.
+                if place == "Containers" { if owner_at(p, false) is .Some(id) { if core.trace.is_protected(id) || lives_at(id, p, o.at(folder)) { continue } } }
+                if owner_at(p, place == "Containers") is .Some(id) { if !core.trace.is_protected(id) && !lives_at(id, p, o.at(folder)) { out.push(dirt(p, group, id, false)) } }
+            }
+        } }
+        "startup" => for folder in ["$me/Library/LaunchAgents", "/Library/LaunchAgents", "/Library/LaunchDaemons"] {
+            for n in names_in(folder) {
+                let p = joined(folder, n)
+                if !n.ends_with(".plist") || kind_at(p) == 3 { continue }
+                if orphan(p, o.both) is .Some(d) { out.push(dirt(p, group, d, true)) }
+            }
+        }
+        "caches" => for n in names_in("$me/Library/Caches") {
+            if !searching(turn) { return [] }
+            let p = "$me/Library/Caches/$n"
+            if n.starts_with(".") || core.trace.hides_cache(n, o.plugins) || known.contains(p) { continue }
+            let d = dirt(p, group, "", core.trace.ticks_cache(n, o.plugins))
+            if d.size > 0 { out.push(d) }
+        }
+        "logs" => {
+            let none = core.trace.Apps {}
+            for n in names_in("$me/Library/Logs") {
+                if !searching(turn) { return [] }
+                let p = "$me/Library/Logs/$n"
+                if n.starts_with(".") || core.trace.hides_cache(n, none) || known.contains(p) { continue }
+                let d = dirt(p, group, "", true)
+                if d.size > 0 { out.push(d) }
+            }
+        }
+        "developer" => {
+            let busy = pid_of("com.apple.dt.Xcode") != 0
+            for (p, on) in core.trace.XCODE {
+                let path = "$me$p"
+                if !is_file(path) { continue }
+                // Taking it away during a build breaks the build.
+                let d = dirt(path, group, "", on && !(p == core.trace.DERIVED && busy))
+                if d.size > 0 { out.push(d) }
+            }
+        }
+        "trash" => {
+            let all: i64 = 0
+            let n: i64 = 0
+            for f in names_in("$me/.Trash") { if !f.starts_with(".") {
+                all += room("$me/.Trash/$f")
+                n += 1
+            } }
+            if all > 0 { out.push(Dirt { path: "$me/.Trash", group: group.clone(), size: all, detail: if n == 1 { "1 item" } else { "$n items" }, mark: mark_of("$me/.Trash") }) }
+        }
+        "backups" => {
+            let root = "$me/Library/Application Support/MobileSync/Backup"
+            for n in names_in(root) {
+                let p = joined(root, n)
+                if n.starts_with(".") || kind_at(p) != 2 { continue }
+                let i = plist_at("$p/Info.plist")
+                let when = field(i, "Last Backup Date")
+                let words = word_in(i, "Device Name")
+                if when.ok() && Rt.b_o(when, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSDate")) { words = "$words${if words == "" { "" } else { ", " }}${day_text(when)}" }
+                let d = dirt(p, group, words, false)
+                if d.size > 0 { out.push(d) }
+            }
+        }
+        _ => if days > 0 {
+            let halves = day_halves()
+            let now = Rt.f(Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), Rt.sel(c"timeIntervalSince1970"))
+            for folder in shot_folders() { for n in names_in(folder) {
+                let p = joined(folder, n)
+                if n.starts_with(".") || kind_at(p) != 1 || !is_shot(p) { continue }
+                let made = Dust.file(c_path(p), 3).to_f64()
+                let day = Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), made)
+                let length: u64 = 0
+                let opened = Dust.extra(c_path(p), c"com.apple.lastuseddate#PS", mut length)
+                let used = if length >= 16 && opened < 1 << 40 { opened.to_f64() } else { 0.0 }
+                if !core.trace.shot_name(n, plain_day(day), halves) || !core.trace.shot_forgotten(made, Dust.file(c_path(p), 4).to_f64(), used, now, days) { continue }
+                let d = dirt(p, group, day_text(day), false)
+                if d.size > 0 { out.push(d) }
+            } }
+        }
+    }
+    out.sort_by({ a, b => b.size.cmp(a.size) })
+    out
+}
+
+/// What a startup item left behind is called, if it is one.
+fn orphan(path: str, apps: core.trace.Apps) -> Option<str> needs { Rt, Dust } {
+    let d = plist_at(path)
+    if !d.ok() { return .None }
+    let label = word_in(d, "Label")
+    let programs: Vec<str> = []
+    let args = field(d, "ProgramArguments")
+    let first = if args.ok() && Rt.b_o(args, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSArray")) && count(args) > 0 { at(args, 0) } else { NIL }
+    let command = if first.ok() && Rt.b_o(first, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) { text(first) } else { "" }
+    for p in [word_in(d, "Program"), command, word_in(d, "BundleProgram")] { if p.starts_with("/") { programs.push(p.clone()) } }
+    let gone: Vec<bool> = []
+    for p in programs { gone.push(is_gone(p)) }
+    if !core.trace.is_orphan(if label == "" { .None } else { .Some(label.clone()) }, programs, gone) || label != "" && lives(label, apps) { return .None }
+    .Some(if label == "" { leaf(path) } else { label })
+}
+
+fn styled_day(d: Obj, format: str) -> str needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    if format == "" { Rt.v_i(f, Rt.sel(c"setDateStyle:"), 2) } else {
+        Rt.v_o(f, Rt.sel(c"setLocale:"), Rt.o_o(Rt.cls(c"NSLocale"), Rt.sel(c"localeWithLocaleIdentifier:"), ns("en_US_POSIX")))
+        Rt.v_o(f, Rt.sel(c"setDateFormat:"), ns(format))
+    }
+    text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), d))
+}
+fn day_text(d: Obj) -> str needs { Rt } { styled_day(d, "") }
+fn plain_day(d: Obj) -> str needs { Rt } { styled_day(d, "yyyy-MM-dd") }
+/// AM and PM as macOS writes them, in every language it has.
+fn day_halves() -> Set<str> needs { Rt } {
+    let out: Set<str> = Set.new()
+    for l in texts(Rt.o(Rt.cls(c"NSLocale"), Rt.sel(c"availableLocaleIdentifiers"))) {
+        let f = new(c"NSDateFormatter")
+        Rt.v_o(f, Rt.sel(c"setLocale:"), Rt.o_o(Rt.cls(c"NSLocale"), Rt.sel(c"localeWithLocaleIdentifier:"), ns(l)))
+        for s in [c"AMSymbol", c"PMSymbol"] {
+            let h = core.trace.day_half(text(Rt.o(f, Rt.sel(s))))
+            if h != "" { let _ = out.insert(h) }
+        }
+    }
+    out
+}
+fn is_shot(path: str) -> bool needs { Rt, Dust } {
+    let length: u64 = 0
+    Dust.extra(c_path(path), c"com.apple.metadata:kMDItemIsScreenCapture", mut length) == 1 && length >= 10
+}
+fn shot_folders() -> Vec<str> needs { Rt, Tool, Ev } {
+    let v = Tool.app_value(ns("location"), ns("com.apple.screencapture"))
+    let chosen = if v.ok() { text(v) } else { "" }
+    if v.ok() { Ev.release(v) }
+    let out: Vec<str> = []
+    for f in [core.trace.shot_folder(chosen, home()), "${home()}/Desktop"] {
+        let real = real_path(file_url(f))
+        if !out.contains(real) { out.push(real) }
+    }
+    out
+}
+
+/// Folders nothing here may ever move.
+fn is_vital(path: str) -> bool needs { Rt } {
+    let me = home()
+    if path == me { return true }
+    for p in ["/", "/Applications", "/Library", "/System", "/Users", "/usr", "/bin", "/sbin", "/etc", "/var", "/private", "/opt"] { if path == p { return true } }
+    for p in ["Library", "Documents", "Desktop", "Downloads", "Pictures", "Music", "Movies"] { if path == "$me/$p" { return true } }
+    let n: u64 = 0
+    for p in path.split("/") { if p != "" { n += 1 } }
+    n < 3
+}
+/// The same file as when it was found, at a path that goes through no link.
+fn is_same(path: str, mark: str) -> bool needs { Rt, Dust } { mark != "" && mark_of(path) == mark && kind_at(path) != 3 && real_path(file_url(path)) == path }
+/// Whether a found thing may still go, now. `o` must be fresh.
+pub fn may_go(d: Dirt, o: Owners) -> bool needs { Rt, Dust, Tool, Ev } {
+    let n = leaf(d.path)
+    let up = parent(d.path)
+    let me = home()
+    if is_vital(d.path) || std.text.lower(n).ends_with(".localized") || !is_same(d.path, d.mark) { return false }
+    let in_library = false
+    for l in ["$me/Library", "/Library"] { for p in core.trace.PLACES { if up == "$l/$p" { in_library = true } } }
+    match d.group {
+        "leftovers" => in_library && core.trace.is_owner(d.detail) && !core.trace.is_protected(d.detail) && !(up.ends_with("/Caches") && core.trace.hides_cache(n, o.plugins)) && !lives_at(d.detail, d.path, o.at(up))
+        "startup" => orphan(d.path, o.both) == .Some(d.detail.clone())
+        "caches" | "logs" => {
+            if d.group == "caches" && core.trace.hides_cache(n, o.plugins) { return false }
+            // The app may have gone since, leaving only its sound plug-in: then this would no longer start ticked.
+            if d.advised && o.plugins.any() { if owner_at(d.path, false) is .Some(id) { if !core.trace.is_protected(id) && (o.plugins.owns(id) || o.plugins.knows_vendor(id)) && !lives(id, o.apps) { return false } } }
+            up == "$me/Library/${if d.group == "caches" { "Caches" } else { "Logs" }}"
+        }
+        "developer" => {
+            for (p, _) in core.trace.XCODE { if d.path == "$me$p" { return !(d.advised && p == core.trace.DERIVED && pid_of("com.apple.dt.Xcode") != 0) } }
+            false
+        }
+        "backups" => up == "$me/Library/Application Support/MobileSync/Backup"
+        "shots" => shot_folders().contains(up) && is_shot(d.path)
+        _ => false
+    }
+}
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Swept { pub freed: i64 = 0, pub failed: i64 = 0 }
+/// Moves what was chosen to the Trash. `ask` lets the Finder ask for a password for what this app may not touch.
+pub fn take_out(all: Vec<Dirt>, ask: bool) -> Swept needs { Rt, Dust, Tool, Ev } {
+    let out = Swept {}
+    // First, so that what is about to go in there can still be taken back.
+    for d in all { if d.group == "trash" { if empty_trash() { out.freed += d.size } else { out.failed += 1 } } }
+    let o = owners()
+    let stuck: Vec<Dirt> = []
+    for d in all {
+        if d.group == "trash" { continue }
+        if !may_go(d, o) { out.failed += 1 } else if trash_file(d.path) { out.freed += d.size } else { stuck.push(d.clone()) }
+    }
+    let rest: Vec<str> = []
+    if ask {
+        // Someone may have come back while the first ones moved.
+        let again = owners()
+        for d in stuck { if d.group != "startup" && may_go(d, again) { rest.push(d.path.clone()) } }
+    }
+    if !rest.is_empty() { finder_trash(rest) }
+    for d in stuck { if rest.contains(d.path) && is_gone(d.path) { out.freed += d.size } else { out.failed += 1 } }
+    out
+}
+/// Asks the Finder, which can ask the person for a password.
+fn finder_trash(paths: Vec<str>) needs { Rt } { let _ = osa("on run argv\nset targets to {}\nrepeat with p in argv\nset end of targets to POSIX file (p as text)\nend repeat\nwith timeout of 600 seconds\ntell application \"Finder\" to delete targets\nend timeout\nend run", paths) }
+
+/// When the next automatic cleaning is due after `after`, both in seconds since 1970. `weekday` counts from Sunday, 1; 0 is every day.
+pub fn next_time(after: f64, hour: i64, minute: i64, weekday: i64) -> f64 needs { Rt } {
+    let c = new(c"NSDateComponents")
+    Rt.v_i(c, Rt.sel(c"setHour:"), std.num.min(std.num.max(hour, 0), 23))
+    Rt.v_i(c, Rt.sel(c"setMinute:"), std.num.min(std.num.max(minute, 0), 59))
+    if weekday > 0 { Rt.v_i(c, Rt.sel(c"setWeekday:"), std.num.min(weekday, 7)) }
+    let from = Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), after)
+    // 1024: the next moment that exists, when the clock skips over this one.
+    let d = Rt.o_ooi(Rt.o(Rt.cls(c"NSCalendar"), Rt.sel(c"currentCalendar")), Rt.sel(c"nextDateAfterDate:matchingComponents:options:"), from, c, 1024)
+    if d.ok() { Rt.f(d, Rt.sel(c"timeIntervalSince1970")) } else { 0.0 }
+}
+pub fn now_seconds() -> f64 needs { Rt } { Rt.f(Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), Rt.sel(c"timeIntervalSince1970")) }
+/// "Mon 14:30" in the person's own style.
+pub fn moment_text(at: f64) -> str needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("EEEjmm"))
+    text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), at)))
+}
+
+fn center() -> Obj needs { Rt, Dl } {
+    // Outside an app bundle macOS ends the process for asking.
+    if text(Rt.o(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"bundleIdentifier"))) == "" { return NIL }
+    let _ = Dl.open(c"/System/Library/Frameworks/UserNotifications.framework/UserNotifications", 1)
+    Rt.o(Rt.cls(c"UNUserNotificationCenter"), Rt.sel(c"currentNotificationCenter"))
+}
+/// Asks the person whether this app may show notifications. macOS asks only once.
+pub fn ask_to_notify() needs { Rt, Dl, Dust } {
+    let c = center()
+    if c.ok() { Dust.ask_notify(c) }
+}
+pub fn notify(title: str, body: str) needs { Rt, Dl, Dust } {
+    let c = center()
+    if !c.ok() { return }
+    let n = new(c"UNMutableNotificationContent")
+    Rt.v_o(n, Rt.sel(c"setTitle:"), ns(title))
+    Rt.v_o(n, Rt.sel(c"setBody:"), ns(body))
+    Dust.notify(c, Rt.o_ooo(Rt.cls(c"UNNotificationRequest"), Rt.sel(c"requestWithIdentifier:content:trigger:"), ns(new_id()), n, NIL))
+}
+/// An hour of the day alone, as the person writes it.
+pub fn hour_text(h: i64) -> str needs { Rt } {
+    let f = new(c"NSDateFormatter")
+    Rt.v_o(f, Rt.sel(c"setTimeZone:"), Rt.o_i(Rt.cls(c"NSTimeZone"), Rt.sel(c"timeZoneForSecondsFromGMT:"), 0))
+    Rt.v_o(f, Rt.sel(c"setLocalizedDateFormatFromTemplate:"), ns("j"))
+    text(Rt.o_o(f, Rt.sel(c"stringFromDate:"), Rt.o_f(Rt.cls(c"NSDate"), Rt.sel(c"dateWithTimeIntervalSince1970:"), h.to_f64() * 3600.0)))
+}
+pub fn saved_real(key: str) -> f64 needs { Rt } { Rt.f_o(prefs(), Rt.sel(c"doubleForKey:"), ns(key)) }

@@ -279,7 +279,7 @@ pub fn editor_text(t: Obj) -> str needs { Rt } { text(Rt.o(t, Rt.sel(c"string"))
 
 /// A window with a sidebar and a page beside it. Made once, then filled again whenever its content changes.
 @derive(Copy)
-pub struct Settings { pub window: Obj = NIL, side: Obj = NIL, main: Obj = NIL }
+pub struct Settings { pub window: Obj = NIL, side: Obj = NIL, main: Obj = NIL, foot: Obj = NIL }
 const SIDE: f64 = 216.0
 const WIDE: f64 = 760.0
 const TALL: f64 = 540.0
@@ -331,6 +331,37 @@ fn fill(scroll: Obj, p: Page, keep: bool) needs { Rt, Draw, Win } {
 pub fn Settings.fill(s: Settings, move p: Page, keep: bool) needs { Rt, Draw, Win } {
     p.end()
     fill(s.main, p, keep)
+}
+const FOOT: f64 = 56.0
+/// A strip under the page for its main button, which stays in view while the page scrolls. No controls takes it away.
+pub fn Settings.under(mut s: Settings, target: Obj, words: str, controls: Vec<(Obj, f64, f64)>) needs { Rt, Draw, Win } {
+    if s.foot.ok() {
+        Rt.v(s.foot, Rt.sel(c"removeFromSuperview"))
+        s.foot = NIL
+    }
+    let all = Win.rect(Rt.o(s.window, Rt.sel(c"contentView")), Rt.sel(c"bounds"))
+    let room = if controls.is_empty() { 0.0 } else { FOOT }
+    Draw.frame(s.main, Rt.sel(c"setFrame:"), SIDE, room, WIDE - SIDE, all.h - 28.0 - room)
+    if controls.is_empty() { return }
+    let p = page(WIDE - SIDE, target)
+    let line = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(line, Rt.sel(c"setBoxType:"), 2)
+    place(p, line, 0.0, 0.0, p.w, 1.0)
+    let right = p.w - EDGE
+    let i = controls.len()
+    while i > 0 {
+        i -= 1
+        let (v, w, h) = controls[i]
+        right -= w
+        place(p, v, right, (FOOT - h) / 2.0, w, h)
+        right -= 10.0
+    }
+    place(p, label(words, 13.0, false, "dim"), EDGE + 2.0, 19.0, right - EDGE - 6.0, 18.0)
+    Draw.frame(p.view, Rt.sel(c"setFrame:"), SIDE, 0.0, p.w, FOOT)
+    // Stays at the bottom as the window grows.
+    Rt.v_i(p.view, Rt.sel(c"setAutoresizingMask:"), 32)
+    Rt.v_o(Rt.o(s.window, Rt.sel(c"contentView")), Rt.sel(c"addSubview:"), p.view)
+    s.foot = p.view
 }
 /// The sidebar's rows: what is shown, its symbol, its colour and the command.
 pub fn Settings.list(s: Settings, target: Obj, rows: Vec<(str, str, str, str)>, picked: u64) needs { Rt, Draw, Win } {
@@ -410,4 +441,114 @@ pub fn cap(target: Obj, command: str, sign: str, says: str, on: bool) -> (Obj, f
     Rt.v_o(v, Rt.sel(c"setToolTip:"), ns(says))
     send_to(v, target, command)
     (v, 34.0, 26.0)
+}
+/// The one button a page is about: filled, and pressed by Return.
+pub fn main_button(target: Obj, command: str, words: str, on: bool) -> (Obj, f64, f64) needs { Rt, Draw, Win } {
+    let (v, w, _) = button(target, command, words)
+    Rt.v_o(v, Rt.sel(c"setKeyEquivalent:"), ns("\r"))
+    Rt.v_i(v, Rt.sel(c"setControlSize:"), 3)
+    Rt.v_b(v, Rt.sel(c"setEnabled:"), on)
+    (v, w + 24.0, 32.0)
+}
+/// A tick box without words. `state` is 1, 0, or -1 for some of what it stands for.
+pub fn tick(target: Obj, command: str, state: i64, says: str) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = tick_box("", false)
+    Rt.v_b(v, Rt.sel(c"setAllowsMixedState:"), state < 0)
+    Rt.v_i(v, Rt.sel(c"setState:"), state)
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(v, target, command)
+    (v, 20.0, 20.0)
+}
+/// A small symbol to press.
+pub fn sign(target: Obj, command: str, symbol: str, says: str) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_b(v, Rt.sel(c"setBordered:"), false)
+    Rt.v_o(v, Rt.sel(c"setTitle:"), ns(""))
+    Rt.v_o(v, Rt.sel(c"setImage:"), Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(symbol), ns(says)))
+    Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("dim"))
+    Rt.v_o(v, Rt.sel(c"setToolTip:"), ns(says))
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(v, target, command)
+    (v, 22.0, 22.0)
+}
+pub fn view_of(image: Obj, side: f64) -> (Obj, f64, f64) needs { Rt } { (Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), image), side, side) }
+/// The icon the Finder shows for a file.
+pub fn file_icon(path: str, side: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let i = Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(path))
+    Draw.size(i, Rt.sel(c"setSize:"), side, side)
+    view_of(i, side)
+}
+/// One line of a panel with things before its words, a second line under them, and controls after them.
+pub fn Page.item(mut p: Page, lead: Vec<(Obj, f64, f64)>, words: str, detail: str, controls: Vec<(Obj, f64, f64)>, inset: f64) needs { Rt, Draw } {
+    p.begin()
+    let h = if detail == "" { 38.0 } else { 48.0 }
+    let x = EDGE + 14.0 + inset
+    if p.y > p.card {
+        let line = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+        Rt.v_i(line, Rt.sel(c"setBoxType:"), 2)
+        place(p, line, x, p.y, p.w - EDGE - 14.0 - x, 1.0)
+    }
+    let right = p.w - EDGE - 14.0
+    let i = controls.len()
+    while i > 0 {
+        i -= 1
+        let (v, w, t) = controls[i]
+        right -= w
+        place(p, v, right, p.y + (h - t) / 2.0, w, t)
+        right -= 8.0
+    }
+    for (v, w, t) in lead {
+        place(p, v, x, p.y + (h - t) / 2.0, w, t)
+        x += w + 8.0
+    }
+    let title = label(words, 13.0, false, "")
+    // A long name keeps its beginning and its ending.
+    Rt.v_i(title, Rt.sel(c"setLineBreakMode:"), 5)
+    Rt.v_o(title, Rt.sel(c"setToolTip:"), ns(words))
+    place(p, title, x, p.y + (if detail == "" { 10.0 } else { 7.0 }), right - x - 4.0, 18.0)
+    if detail != "" {
+        let d = label(detail, 11.0, false, "dim")
+        Rt.v_i(d, Rt.sel(c"setLineBreakMode:"), 5)
+        Rt.v_o(d, Rt.sel(c"setToolTip:"), ns(detail))
+        place(p, d, x, p.y + 25.0, right - x - 4.0, 15.0)
+    }
+    p.y += h
+}
+/// Shares of a whole side by side, each in its colour. What is left over stays gray.
+pub fn Page.shares(mut p: Page, parts: Vec<(f64, str)>) needs { Rt, Draw, Win } {
+    p.end()
+    let w = p.w - EDGE * 2.0
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), w, 22.0), Rt.sel(c"autorelease"))
+    Rt.v(image, Rt.sel(c"lockFocus"))
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, w, 22.0, 7.0, 7.0), Rt.sel(c"addClip"))
+    Rt.v(color("card"), Rt.sel(c"setFill"))
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, w, 22.0, 0.0, 0.0), Rt.sel(c"fill"))
+    let x = 0.0
+    for (share, tint) in parts {
+        // A sliver still shows.
+        let part = std.f64.max(share * w, 3.0)
+        Rt.v(color(tint), Rt.sel(c"setFill"))
+        Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), x, 0.0, std.f64.max(part - 1.5, 1.5), 22.0, 0.0, 0.0), Rt.sel(c"fill"))
+        x += part
+    }
+    Rt.v(image, Rt.sel(c"unlockFocus"))
+    let (v, _, _) = view_of(image, 22.0)
+    place(p, v, EDGE, p.y, w, 22.0)
+    p.y += 38.0
+}
+/// Something is going on.
+pub fn spinner() -> (Obj, f64, f64) needs { Rt } {
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSProgressIndicator")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(v, Rt.sel(c"setStyle:"), 1)
+    Rt.v_i(v, Rt.sel(c"setControlSize:"), 1)
+    Rt.v_o(v, Rt.sel(c"startAnimation:"), NIL)
+    (v, 16.0, 16.0)
+}
+/// "1.2 GB", as the Finder writes it.
+pub fn size_text(n: i64) -> str needs { Rt } { text(Rt.o_ii(Rt.cls(c"NSByteCountFormatter"), Rt.sel(c"stringFromByteCount:countStyle:"), n, 0)) }
+/// The startup disk's room and how much of it is free.
+pub fn disk_room() -> (i64, i64) needs { Rt } {
+    let keys = array([ns("NSURLVolumeTotalCapacityKey"), ns("NSURLVolumeAvailableCapacityForImportantUsageKey")])
+    let v = Rt.o_oe(file_url(home()), Rt.sel(c"resourceValuesForKeys:error:"), keys, 0)
+    (number(field(v, "NSURLVolumeTotalCapacityKey")) ?? 0, number(field(v, "NSURLVolumeAvailableCapacityForImportantUsageKey")) ?? 0)
 }

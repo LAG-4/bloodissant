@@ -36,6 +36,10 @@ linear struct App {
     sound: Sound = Sound {}
     notice: mac.Notice = mac.Notice {}
     settings: mac.Settings = mac.Settings {}
+    tools: mac.Settings = mac.Settings {}
+    tool: u64 = 0
+    sweep: Sweep = Sweep {}
+    sweep_timer: Timer = Timer {}
     /// The settings page on show.
     tab: u64 = 0
     /// The snippet whose fields are open there.
@@ -262,6 +266,7 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
     sync_mice(mut a)
     sync_order(mut a, false)
     sync_glow(mut a)
+    plan_cleaning(mut a, false)
 }
 
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
@@ -281,7 +286,8 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         let name = mac.selector(cmd)
         // Runs away from the main thread, so it must not touch the app's state.
         if name == "work:" {
-            mac.on_main(this, c"done:", mac.ns(work(mac.text(arg))))
+            let job = mac.text(arg)
+            if job.starts_with("sweep|scan|") { sweep_scan(this, job.split("|")) } else { mac.on_main(this, c"done:", mac.ns(work(job))) }
             return
         }
         // The app reads the clipboard some time after the keys arrive.
@@ -323,6 +329,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             if mac.confirm("Empty the Trash?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { mac.in_background(this, c"work:", mac.ns("trash")) }
             return
         }
+        if command == "sweep|take|empty" && !mac.confirm("Empty the Trash too?", "Everything in it will be deleted. You can't undo this.", "Empty the Trash") { return }
         if command.starts_with("newfile|delete") && !mac.confirm("Delete this kind of file?", "Files you already made stay.", "Delete") { return }
         if command.starts_with("choose-file|") {
             let path = mac.choose_path(false, "Choose")
@@ -338,6 +345,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 act(mut a, command)
                 // Once the switch has finished moving.
                 if a.settings.shown() && !mac.is_typing(arg) { mac.later(this, c"refill:", 0.25) }
+                if a.tools.shown() && !mac.is_typing(arg) { mac.later(this, c"retool:", if command.starts_with("toggle") { 0.25 } else { 0.0 }) }
             }
             "textDidChange:" => {
                 let t = mac.notification_object(arg)
@@ -357,6 +365,8 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 let (id, pid) = mac.launched(arg)
                 launched(mut a, id, pid)
             }
+            "retool:" => if a.tools.shown() { fill_tools(mut a, true) }
+            "clean:" => clean_tick(mut a)
             "refill:" => if a.settings.shown() { fill_settings(a, true) }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)
@@ -468,6 +478,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         "NSWorkspaceDidWakeNotification" => {
             a.asleep = false
             bluetooth_back()
+            plan_cleaning(mut a, true)
             if a.hyper.on { mac.on_main(a.target, c"keyboards:", mac.NIL) }
             look(mut a)
             // The trackpad's reports stop over sleep.
@@ -541,7 +552,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"notice:", c"hush:", c"confirmed:", c"side:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
@@ -574,6 +585,8 @@ pub fn main() {
             mac.on_main(t, c"command:", mac.ns("wipe-look"))
         } else if mac.argument(1) == "--settings" {
             mac.on_main(t, c"command:", mac.ns("settings|${mac.argument(2)}"))
+        } else if mac.argument(1) == "--tools" {
+            mac.on_main(t, c"command:", mac.ns("box|${mac.argument(2)}"))
         } else if mac.argument(1) == "--pick" {
             mac.on_main(t, c"command:", mac.ns("open|${mac.argument(2)}"))
         } else if mac.argument(1) == "--show" {

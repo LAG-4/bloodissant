@@ -1,0 +1,81 @@
+namespace parity
+
+fn many(s: str) -> Vec<str> { if s == "-" { [] } else { s.clone().split("|") } }
+fn bit(b: bool) -> str { if b { "1" } else { "0" } }
+fn sure(m: core.trace.Match) -> str { match m { .No => "no", .Exact => "exact", .Related => "related" } }
+fn kind(k: core.trace.Kind) -> str { match k { .Support => "support", .Caches => "caches", .Preferences => "preferences", .Containers => "containers", .Logs => "logs", .State => "state", .Other => "other" } }
+fn apps(s: str) -> core.trace.Apps {
+    let a = core.trace.Apps {}
+    for i in many(s) { a.add(i) }
+    a
+}
+/// What the cleaner and the uninstaller think of a name.
+pub fn trace(all: str) -> u64 needs { std.sys.Stdio } {
+    let bad: u64 = 0
+    let n: u64 = 0
+    let halves: Set<str> = Set.new()
+    let places = core.trace.places("/Users/someone", "/private/var/c", "/private/var/t")
+    let place: u64 = 0
+    let xcode: u64 = 0
+    for line in all.lines() {
+        let f = line.split("\t")
+        let want: Vec<str> = []
+        let got: Vec<str> = []
+        match f[0] {
+            "D" => { for h in f[1..f.len()] { let _ = halves.insert(h.clone()) } }
+            "F" => {
+                want = f[1..8].to_vec()
+                if place < places.len() {
+                    let p = places[place]
+                    got = [p.path.clone(), kind(p.kind), "${p.deeper}", bit(p.crash), bit(p.states), bit(p.names), bit(p.signed)]
+                }
+                place += 1
+            }
+            "X" => {
+                want = f[1..3].to_vec()
+                let (p, on) = core.trace.XCODE[xcode]
+                got = [p.clone(), bit(on)]
+                xcode += 1
+            }
+            "A" => {
+                want = f[3..12].to_vec()
+                let e = f[1]
+                let plugins = apps(f[2])
+                got = [bit(core.trace.is_id(e)), bit(core.trace.is_protected(e)), bit(core.trace.is_team(e)), core.trace.owner_of(e) ?? "-", bit(core.trace.is_group(e)), bit(core.trace.is_owner(e)), bit(core.trace.has_uuid(e)), bit(core.trace.hides_cache(e, plugins)), bit(core.trace.ticks_cache(e, plugins))]
+            }
+            "O" => {
+                want = f[3..6].to_vec()
+                let a = apps(f[2])
+                got = [bit(a.owns(f[1])), bit(a.knows_vendor(f[1])), bit(a.owns_domain(f[1]))]
+            }
+            "M" => {
+                want = [f[7].clone(), f[8].clone(), f[9].clone(), f[10].clone(), f[12].clone()]
+                let ids = many(f[2])
+                let w = core.trace.who(ids[0], ids, core.trace.titles(many(f[3])), many(f[4]), many(f[5]))
+                let names = w.names.clone()
+                names.sort()
+                let look = core.trace.spotlight(w)
+                got = [if names.is_empty() { "-" } else { std.text.join(names, "|") }, sure(core.trace.matches(f[1], w, f[6] == "1")), sure(core.trace.matches_owner(f[1], w)), if look == "" { "-" } else { look }, sure(core.trace.matches(f[1], core.trace.who_at(f[11], w), false))]
+            }
+            "S" => {
+                want = [f[2].clone(), f[7].clone(), f[9].clone()]
+                got = [bit(core.trace.shot_name(f[1], "2026-03-09", halves)), bit(core.trace.shot_forgotten((std.num.parse_f64(f[3]) ?? 0.0), (std.num.parse_f64(f[4]) ?? 0.0), (std.num.parse_f64(f[5]) ?? 0.0), 1800000000.0, std.num.parse_i64(f[6]) ?? 0)), core.trace.shot_folder(f[8].replace("¶", "\n"), "/Users/someone")]
+            }
+            _ => {
+                want = [f[4].clone(), f[6].clone()]
+                let gone: Vec<bool> = []
+                for g in many(f[3]) { gone.push(g == "1") }
+                let label: Option<str> = if f[1] == "-" { .None } else { .Some(f[1].clone()) }
+                got = [bit(core.trace.is_orphan(label, many(f[2]), gone)), bit(core.trace.may_show(f[5], ["/Users/someone/Library/Caches", "/Users/someone/Library", "/Library"]))]
+            }
+        }
+        n += 1
+        if want != got {
+            bad += 1
+            if bad <= 12 { std.sys.Stdio.eprintln("differs: '$line' got ${std.text.join(got, " ; ")}") }
+        }
+    }
+    if place != places.len() { bad += 1 }
+    std.sys.Stdio.eprintln("trace: $n cases, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

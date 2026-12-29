@@ -1,0 +1,429 @@
+/// Which files belong to which app: the rules the cleaner and the uninstaller share. They only look at names and lists;
+/// nothing here touches the disk.
+namespace core.trace
+
+fn low(s: str) -> str { std.text.lower(s) }
+fn ends(s: str, tail: str) -> bool { low(s).ends_with(low(tail)) }
+
+fn letter(b: u8) -> bool { std.text.is_ascii_alpha(b) }
+/// Dotted, at least two parts, plain characters only.
+pub fn is_id(name: str) -> bool {
+    let parts = name.split(".")
+    if parts.len() < 2 { return false }
+    for p in parts {
+        if p == "" { return false }
+        for i in 0..p.len() {
+            let b = p.byte(i)
+            if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+        }
+    }
+    true
+}
+/// Apple's account numbers for developers: ten capitals and digits.
+pub fn is_team(s: str) -> bool {
+    if s.len() != 10 { return false }
+    for i in 0..10 { if !std.text.is_ascii_upper(s.byte(i)) && !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+
+/// Parts that many vendors ship inside their apps. Their folders never point at one app.
+const SHARED: [str; 11] = ["org.sparkle-project", "com.plausiblelabs", "com.crashlytics", "com.segment", "io.sentry", "com.amplitude", "com.rollbar", "com.google.keystone", "com.google.softwareupdate", "org.cups", "org.swift"]
+/// This app and the one it is a port of.
+pub fn is_ours(id: str) -> bool {
+    let l = low(id)
+    l == "com.vorssaint" || l.starts_with("com.vorssaint.") || l.starts_with("vorss.") || l.ends_with(".bloodissant") || l == "bloodissant"
+}
+/// Never anyone's leftovers: macOS, this app, and shared parts.
+pub fn is_protected(id: str) -> bool {
+    let l = low(id)
+    let wrapped = ".$l."
+    for s in [".com.apple.", ".com.vorssaint.", ".developer.apple.", ".is.workflow."] { if wrapped.contains(s) { return true } }
+    if l == "com.apple" || is_ours(id) { return true }
+    for s in SHARED { if l == s || l.starts_with("$s.") { return true } }
+    false
+}
+
+/// A dashed UUID starting at `at`.
+fn uuid_at(s: str, at: u64) -> bool {
+    if at + 36 > s.len() { return false }
+    for i in 0..36 {
+        let b = s.byte(at + i)
+        if i == 8 || i == 13 || i == 18 || i == 23 { if b != '-' { return false } } else if !std.text.is_ascii_hexdigit(b) { return false }
+    }
+    true
+}
+pub fn has_uuid(s: str) -> bool {
+    if s.len() < 36 { return false }
+    for i in 0..s.len() - 35 { if uuid_at(s, i) { return true } }
+    false
+}
+
+const ENDINGS: [str; 25] = [".plist", ".log", ".savedState", ".binarycookies", ".prefPane", ".qlgenerator", ".mdimporter", ".service", ".appex", ".plugin", ".webplugin", ".saver", ".colorPicker", ".wdgt", ".app", ".framework", ".component", ".vst", ".vst3", ".clap", ".dpm", ".aaxplugin", ".dictionary", ".safariextz", ".mailbundle"]
+const APP_ENDINGS: [str; 31] = [".plist", ".savedState", ".binarycookies", ".prefPane", ".qlgenerator", ".mdimporter", ".service", ".appex", ".plugin", ".webplugin", ".saver", ".colorPicker", ".wdgt", ".bundle", ".sfl", ".sfl2", ".sfl3", ".bom", ".action", ".workflow", ".app", ".framework", ".component", ".vst", ".vst3", ".clap", ".dpm", ".aaxplugin", ".dictionary", ".safariextz", ".mailbundle"]
+
+/// Without its last `n` bytes.
+fn cut(s: str, n: u64) -> str { s[0..s.len() - n].clone() }
+fn last_dot(s: str) -> Option<u64> { try s.rfind(".") }
+
+/// An owner worth believing: every part names something and there is no UUID in it.
+pub fn is_owner(name: str) -> bool {
+    if has_uuid(name) || !is_id(name) { return false }
+    for p in name.split(".") {
+        let any = false
+        for i in 0..p.len() { if letter(p.byte(i)) { any = true } }
+        if !any { return false }
+    }
+    true
+}
+/// The app a file in the Library names, or nothing when it isn't clear.
+pub fn owner_of(entry: str) -> Option<str> {
+    let name = entry.clone()
+    for e in ENDINGS {
+        if ends(name, e) {
+            name = cut(name, e.len())
+            break
+        }
+    }
+    if last_dot(name) is .Some(d) { if name.len() - d - 1 == 36 && uuid_at(name, d + 1) { name = name[0..d].clone() } }
+    for p in ["group.", "systemgroup."] { if name.starts_with(p) { name = name[p.len()..name.len()].clone() } }
+    let parts: Vec<str> = []
+    for p in name.split(".") { if p != "" { parts.push(p.clone()) } }
+    if parts.len() >= 3 && is_team(parts[0]) { name = std.text.join(parts[1..parts.len()].to_vec(), ".") }
+    if is_owner(name) { .Some(name) } else { .None }
+}
+/// Containers several apps share. Only a signature can say whose they are.
+pub fn is_group(name: str) -> bool {
+    let l = low(name)
+    if l.starts_with("group.") || l.starts_with("systemgroup.") { return true }
+    for p in name.split(".") { if p != "" { return is_team(p) } }
+    false
+}
+
+/// Second parts that many unrelated developers share.
+fn hosting(s: str) -> bool { match s { "github" | "gitlab" | "bitbucket" | "sourceforge" | "googlecode" => true, _ => false } }
+fn vendor(id: str) -> str {
+    let parts: Vec<str> = []
+    for p in id.split(".") { if p != "" { parts.push(p.clone()) } }
+    if parts.len() < 2 || hosting(parts[1]) { "" } else { "${parts[0]}.${parts[1]}" }
+}
+/// Installed apps' identifiers in small letters, ready for asking whether something still has an owner.
+pub struct Apps { ids: Set<str> = Set.new(), above: Set<str> = Set.new(), vendors: Set<str> = Set.new() }
+pub fn Apps.add(mut a: Apps, id: str) {
+    let l = low(id)
+    if l == "" || a.ids.contains(l) { return }
+    for i in 0..l.len() { if l.byte(i) == '.' { let _ = a.above.insert(l[0..i].clone()) } }
+    let v = vendor(l)
+    if v != "" { let _ = a.vendors.insert(v) }
+    let _ = a.ids.insert(l)
+}
+pub fn Apps.list(a: Apps) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in a.ids.items_view() { out.push(id.clone()) }
+    out.sort()
+    out
+}
+pub fn Apps.any(a: Apps) -> bool { a.ids.len() > 0 }
+/// The same identifier, or one that starts with the other at a dot.
+pub fn Apps.owns(a: Apps, id: str) -> bool {
+    let l = low(id)
+    if a.ids.contains(l) || a.above.contains(l) { return true }
+    for i in 0..l.len() { if l.byte(i) == '.' && a.ids.contains(l[0..i].clone()) { return true } }
+    false
+}
+/// Someone from the same vendor is installed: suites keep each other's files alive.
+pub fn Apps.knows_vendor(a: Apps, id: str) -> bool {
+    let v = vendor(low(id))
+    v != "" && a.vendors.contains(v)
+}
+/// Folders named like a web address, such as Battle.net.
+pub fn Apps.owns_domain(a: Apps, name: str) -> bool {
+    let p = low(name).split(".")
+    if p.len() != 2 || p[0] == "" || p[1] == "" || hosting(p[0]) { return false }
+    let v = "${p[1]}.${p[0]}"
+    a.ids.contains(v) || a.above.contains(v)
+}
+
+/// A startup item left behind: it names programs, none of them exist, and it isn't Apple's. A program on another disk may
+/// just not be connected.
+pub fn is_orphan(label: Option<str>, programs: Vec<str>, gone: Vec<bool>) -> bool {
+    if label is .Some(l) { if is_protected(l) { return false } }
+    if programs.is_empty() { return false }
+    for i in 0..programs.len() { if programs[i].starts_with("/Volumes/") || !gone[i] { return false } }
+    true
+}
+
+/// Caches that break something when they go: sound, settings panels, sign-ins, licenses.
+const HIDDEN: [str; 19] = ["com.vorssaint", "CloudKit", "com.apple.bird", "com.apple.coreaudio", "com.apple.audio.", "coreaudiod", "com.apple.systempreferences", "com.apple.controlcenter", "com.apple.finder", "com.apple.dock", "com.apple.FontRegistry", "com.apple.ATS", "com.apple.akd", "com.apple.AuthKit", "com.paceap.", "com.native-instruments", "com.fabfilter", "com.spotify.client", "bloodissant"]
+pub fn hides_cache(name: str, plugins: Apps) -> bool {
+    let l = low(name)
+    if l.ends_with(".localized") { return true }
+    for h in HIDDEN { if l.starts_with(low(h)) { return true } }
+    plugins.any() && is_id(name) && plugins.owns(name)
+}
+/// Caches that start ticked: other makers' apps, and well known downloads.
+pub fn ticks_cache(name: str, plugins: Apps) -> bool {
+    if hides_cache(name, plugins) { return false }
+    let l = low(name)
+    if l.starts_with("ms-playwright") { return false }
+    if is_id(name) { return !l.starts_with("com.apple.") }
+    match l { "homebrew" | "pip" | "node-gyp" | "yarn" | "npm" | "google" | "electron" | "cypress" | "typescript" | "puppeteer" => true, _ => false }
+}
+
+pub const DERIVED: str = "/Library/Developer/Xcode/DerivedData"
+/// Xcode's folders and whether they start ticked. Debug symbols come back only by connecting the device again.
+pub const XCODE: [(str, bool); 6] = [("/Library/Developer/Xcode/DerivedData", true), ("/Library/Developer/Xcode/DocumentationCache", true), ("/Library/Developer/CoreSimulator/Caches", true), ("/Library/Developer/Xcode/iOS DeviceSupport", false), ("/Library/Developer/Xcode/watchOS DeviceSupport", false), ("/Library/Developer/Xcode/tvOS DeviceSupport", false)]
+
+/// Folders where apps leave things, under both Libraries.
+pub const PLACES: [str; 27] = ["Application Support", "Caches", "Preferences", "Preferences/ByHost", "Saved Application State", "HTTPStorages", "WebKit", "Logs", "Containers", "Cookies", "PreferencePanes", "Internet Plug-Ins", "Services", "QuickLook", "Spotlight", "Input Methods", "Screen Savers", "ColorPickers", "Widgets", "Address Book Plug-Ins", "Contextual Menu Items", "Safari/Extensions", "Automator", "CoreImage", "Dictionaries", "Components", "Audio/Plug-Ins"]
+
+/// Where macOS puts screenshots.
+pub fn shot_folder(chosen: str, home: str) -> str {
+    let t = core.scan.bare(chosen)
+    if t == "~" { home.clone() } else if t.starts_with("~/") { "$home${t[1..t.len()]}" } else if t.starts_with("/") { t } else { "$home/Desktop" }
+}
+fn digits(s: str, at: u64, n: u64) -> bool {
+    if at + n > s.len() { return false }
+    for i in at..at + n { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    true
+}
+/// `s` without the ` (2)` macOS adds when a name is taken.
+fn first_copy(s: str) -> str {
+    if !s.ends_with(")") { return s.clone() }
+    let i = s.len() - 1
+    while i > 0 && std.text.is_ascii_digit(s.byte(i - 1)) { i -= 1 }
+    if i == s.len() - 1 || i == 0 || s.byte(i - 1) != '(' { return s.clone() }
+    s[0..i - 1].trim_end().clone()
+}
+/// "p. m." and "P.M." are the same.
+pub fn day_half(s: str) -> str {
+    let out = ""
+    for c in low(s).chars() { if c + 0 != 0x20 && c + 0 != 0xA0 && c + 0 != 0x202F { out.push_char(c) } }
+    out
+}
+/// A screenshot that still has the name macOS gave it on `day`: that day in it, and nothing after the time but AM or PM
+/// in some language. A renamed one was looked at.
+pub fn shot_name(name: str, day: str, halves: Set<str>) -> bool {
+    if !name.contains(day) { return false }
+    let base = name.clone()
+    if last_dot(name) is .Some(d) { if d > 0 && d + 1 < name.len() && !name[d..name.len()].contains(" ") { base = name[0..d].clone() } }
+    base = first_copy(base)
+    for i in 0..base.len() {
+        for n in [2u64, 1u64] {
+            if !digits(base, i, n) || i + n + 6 > base.len() || base.byte(i + n) != '.' || !digits(base, i + n + 1, 2) || base.byte(i + n + 3) != '.' || !digits(base, i + n + 4, 2) { continue }
+            let half = day_half(base[i + n + 6..base.len()])
+            let hour = std.num.parse_u64(base[i..i + n]) ?? 0
+            return half == "" || hour >= 1 && hour <= 12 && halves.contains(half)
+        }
+    }
+    false
+}
+/// Not taken, changed or opened for `days`. Times are in seconds; 0 is unknown.
+pub fn shot_forgotten(made: f64, changed: f64, opened: f64, now: f64, days: i64) -> bool {
+    let last = made
+    if changed > last { last = changed }
+    if opened > last { last = opened }
+    days > 0 && now - last >= days.to_f64() * 86400.0
+}
+
+/// How sure a match is. Only `Exact` starts ticked.
+@derive(Copy, Eq)
+pub enum Match { No, Exact, Related }
+/// What is known about the app being removed.
+pub struct Who { pub ids: Vec<str> = [], pub names: Vec<str> = [], pub teams: Vec<str> = [], pub groups: Vec<str> = [] }
+
+/// Without blanks and a final `.app`.
+pub fn app_title(s: str) -> str {
+    let n = s.trim().clone()
+    if ends(n, ".app") { n = cut(n, 4) }
+    n.trim().clone()
+}
+/// Letters and digits only, in small letters.
+pub fn token(s: str) -> str {
+    let out = ""
+    for c in low(app_title(s)).chars() { if std.text.is_alphanumeric(c) || combining(c + 0) { out.push_char(c) } }
+    out
+}
+fn combining(c: u32) -> bool { c >= 0x300 && c <= 0x36F || c >= 0x483 && c <= 0x489 || c >= 0x591 && c <= 0x5BD || c >= 0x610 && c <= 0x61A || c >= 0x64B && c <= 0x669 || c >= 0x93A && c <= 0x94F && c != 0x93D || c >= 0x1AB0 && c <= 0x1ACE || c >= 0x1DC0 && c <= 0x1DFF || c >= 0x20D0 && c <= 0x20F0 || c >= 0x3099 && c <= 0x309A || c >= 0xFE00 && c <= 0xFE0F || c >= 0xFE20 && c <= 0xFE2F }
+fn long(s: str, n: u64) -> bool { std.text.grapheme_count(s) >= n }
+/// Last parts and names too common to say anything.
+fn common(s: str) -> bool {
+    match s {
+        "app" | "mac" | "macos" | "osx" | "helper" | "agent" | "daemon" | "service" | "desktop" | "client" | "launcher" | "plugin" | "extension" | "web" | "free" => true
+        "pro" | "lite" | "plus" | "ui" | "xpc" | "login" | "updater" | "installer" | "renderer" | "gpu" | "worker" | "crashpad" | "broker" | "utility" | "alert" => true
+        "network" | "audio" | "server" | "shared" | "core" | "common" | "framework" | "bundle" | "process" | "handler" | "tool" | "runtime" | "electron" | "java" => true
+        "python" | "node" | "mono" | "wine" => true
+        _ => false
+    }
+}
+const EDITIONS: [str; 13] = ["developer edition", "technology preview", "nightly", "beta", "alpha", "dev", "canary", "preview", "insider", "stable", "release", "rc", "lts"]
+fn is_version(s: str) -> bool {
+    for p in s.split(".") { if p == "" || !digits(p, 0, p.len()) { return false } }
+    true
+}
+/// "Editor 2.1" and "Editor Beta" are "Editor".
+pub fn plain_title(s: str) -> str {
+    let t = app_title(s)
+    let l = low(t)
+    for e in EDITIONS {
+        if l.ends_with(e) && t.len() == l.len() {
+            let head = t[0..t.len() - e.len()]
+            if head.trim_end().len() < head.len() { return head.trim().clone() }
+        }
+    }
+    let i = t.len()
+    while i > 0 && (std.text.is_ascii_digit(t.byte(i - 1)) || t.byte(i - 1) == '.') { i -= 1 }
+    if i < t.len() && is_version(t[i..t.len()]) && t[0..i].trim_end().len() < i { return t[0..i].trim().clone() }
+    t
+}
+fn put(mut v: Vec<str>, s: str) { if !v.contains(s) { v.push(s.clone()) } }
+/// `main` is the app's own identifier, whose last part may be a name too.
+pub fn who(main: str, ids: Vec<str>, titles: Vec<str>, teams: Vec<str>, groups: Vec<str>) -> Who {
+    let w = Who { groups: groups.clone() }
+    for i in ids { put(mut w.ids, i) }
+    for t in titles { for k in [token(t), token(plain_title(t))] { if long(k, 3) && !common(k) { put(mut w.names, k) } } }
+    let last = ""
+    for p in main.split(".") { if p != "" { last = token(p) } }
+    if long(last, 4) && !common(last) { put(mut w.names, last) }
+    for t in teams { if is_team(std.text.upper(t)) { put(mut w.teams, std.text.upper(t)) } }
+    w
+}
+/// The names an app goes by, without ones that could be a path.
+pub fn titles(raw: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for r in raw {
+        let t = app_title(r)
+        if t != "" && !t.contains("$$") && !t.contains("/") && !t.contains("..") { out.push(t) }
+    }
+    out
+}
+/// Without the ending macOS gives such files.
+fn bare(s: str) -> str {
+    for e in APP_ENDINGS { if ends(s, e) { return cut(s, e.len()) } }
+    s.clone()
+}
+fn after_team(s: str, id: str, teams: Vec<str>) -> bool {
+    let d: Option<u64> = try s.find(".")
+    if d is .Some(i) { is_team(s[0..i]) && teams.contains(s[0..i].clone()) && low(s[i + 1..s.len()]) == low(id) } else { false }
+}
+fn by_host(s: str, id: str) -> bool {
+    if !ends(s, ".plist") { return false }
+    let n = cut(s, 6)
+    if last_dot(n) is .Some(d) { n.len() - d - 1 == 36 && uuid_at(n, d + 1) && low(n[0..d]) == low(id) } else { false }
+}
+/// `_2026-01-31` or `-2026-01-31` somewhere in the name.
+fn is_dump(s: str) -> bool {
+    if s.len() < 11 { return false }
+    for i in 0..s.len() - 10 { if (s.byte(i) == '_' || s.byte(i) == '-') && digits(s, i + 1, 4) && s.byte(i + 5) == '-' && digits(s, i + 6, 2) && s.byte(i + 8) == '-' && digits(s, i + 9, 2) { return true } }
+    false
+}
+/// Whether something in the Library belongs to the app. `crash` is for folders of crash reports, named after the app.
+pub fn matches(name: str, w: Who, crash: bool) -> Match {
+    if name.starts_with(".") || name.contains("..") || name.contains("/") { return .No }
+    let b = bare(name)
+    if w.groups.contains(b) || w.groups.contains(name) { return .Exact }
+    let ln = low(name)
+    let lb = low(b)
+    for id in w.ids {
+        let l = low(id)
+        if lb == l || ln == l || by_host(name, id) || after_team(b, id, w.teams) || after_team(name, id, w.teams) { return .Exact }
+    }
+    for id in w.ids { if ln.starts_with("${low(id)}.") { return .Related } }
+    let tb = token(b)
+    let tn = token(name)
+    if long(tb, 3) && w.names.contains(tb) || long(tn, 3) && w.names.contains(tn) { return .Related }
+    if crash {
+        let head = ""
+        for c in name.chars() {
+            if c == '_' || c == '-' { if head != "" { break } } else { head.push_char(c) }
+        }
+        let t = token(head)
+        if long(t, 3) && w.names.contains(t) { return .Related }
+        for id in w.ids { if name.starts_with(id) { return .Exact } }
+    }
+    // An identifier is never claimed by part of a name: com.maker.editor2 isn't Editor's.
+    if !is_id(b) && !is_id(name) && !is_dump(name) { for t in w.names { if long(t, 5) && (tb.starts_with(t) || tn.starts_with(t)) { return .Related } } }
+    let ub = std.text.upper(b)
+    let un = std.text.upper(name)
+    for t in w.teams { if ub == t || un.starts_with("$t.") { return .Related } }
+    .No
+}
+/// The same for the owner a container states inside itself.
+pub fn matches_owner(id: str, w: Who) -> Match {
+    let m = matches(id, w, false)
+    if m != .No { return m }
+    if owner_of(id) is .Some(o) { matches(o, w, false) } else { .No }
+}
+
+@derive(Copy, Eq)
+pub enum Kind { Support, Caches, Preferences, Containers, Logs, State, Other }
+pub fn Kind.title(k: Kind) -> str { match k { .Support => "Support files", .Caches => "Caches", .Preferences => "Settings", .Containers => "Containers", .Logs => "Logs", .State => "Window state", .Other => "Other" } }
+/// A folder to look through for an app's files: how much deeper to look, and what counts there.
+pub struct Place { pub path: str, pub kind: Kind, pub deeper: u64 = 0, pub crash: bool = false, pub states: bool = false, pub names: bool = true, pub signed: bool = false }
+
+const BOTH: [(str, Kind, u64); 22] = [("Application Support", .Support, 2), ("Application Support/CrashReporter", .Logs, 0), ("Caches", .Caches, 1), ("Preferences", .Preferences, 0), ("Logs", .Logs, 1), ("Logs/DiagnosticReports", .Logs, 0), ("LaunchAgents", .Other, 0), ("PreferencePanes", .Other, 0), ("Internet Plug-Ins", .Other, 0), ("Services", .Other, 0), ("QuickLook", .Other, 0), ("Spotlight", .Other, 0), ("Input Methods", .Other, 0), ("Screen Savers", .Other, 0), ("ColorPickers", .Other, 0), ("Audio/Plug-Ins", .Other, 1), ("PrivilegedHelperTools", .Other, 0), ("Frameworks", .Other, 0), ("Automator", .Other, 0), ("CoreImage", .Other, 0), ("Dictionaries", .Other, 0), ("Components", .Other, 0)]
+const HERE: [(str, Kind, bool); 21] = [("Preferences/ByHost", .Preferences, false), ("Saved Application State", .State, true), ("Autosave Information", .State, true), ("SyncedPreferences", .Preferences, false), ("HTTPStorages", .Caches, true), ("WebKit", .Caches, true), ("WebKit/com.apple.WebKit.WebContent", .Caches, false), ("Containers", .Containers, false), ("Group Containers", .Containers, false), ("Application Scripts", .Containers, false), ("Application Support/FileProvider", .Support, false), ("Caches/com.apple.nsurlsessiond/Downloads", .Caches, false), ("Cookies", .Caches, true), ("Widgets", .Other, true), ("Address Book Plug-Ins", .Other, true), ("Contextual Menu Items", .Other, true), ("Safari/Extensions", .Other, true), ("Accessibility", .Other, true), ("Mail/Bundles", .Other, true), ("Workflows", .Other, true), ("Application Support/com.apple.sharedfilelist/com.apple.LSSharedFileList.ApplicationRecentDocuments", .Preferences, true)]
+/// Every folder an app may have left something in. `cache` and `temp` are this account's own, or empty.
+pub fn places(home: str, cache: str, temp: str) -> Vec<Place> {
+    let out: Vec<Place> = []
+    let lib = "$home/Library"
+    for (p, kind, deeper) in BOTH {
+        let crash = p.ends_with("CrashReporter") || p.ends_with("DiagnosticReports")
+        let names = p != "LaunchAgents" && p != "PrivilegedHelperTools"
+        for l in [lib.clone(), "/Library"] { out.push(Place { path: "$l/$p", kind, deeper, crash, names }) }
+    }
+    for (p, kind, names) in HERE { out.push(Place { path: "$lib/$p", kind, names, states: p == "Containers" || p == "Group Containers", signed: p == "Group Containers" }) }
+    for p in ["LaunchDaemons", "Extensions", "StartupItems"] { out.push(Place { path: "/Library/$p", kind: .Other, names: false }) }
+    out.push(Place { path: "$home/.config", kind: .Support, names: false })
+    out.push(Place { path: "$home/.cache", kind: .Caches, names: false })
+    out.push(Place { path: "$home/.local/share", kind: .Support, names: false })
+    if cache != "" { out.push(Place { path: cache.clone(), kind: .Caches, names: false }) }
+    if temp != "" { out.push(Place { path: temp.clone(), kind: .Caches, names: false }) }
+    out.push(Place { path: "/private/var/db/receipts", kind: .Other, names: false })
+    out.push(Place { path: "/Users/Shared/Library/Application Support", kind: .Support, deeper: 2 })
+    out
+}
+
+fn quoted(s: str) -> str {
+    let out = ""
+    for c in s.chars() {
+        if c == '\\' || c == '"' || c == '*' || c == '?' { out.push("\\") }
+        out.push_char(c)
+    }
+    out
+}
+/// A Spotlight search for files named after the app, or nothing to look for.
+pub fn spotlight(w: Who) -> str {
+    let ids = w.ids.clone()
+    ids.sort()
+    let names = w.names.clone()
+    names.sort()
+    let out: Vec<str> = []
+    for i in ids { if out.len() < 16 { out.push("kMDItemFSName == \"${quoted(i)}*\"cd") } }
+    let n: u64 = 0
+    for t in names {
+        if long(t, 4) && (n == 0 || out.len() < 24) {
+            out.push("kMDItemFSName == \"${quoted(t)}*\"cd")
+            n += 1
+        }
+    }
+    std.text.join(out, " || ")
+}
+/// A Spotlight result near the top of one of `roots`, and never in the person's own folders.
+pub fn may_show(path: str, roots: Vec<str>) -> bool {
+    for f in ["/Desktop/", "/Documents/", "/Downloads/", "/Movies/", "/Music/", "/Pictures/", "/Public/"] { if path.contains(f) { return false } }
+    for r in roots {
+        if path.starts_with("$r/") {
+            let n: u64 = 0
+            for p in path[r.len() + 1..path.len()].clone().split("/") { if p != "" { n += 1 } }
+            return n <= 2
+        }
+    }
+    false
+}
+/// What may be matched at a path: names count for nothing in folders where only identifiers are used.
+pub fn who_at(path: str, w: Who) -> Who {
+    if path.contains("/Group Containers/") { return Who { groups: w.groups.clone() } }
+    for t in ["/Application Scripts/", "/Containers/", "/Preferences/ByHost/", "/SyncedPreferences/", "/LaunchAgents/", "/LaunchDaemons/", "/PrivilegedHelperTools/", "/Extensions/", "/StartupItems/"] { if path.contains(t) { return w.strict() } }
+    w.clone()
+}
+pub fn Who.strict(w: Who) -> Who { Who { ids: w.ids.clone(), teams: w.teams.clone(), groups: w.groups.clone() } }

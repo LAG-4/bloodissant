@@ -53,3 +53,123 @@ void *bl_pressed_address(void) { return (void *)bl_pressed; }
 
 // For macOS calls that insist on being given a block to run afterwards.
 void *bl_no_block(void) { return (void *)^{}; }
+
+// Files: what is at a path, and how much room it takes. Folders are read many entries at a time, several folders at once.
+#include <dirent.h>
+#include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/attr.h>
+#include <sys/stat.h>
+#include <sys/vnode.h>
+#include <sys/xattr.h>
+#include <unistd.h>
+static volatile word turn; // A new search ends the one before it.
+void bl_set_turn(word n) { turn = n; }
+word bl_turn(void) { return turn; }
+
+// 0 inode, 1 disk, 2 kind (0 nothing, 1 file, 2 folder, 3 link, 4 other, 5 can't tell), 3 made, 4 changed.
+word bl_file(const char *path, word what) {
+    struct stat s;
+    if (!path) return what == 2 ? 5 : 0;
+    if (lstat(path, &s) != 0) return what == 2 ? (errno == ENOENT ? 0 : 5) : 0;
+    switch (what) {
+        case 0: return s.st_ino;
+        case 1: return (word)s.st_dev;
+        case 2: return S_ISREG(s.st_mode) ? 1 : S_ISDIR(s.st_mode) ? 2 : S_ISLNK(s.st_mode) ? 3 : 4;
+        case 3: return (word)s.st_birthtimespec.tv_sec;
+        default: return (word)s.st_mtimespec.tv_sec;
+    }
+}
+// The first eight bytes of a file's extra attribute; `size` is how long all of it is. 0 when it has none.
+word bl_extra(const char *path, const char *name, word *size) {
+    char all[4096];
+    long n = path ? getxattr(path, name, all, sizeof all, 0, XATTR_NOFOLLOW) : -1;
+    *size = n > 0 ? (word)n : 0;
+    word v = 0;
+    if (n >= 8) memcpy(&v, all, 8);
+    // A property list's `true` is the byte 9 right after its eight byte heading, and a number 1 is 0x10 0x01.
+    if (n >= 10 && memcmp(all, "bplist00", 8) == 0) return all[8] == 9 || (all[8] == 0x10 && all[9] == 1);
+    return v;
+}
+
+struct name { struct name *next; char text[]; };
+static word room_in(int dir, int depth, word started) {
+    struct attrlist want = { ATTR_BIT_MAP_COUNT, 0, ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_NAME | ATTR_CMN_ERROR | ATTR_CMN_OBJTYPE, 0, 0, ATTR_FILE_ALLOCSIZE, 0 };
+    enum { ROOM = 65536 };
+    char *all = malloc(ROOM);
+    struct name *folders = 0;
+    word total = 0, count = 0;
+    int n;
+    while (all && started == turn && (n = getattrlistbulk(dir, &want, all, ROOM, 0)) > 0) {
+        char *entry = all;
+        for (int i = 0; i < n; i++, entry += *(unsigned *)entry) {
+            char *p = entry + 4;
+            attribute_set_t has;
+            memcpy(&has, p, sizeof has);
+            p += sizeof has;
+            if (has.commonattr & ATTR_CMN_ERROR) { p += 4; continue; }
+            attrreference_t at;
+            memcpy(&at, p, sizeof at);
+            char *text = p + at.attr_dataoffset;
+            p += sizeof at;
+            fsobj_type_t type;
+            memcpy(&type, p, sizeof type);
+            p += sizeof type;
+            if (type == VDIR) {
+                struct name *f = malloc(sizeof *f + strlen(text) + 1);
+                if (!f) continue;
+                strcpy(f->text, text);
+                f->next = folders;
+                folders = f;
+                count++;
+            } else if (type != VLNK && (has.fileattr & ATTR_FILE_ALLOCSIZE)) {
+                off_t size;
+                memcpy(&size, p, sizeof size);
+                total += (word)size;
+            }
+        }
+    }
+    free(all);
+    if (!count) return total;
+    struct name **list = malloc(count * sizeof *list);
+    if (!list) return total;
+    word k = 0;
+    for (struct name *f = folders; f; f = f->next) list[k++] = f;
+    __block word inside = 0;
+    void (^one)(size_t) = ^(size_t i) {
+        int fd = started == turn ? openat(dir, list[i]->text, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
+        if (fd >= 0) {
+            word r = room_in(fd, depth + 1, started);
+            close(fd);
+            __atomic_fetch_add(&inside, r, __ATOMIC_RELAXED);
+        }
+        free(list[i]);
+    };
+    if (depth < 3 && count > 1) dispatch_apply(count, DISPATCH_APPLY_AUTO, one); else for (word i = 0; i < count; i++) one(i);
+    free(list);
+    return total + inside;
+}
+// Room taken on disk by a file, or by everything in a folder. Links count for nothing.
+word bl_room(const char *path) {
+    if (!path) return 0;
+    struct stat s;
+    if (lstat(path, &s) != 0 || S_ISLNK(s.st_mode)) return 0;
+    if (!S_ISDIR(s.st_mode)) return (word)s.st_blocks * 512;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return 0;
+    word r = room_in(fd, 0, turn);
+    close(fd);
+    return r;
+}
+
+// Shows a notification, asking for leave the first time. macOS wants blocks for both answers.
+void *objc_getClass(const char *);
+void bl_ask_notify(void *center) {
+    ((void (*)(void *, void *, unsigned long, void *))objc_msgSend)(center, sel_registerName("requestAuthorizationWithOptions:completionHandler:"), 6, (void *)^(signed char yes, void *error) {});
+}
+void bl_notify(void *center, void *request) {
+    ((void (*)(void *, void *, void *, void *))objc_msgSend)(center, sel_registerName("addNotificationRequest:withCompletionHandler:"), request, (void *)^(void *error) {});
+}
