@@ -1,0 +1,82 @@
+/// What shows while the keyboard is locked: a card on every screen, on black unless the screen should stay in view.
+namespace mac
+
+@derive(Copy)
+struct Cover { window: Obj, dots: Obj }
+pub struct Covers { all: Vec<Cover> = [] }
+
+/// A button that works on the first click, as its window never has the keyboard.
+fn eager_class() -> Obj needs { Rt, Draw } {
+    let c = Rt.cls(c"BLEager")
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSButton"), c"BLEager", 0)
+    let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstMouse:"), Draw.flipped(), c"c@:@")
+    Rt.register_class(c)
+    c
+}
+fn dots(n: i64) -> str {
+    let out = ""
+    for i in 0..core.clean.PRESSES { out.push(if i < n { "● " } else { "○ " }) }
+    std.text.trim(out)
+}
+const CARD_W: f64 = 380.0
+const CARD_H: f64 = 236.0
+fn card(target: Obj) -> (Obj, Obj) needs { Rt, Draw, Win } {
+    let p = page(CARD_W, target)
+    let icon = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), tile("keyboard.fill", "blue", 52.0))
+    place(p, icon, (CARD_W - 52.0) / 2.0, 26.0, 52.0, 52.0)
+    let d = label(dots(0), 15.0, false, "accent")
+    let lines: Vec<(Obj, f64, f64)> = [(label("The keyboard is locked", 20.0, true, "white"), 92.0, 26.0), (label("Wipe it down, then press Esc five times", 13.0, false, "white"), 122.0, 18.0), (d, 148.0, 20.0)]
+    for (l, y, h) in lines {
+        Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
+        place(p, l, 10.0, y, CARD_W - 20.0, h)
+    }
+    let b = Rt.o_oso(eager_class(), Rt.sel(c"buttonWithTitle:target:action:"), ns("Unlock"), Sel { raw: target.raw }, Obj { raw: Rt.sel(c"control:").raw })
+    send_to(b, target, "wipe")
+    Rt.v_i(b, Rt.sel(c"setControlSize:"), 3)
+    Rt.v_i(b, Rt.sel(c"setBezelStyle:"), 1)
+    place(p, b, (CARD_W - 130.0) / 2.0, 180.0, 130.0, 32.0)
+    (p.view, d)
+}
+/// `size` is a stand-in screen, for taking a picture.
+pub fn Covers.show(mut c: Covers, target: Obj, see_through: bool, size: Option<core.layout.Rect>) needs { Rt, Draw, Win } {
+    c.hide()
+    let screens: Vec<core.layout.Rect> = []
+    if size is .Some(r) { screens.push(r) } else {
+        let all = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+        for i in 0..count(all) { screens.push(Win.rect(at(all, i), Rt.sel(c"frame"))) }
+    }
+    for s in screens {
+        let r = if see_through { core.layout.Rect { x: s.x + (s.w - CARD_W) / 2.0, y: s.y + 60.0, w: CARD_W, h: CARD_H } } else { s }
+        let (w, glass) = glass_panel(r.w, r.h, false)
+        // Above everything, the menu bar and the Dock included.
+        if size.is_none() { Rt.v_i(w, Rt.sel(c"setLevel:"), 2147483628) }
+        Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 16 | 64 | 256)
+        Rt.v_o(glass, Rt.sel(c"setAppearance:"), Rt.o_o(Rt.cls(c"NSAppearance"), Rt.sel(c"appearanceNamed:"), ns("NSAppearanceNameDarkAqua")))
+        if !see_through {
+            // Plain black, so dust shows and nothing distracts.
+            let black = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+            Rt.v_i(black, Rt.sel(c"setBoxType:"), 4)
+            Rt.v_i(black, Rt.sel(c"setTitlePosition:"), 0)
+            Rt.v_f(black, Rt.sel(c"setBorderWidth:"), 0.0)
+            Rt.v_o(black, Rt.sel(c"setFillColor:"), color("black"))
+            Draw.frame(black, Rt.sel(c"setFrame:"), 0.0, 0.0, r.w, r.h)
+            Rt.v_o(glass, Rt.sel(c"addSubview:"), black)
+            Rt.v_f(Rt.o(glass, Rt.sel(c"layer")), Rt.sel(c"setCornerRadius:"), 0.0)
+        }
+        let (v, d) = card(target)
+        Draw.frame(v, Rt.sel(c"setFrame:"), (r.w - CARD_W) / 2.0, (r.h - CARD_H) / 2.0, CARD_W, CARD_H)
+        Rt.v_o(glass, Rt.sel(c"addSubview:"), v)
+        Win.v_rect(w, Rt.sel(c"setFrame:display:"), r.x, r.y, r.w, r.h, true)
+        Rt.v(w, Rt.sel(c"orderFrontRegardless"))
+        c.all.push(Cover { window: w, dots: d })
+    }
+}
+pub fn Covers.count(c: Covers, n: i64) needs { Rt } { for x in c.all { Rt.v_o(x.dots, Rt.sel(c"setStringValue:"), ns(dots(n))) } }
+pub fn Covers.hide(mut c: Covers) needs { Rt } {
+    for x in c.all {
+        Rt.v_o(x.window, Rt.sel(c"orderOut:"), NIL)
+        Rt.v(x.window, Rt.sel(c"release"))
+    }
+    c.all = []
+}

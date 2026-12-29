@@ -1,0 +1,136 @@
+/// Locking the keyboard while it is wiped, and hearing the media keys. Both listen on the input thread.
+namespace mac
+
+pub extern service Quiet {
+    @c_symbol("bl_quiet") fn quiet_tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    @c_symbol("bl_media") fn media_tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>;
+    fn idle(state: i32, kind: u32) -> f64 = "CGEventSourceSecondsSinceLastEventType";
+}
+const SYSTEM_KEY: u32 = 14
+
+linear struct Wipe { unlock: core.clean.Unlock = core.clean.Unlock {}, open: bool = false, base: core.stamp.Timebase, to: Obj, tap: Obj = NIL }
+
+/// Swallows every key, the wheel and gestures. The pointer keeps working. The count is kept here, so Escape gives the
+/// keyboard back even if the interface hangs.
+@c_fn("bl_quiet")
+pub fn quiet_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Rt, Ev } {
+        let w = std.hot.box_take<Wipe>(user)
+        let keep = w.open
+        if kind == OFF_TIMEOUT || kind == OFF_USER {
+            w.unlock = core.clean.Unlock {}
+            if w.tap.ok() { Ev.tap_enable(w.tap, true) }
+        } else if !w.open && (kind == KEY_DOWN || kind == FLAGS_CHANGED || kind == SYSTEM_KEY) {
+            let was = w.unlock.done
+            if w.unlock.press(if kind == SYSTEM_KEY { -1 } else { Ev.get_i(e, F_KEY) }, kind == KEY_DOWN && Ev.get_i(e, F_REPEAT) != 0, clock(w.base)) { w.open = true }
+            if w.unlock.done != was {
+                let pool = Rt.pool()
+                on_main(w.to, c"command:", ns("wiped|${w.unlock.done}"))
+                Rt.drain(pool)
+            }
+        }
+        std.hot.box_put<Wipe>(user, move w)
+        if keep { e } else { NIL }
+    }
+}
+fn end_wipe(id: u64) needs { Ev } {
+    let w = std.hot.box_into_inner<Wipe>(id)
+    detach(w.tap)
+    let Wipe { .. } = move w
+}
+fn set_wipe(id: u64, on: bool, to: Obj, l: Obj, mode: Obj) -> u64 needs { Ev, Quiet } {
+    if on == (id != 0) { return id }
+    if !on {
+        end_wipe(id)
+        return 0
+    }
+    let made: u64 = match std.hot.try_box_new<Wipe>(Wipe { base: timebase(), to }) { .Ok(n) => n, .Err(w) => {
+        let Wipe { .. } = move w
+        return 0
+    } }
+    // Keys, modifiers, system keys, the wheel and gestures.
+    let tap = Ev.tap_create(STAGE_HID, 0, 0, KEY_MASK | 1 << 12 | 1 << 14 | 1 << 22 | 1 << 29, Quiet.quiet_tap(), made)
+    if !tap.ok() {
+        end_wipe(made)
+        return 0
+    }
+    let w = std.hot.box_take<Wipe>(made)
+    w.tap = tap
+    std.hot.box_put<Wipe>(made, move w)
+    attach(tap, l, mode)
+    made
+}
+
+linear struct Media { to: Obj, tap: Obj = NIL }
+/// Only listens. Tells the app when a key that would open Music goes down.
+@c_fn("bl_media")
+pub fn media_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Rt, Ev } {
+        let m = std.hot.box_take<Media>(user)
+        if (kind == OFF_TIMEOUT || kind == OFF_USER) && m.tap.ok() { Ev.tap_enable(m.tap, true) } else if kind == SYSTEM_KEY {
+            let pool = Rt.pool()
+            let n = Rt.o_o(Rt.cls(c"NSEvent"), Rt.sel(c"eventWithCGEvent:"), e)
+            if n.ok() { if core.music.key(Rt.i(n, Rt.sel(c"subtype")) & 0xFFFF, Rt.i(n, Rt.sel(c"data1"))) is .Some(k) { on_main(m.to, c"command:", ns("media|$k|${up_seconds()}")) } }
+            Rt.drain(pool)
+        }
+        std.hot.box_put<Media>(user, move m)
+        e
+    }
+}
+fn end_media(id: u64) needs { Ev } {
+    let m = std.hot.box_into_inner<Media>(id)
+    detach(m.tap)
+    let Media { .. } = move m
+}
+fn set_media(id: u64, on: bool, to: Obj, l: Obj, mode: Obj) -> u64 needs { Ev, Quiet } {
+    if on == (id != 0) { return id }
+    if !on {
+        end_media(id)
+        return 0
+    }
+    let made: u64 = match std.hot.try_box_new<Media>(Media { to }) { .Ok(n) => n, .Err(m) => {
+        let Media { .. } = move m
+        return 0
+    } }
+    let tap = Ev.tap_create(STAGE_SESSION, 0, 1, 1 << 14, Quiet.media_tap(), made)
+    if !tap.ok() {
+        end_media(made)
+        return 0
+    }
+    let m = std.hot.box_take<Media>(made)
+    m.tap = tap
+    std.hot.box_put<Media>(made, move m)
+    attach(tap, l, mode)
+    made
+}
+/// Seconds since the Mac started, not counting sleep.
+pub fn up_seconds() -> f64 needs { Rt } { Rt.f(Rt.o(Rt.cls(c"NSProcessInfo"), Rt.sel(c"processInfo")), Rt.sel(c"systemUptime")) }
+/// Seconds since anyone last clicked or pressed a key.
+pub fn idle_hands() -> f64 needs { Quiet } {
+    let least = std.f64.INFINITY
+    for kind in [LEFT_DOWN, LEFT_UP, RIGHT_DOWN, RIGHT_UP, OTHER_DOWN, OTHER_UP, KEY_DOWN] { least = std.f64.min(least, Quiet.idle(0, kind)) }
+    least
+}
+/// The app a launch notification is about: its bundle id and process.
+pub fn launched(n: Obj) -> (str, i64) needs { Rt } {
+    let a = Rt.o_o(Rt.o(n, Rt.sel(c"userInfo")), Rt.sel(c"objectForKey:"), ns("NSWorkspaceApplicationKey"))
+    if a.ok() { (text(Rt.o(a, Rt.sel(c"bundleIdentifier"))), pid_in(a)) } else { ("", 0) }
+}
+pub fn end_app(pid: i64) -> bool needs { Rt } {
+    let a = app_of(pid)
+    a.ok() && (Rt.b(a, Rt.sel(c"forceTerminate")) || Rt.b(a, Rt.sel(c"terminate")))
+}
+/// Asks a player to start, once it is up. Apps without a script command for it are left as they are.
+pub fn play_in(path: str) needs { Rt, Ev } {
+    let id = text(Rt.o(Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns(path)), Rt.sel(c"bundleIdentifier")))
+    if id == "" { return }
+    for i in 0..30 {
+        let pid = pid_of(id)
+        if pid != 0 && Rt.b(app_of(pid), Rt.sel(c"isFinishedLaunching")) {
+            if i > 0 { let _ = Ev.usleep(1000000) }
+            let _ = run_text("/usr/bin/osascript", ["-e", "tell application id \"$id\" to play"])
+            return
+        }
+        let _ = Ev.usleep(500000)
+    }
+}
