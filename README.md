@@ -2,27 +2,29 @@
 
 A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS menu bar toolkit to the
 [Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: the app contains no Swift
-or Objective-C. The only Swift here is the [test oracle](docs/PARITY.md), which runs Vorssaint's code to compare results.
+or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
+[timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** Eight mouse and keyboard features work today, out of 81 in the original. For a complete app, use
-> Vorssaint.
+> **Early work in progress.** 27 of the original's 81 features work today, most with gaps, and there is no settings window.
+> For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
 
 ## What works
 
-Everything is in the menu bar item. The wheel features leave the trackpad alone, and most can skip apps you choose.
+Everything is in the menu bar item. [Feature status](docs/STATUS.md) lists what each one still lacks.
 
-- **Smooth scrolling** with adjustable distance, response and coast
-- **Invert scrolling** vertically, horizontally or both
-- **Linear scrolling**: the same number of lines per notch, however fast the wheel spins
-- **Scroll sideways** while holding a key
-- **Scroll faster** while holding a key, 2 to 15 times
-- **Pinch Zoom** with a key and the wheel
-- **Ignore accidental double clicks and repeated keys** from worn mice and keyboards
+- **Mouse wheel**: smooth, inverted, linear, sideways and faster scrolling, and pinch zoom. The trackpad is left alone,
+  and most can skip apps you choose
+- **Worn mice and keyboards**: ignores accidental double clicks and repeated keys
+- **Keep awake**: for a set time, or while chosen apps, power, a display or an unlocked screen call for it
+- **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, in the menu or the menu bar
+- **Clipboard**: removes trackers from copied links, and pastes without formatting
+- **Sound**: switches devices, mutes the microphones, and can keep your best device selected
+- **Tools**: quick toggles, a color picker, quitting all apps, and ending a process by name or by port
 
-They need Accessibility permission, which the menu asks for. Quit Vorssaint first, or both apps will change the same
-events.
+The mouse and keyboard features and plain paste need Accessibility permission, which the menu asks for. Quit Vorssaint
+first, or both apps will change the same events.
 
 ## Build
 

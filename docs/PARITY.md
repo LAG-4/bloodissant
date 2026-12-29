@@ -12,6 +12,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Mouse wheel: direction, sideways redirect, linear lines, held-key speed, pinch zoom | 200,000 events | 0 |
 | Smooth scrolling | 200,000 ticks, 1,033,699 frames | 0 ticks |
 | Worn button and key filters | 200,000 events | 0 |
+| Link cleaning | 200,000 links | 0 |
 
 The wheel oracle uses real `CGEvent` objects, so it includes how macOS re-derives scroll fields. The order in which the
 rules run is transcribed from `ScrollInverter.handle`, with app and window lookups replaced by random answers. Those
@@ -20,3 +21,17 @@ lookups and the live event taps are checked by hand with real events instead.
 Smooth scrolling allows one difference. Blood's `exp` and Apple's disagree in the last bit for about 2% of inputs, and
 in 71 of those frames that moves a single pixel to the frame before or after. The test fails if the running totals are
 ever more than one pixel apart.
+
+## Live checks
+
+Some code only means something against the real system. `build/bench live <pid>` runs 22 checks on it, where `<pid>` is
+a `sleep` process it may end. They cover:
+
+- cleaning links on a private clipboard, including HTML, previews, and passwords and pictures it must leave alone
+- muting the microphones and restoring each one's own level
+- ending a process, refusing one whose start time doesn't match, and refusing `launchd`
+- holding and releasing the sleep assertions
+
+The list of listening ports was also compared with `lsof` once: 34 rows each, all the same.
+
+What hasn't been run for real is marked **Untried** in [the status list](STATUS.md).

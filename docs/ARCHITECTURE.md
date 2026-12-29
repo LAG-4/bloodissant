@@ -11,8 +11,19 @@
 Objective-C methods are bound as typed entries over `objc_msgSend`, one per signature. Classes that AppKit calls
 back into are created at run time, and their methods are Blood functions marked `@c_fn`.
 
+One small C file, `mac/call.c`, covers what the bindings can't express: calling a function found at run time, writing an
+untyped CoreAudio property, and wrapping a block.
+
 Blood's own `objc` package can't be used as a downloaded dependency in 0.0.23: the checker refuses
 `std.Unsafe` in external packages. That is why `mac` is a local package.
+
+## Messages
+
+Menu choices, timers and notifications all arrive at one function, `message` in `app/app.blood`, named by their selector.
+It takes the app's state, handles the message and puts the state back, so nothing else can touch the state meanwhile.
+
+Slow work, such as cleaning a link or changing a Finder option, runs on another thread without access to that state and
+sends its result back as a message. Submenus are filled when they open, so opening the menu asks only for what it shows.
 
 ## Input
 

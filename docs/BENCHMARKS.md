@@ -7,20 +7,24 @@ Median time per call, Apple M4, macOS 27.4:
 
 | Work | Vorssaint (µs) | Port (µs) | Port is |
 |---|---:|---:|---|
-| CPU load | 0.58 | 0.38 | 1.5× faster |
-| Memory, swap and pressure | 2.42 | 1.79 | 1.4× faster |
-| GPU load | 18.88 | 16.75 | 1.1× faster |
-| Network counters | 462.04 | 27.25 | 17× faster |
-| Disk counters | 755.92 | 44.29 | 17× faster |
-| Battery | 168.42 | 101.04 | 1.7× faster |
-| CPU temperature | 2,176.71 | 2,208.38 | 1% slower |
-| Finding the sensors (once) | 8,378.67 | 7,275.25 | 1.2× faster |
-| Wheel rules, 1,000 events | 2,463.17 | 38.63 | 64× faster |
+| CPU load | 0.62 | 0.33 | 1.9× faster |
+| Memory, swap and pressure | 2.62 | 1.79 | 1.5× faster |
+| GPU load | 19.42 | 17.38 | 1.1× faster |
+| Network counters | 487.38 | 25.96 | 19× faster |
+| Disk counters | 736.00 | 43.83 | 17× faster |
+| Battery | 165.79 | 99.96 | 1.7× faster |
+| CPU temperature | 2,212.38 | 2,209.13 | the same |
+| Finding the sensors (once) | 10,363.58 | 7,500.92 | 1.4× faster |
+| USB devices | 9.54 | 2.21 | 4.3× faster |
+| Listening ports | 104,452.92 | 1,051.75 | 99× faster |
+| Wheel rules, 1,000 events | 2,454.29 | 37.71 | 65× faster |
+| Cleaning 1,000 links | 6,299.12 | 4,314.63 | 1.5× faster |
 
 What the large gaps are made of:
 
 - **Network and disk**: the port keeps interface names, routes and registry entries between readings. Vorssaint looks
   them up every time.
+- **Listening ports**: Vorssaint runs `lsof` and reads its output. The port asks the kernel directly.
 - **Wheel rules**: Vorssaint reads its preferences on every event, and that is included. Neither side includes app
   exceptions or event posting.
 
