@@ -1,0 +1,38 @@
+/// A picked color as text.
+namespace core.color
+
+fn byte(v: f64) -> i64 { std.f64.round(v * 255.0).to_i64() }
+fn hex2(n: i64) -> str {
+    let d = "0123456789ABCDEF"
+    let h = (n / 16).to_u64()
+    let l = (n % 16).to_u64()
+    "${d[h..h + 1]}${d[l..l + 1]}"
+}
+fn three(v: f64) -> str { std.text.fmt_f64_fixed_ties_even(v, 3) }
+
+pub fn hsl(r: f64, g: f64, b: f64) -> (f64, f64, f64) {
+    let hi = std.f64.max(r, std.f64.max(g, b))
+    let lo = std.f64.min(r, std.f64.min(g, b))
+    let d = hi - lo
+    let l = (hi + lo) / 2.0
+    if d <= 0.000001 { return (0.0, 0.0, l) }
+    let s = d / (1.0 - std.f64.abs(2.0 * l - 1.0))
+    let h = if hi == r { (g - b) / d } else if hi == g { (b - r) / d + 2.0 } else { (r - g) / d + 4.0 }
+    h *= 60.0
+    (if h < 0.0 { h + 360.0 } else { h }, std.num.clamp(s, 0.0, 1.0), l)
+}
+/// `format` is hex, rgb, hsl or swiftui; anything else means hex. Components are sRGB, 0 to 1.
+pub fn format(red: f64, green: f64, blue: f64, format: str, bare: bool) -> str {
+    let r = std.num.clamp(red, 0.0, 1.0)
+    let g = std.num.clamp(green, 0.0, 1.0)
+    let b = std.num.clamp(blue, 0.0, 1.0)
+    match format {
+        "rgb" => "rgb(${byte(r)}, ${byte(g)}, ${byte(b)})"
+        "hsl" => {
+            let (h, s, l) = hsl(r, g, b)
+            "hsl(${std.f64.round(h).to_i64()}, ${std.f64.round(s * 100.0).to_i64()}%, ${std.f64.round(l * 100.0).to_i64()}%)"
+        }
+        "swiftui" => "Color(red: ${three(r)}, green: ${three(g)}, blue: ${three(b)})"
+        _ => "${if bare { "" } else { "#" }}${hex2(byte(r))}${hex2(byte(g))}${hex2(byte(b))}"
+    }
+}

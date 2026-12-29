@@ -1,0 +1,59 @@
+/// Global shortcuts as stored text, such as `control+option+command:40`.
+namespace core.shortcut
+
+@derive(Copy, Eq)
+pub struct Shortcut { pub code: u32, pub control: bool = false, pub option: bool = false, pub shift: bool = false, pub command: bool = false }
+
+/// Function keys work without a modifier; anything else needs Control, Option or Command.
+fn alone(code: u32) -> bool {
+    match code { 122 | 120 | 99 | 118 | 96 | 97 | 98 | 100 | 101 | 109 | 103 | 111 | 105 | 107 | 113 | 106 | 64 | 79 | 80 | 90 => true, _ => false }
+}
+
+pub fn parse(s: str) -> Option<Shortcut> {
+    let at: Option<u64> = try s.find(":")
+    let i = if at is .Some(i) { i } else { return .None }
+    let code: Option<i64> = try std.num.parse_i64(s[i + 1..s.len()])
+    let out = if code is .Some(c) { if c < 0 || c > 127 { return .None } else { Shortcut { code: c.to_u32() } } } else { return .None }
+    for t in s[0..i].clone().split("+") {
+        match t {
+            "control" => { out.control = true }
+            "option" => { out.option = true }
+            "shift" => { out.shift = true }
+            "command" => { out.command = true }
+            "" => {}
+            _ => { return .None }
+        }
+    }
+    if out.control || out.option || out.command || alone(out.code) { .Some(out) } else { .None }
+}
+/// The bits RegisterEventHotKey wants.
+pub fn Shortcut.carbon(s: Shortcut) -> u32 {
+    (if s.command { 256 } else { 0 }) | (if s.shift { 512 } else { 0 }) | (if s.option { 2048 } else { 0 }) | (if s.control { 4096 } else { 0 })
+}
+fn label(code: u32) -> str {
+    match code {
+        0 => "A", 1 => "S", 2 => "D", 3 => "F", 4 => "H", 5 => "G", 6 => "Z", 7 => "X", 8 => "C", 9 => "V", 11 => "B", 12 => "Q", 13 => "W", 14 => "E"
+        15 => "R", 16 => "Y", 17 => "T", 18 => "1", 19 => "2", 20 => "3", 21 => "4", 22 => "6", 23 => "5", 25 => "9", 26 => "7", 28 => "8", 29 => "0"
+        31 => "O", 32 => "U", 34 => "I", 35 => "P", 37 => "L", 38 => "J", 40 => "K", 45 => "N", 46 => "M", 49 => "Space", 36 => "↩", 48 => "⇥"
+        123 => "←", 124 => "→", 125 => "↓", 126 => "↑", 122 => "F1", 120 => "F2", 99 => "F3", 118 => "F4"
+        _ => "Key $code"
+    }
+}
+pub fn Shortcut.title(s: Shortcut) -> str {
+    "${if s.control { "⌃" } else { "" }}${if s.option { "⌥" } else { "" }}${if s.shift { "⇧" } else { "" }}${if s.command { "⌘" } else { "" }}${label(s.code)}"
+}
+
+/// A shortcut a feature can have. It runs `command` like the menu does.
+pub struct Hotkey { pub on: str, pub key: str, pub default: Shortcut, pub title: str, pub command: str }
+fn layer(code: u32) -> Shortcut { Shortcut { code, control: true, option: true, command: true } }
+pub fn hotkeys() -> Vec<Hotkey> {
+    [
+        Hotkey { on: "hotkeyEnabled", key: "keepAwakeShortcut", default: layer(40), title: "Keep awake", command: "awake|toggle" }
+        Hotkey { on: "pastePlainEnabled", key: "pastePlainShortcut", default: Shortcut { code: 9, shift: true, option: true, command: true }, title: "Paste without formatting", command: "paste" }
+        Hotkey { on: "colorPickerShortcutEnabled", key: "colorPickerShortcut", default: layer(8), title: "Pick a color", command: "color" }
+        Hotkey { on: "micMuteShortcutEnabled", key: "micMuteShortcut", default: layer(46), title: "Mute microphones", command: "mic" }
+        Hotkey { on: "soundOutputSwitcherEnabled", key: "soundOutputSwitcherShortcut", default: layer(1), title: "Next sound output", command: "sound|next" }
+        Hotkey { on: "quitAppsShortcutEnabled", key: "quitAppsShortcut", default: layer(12), title: "Quit all apps", command: "quitall|all" }
+        Hotkey { on: "quitAppsExceptFrontShortcutEnabled", key: "quitAppsExceptFrontShortcut", default: layer(31), title: "Quit all apps except the front one", command: "quitall|others" }
+    ]
+}

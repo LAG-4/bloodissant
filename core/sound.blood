@@ -1,0 +1,48 @@
+/// Which sound device to use.
+namespace core.sound
+
+@derive(Copy, Eq)
+pub enum Tier { BuiltIn, Hardware, Virtual }
+pub struct Device { pub id: u32, pub uid: str, pub name: str, pub tier: Tier }
+
+/// The chosen output after the current one, going round. `.None` when there is nowhere to go.
+pub fn next(now: str, chosen: Vec<str>, here: Vec<Device>) -> Option<str> {
+    let list: Vec<str> = []
+    for c in chosen { for d in here { if d.uid == c && !list.contains(c) { list.push(c.clone()) } } }
+    if list.is_empty() { return .None }
+    for i in 0..list.len() {
+        if list[i] == now { return if list.len() > 1 { .Some(list[(i + 1) % list.len()].clone()) } else { .None } }
+    }
+    .Some(list[0].clone())
+}
+
+fn rank(t: Tier) -> u64 { match t { .BuiltIn => 0, .Hardware => 1, .Virtual => 2 } }
+fn tier(uid: str, here: Vec<Device>) -> Tier {
+    for d in here { if d.uid == uid { return d.tier } }
+    .Hardware
+}
+/// The order to prefer devices in, with the ones it hasn't seen put in place. The device in use goes first, because macOS or
+/// the user just picked it. Virtual devices never go above real ones.
+pub fn order(list: Vec<str>, now: str, here: Vec<Device>) -> Vec<str> {
+    let out: Vec<str> = []
+    if list.is_empty() {
+        for d in here { if d.uid == now { out.push(d.uid.clone()) } }
+        for r in 0..3 { for d in here { if rank(d.tier) == r && !out.contains(d.uid) { out.push(d.uid.clone()) } } }
+        return out
+    }
+    for u in list { out.push(u.clone()) }
+    for d in here {
+        if out.contains(d.uid) { continue }
+        let at = out.len()
+        if d.uid == now { at = 0 } else if d.tier != .Virtual {
+            for i in 0..out.len() { if at == out.len() && tier(out[i], here) == .Virtual { at = i } }
+        }
+        let _: Option<()> = try out.insert(at, d.uid.clone())
+    }
+    out
+}
+/// The device to change to: the first in order that is connected, unless it is already in use.
+pub fn preferred(list: Vec<str>, now: str, here: Vec<Device>) -> Option<Device> {
+    for u in list { for d in here { if d.uid == u { return if u == now { .None } else { .Some(d.clone()) } } } }
+    .None
+}

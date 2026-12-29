@@ -1,0 +1,50 @@
+namespace core.ports
+
+test "addresses print as lsof prints them" {
+    let b: [u8; 16] = [0; 16]
+    b[15] = 1
+    assert ipv6(b) == "::1"
+    b[0] = 0xfe
+    b[1] = 0x80
+    b[8] = 0x0a
+    assert ipv6(b) == "fe80::a00:0:0:1"
+    let v: [u8; 16] = [0; 16]
+    v[12] = 127
+    v[15] = 1
+    assert ipv4(v) == "127.0.0.1"
+}
+
+test "a listener's page is somewhere a browser can go" {
+    let p = Port { port: 80, tcp: true, address: "*:80", pid: 2, name: "a", started: 1 }
+    assert p.url() == .Some("http://localhost:80") && p.open()
+    p.address = "[::]:80"
+    assert p.url() == .Some("http://[::1]:80") && p.open()
+    p.address = "10.0.0.2:80"
+    assert p.url() == .Some("http://10.0.0.2:80") && !p.open()
+}
+
+test "sound outputs go round, and new devices are ranked" {
+    let here: Vec<core.sound.Device> = [
+        core.sound.Device { id: 1, uid: "built", name: "", tier: .BuiltIn }
+        core.sound.Device { id: 2, uid: "virtual", name: "", tier: .Virtual }
+        core.sound.Device { id: 3, uid: "usb", name: "", tier: .Hardware }
+    ]
+    assert core.sound.next("built", ["built", "gone", "usb"], here) == .Some("usb")
+    assert core.sound.next("usb", ["built", "gone", "usb"], here) == .Some("built")
+    assert core.sound.next("built", ["built"], here).is_none()
+    assert core.sound.order([], "usb", here) == ["usb", "built", "virtual"]
+    assert core.sound.order(["built", "virtual"], "built", here) == ["built", "usb", "virtual"]
+    assert core.sound.order(["built"], "usb", here) == ["usb", "built", "virtual"]
+}
+
+test "shortcuts need a modifier unless they are function keys" {
+    assert core.shortcut.parse("control+option+command:40") == .Some(core.shortcut.Shortcut { code: 40, control: true, option: true, command: true })
+    assert core.shortcut.parse(":120").is_some() && core.shortcut.parse(":40").is_none() && core.shortcut.parse("shift:40").is_none()
+    assert core.shortcut.parse("hyper:40").is_none() && core.shortcut.parse("command:900").is_none()
+}
+
+test "colors print in every format" {
+    assert core.color.format(1.0, 0.5, 0.0, "hex", false) == "#FF8000" && core.color.format(1.0, 0.5, 0.0, "", true) == "FF8000"
+    assert core.color.format(1.0, 0.5, 0.0, "hsl", false) == "hsl(30, 100%, 50%)"
+    assert core.color.format(0.0, 0.0, 1.2, "swiftui", false) == "Color(red: 0.000, green: 0.000, blue: 1.000)"
+}

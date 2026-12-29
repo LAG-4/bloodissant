@@ -1,0 +1,52 @@
+/// Listening ports and the processes that hold them.
+namespace core.ports
+
+pub struct Port { pub port: u32, pub tcp: bool, pub address: str, pub pid: i32, pub name: str, pub started: u64 }
+
+/// An IPv6 address in its short form: the longest run of zero groups becomes `::`.
+pub fn ipv6(b: [u8; 16]) -> str {
+    let g: [u32; 8] = [0; 8]
+    for i in 0..8 { g[i] = b[i * 2].to_u32() << 8 | b[i * 2 + 1].to_u32() }
+    let best: u64 = 8
+    let run: u64 = 1
+    for i in 0..8 {
+        let n: u64 = 0
+        while i + n < 8 && g[i + n] == 0 { n += 1 }
+        if n > run {
+            best = i
+            run = n
+        }
+    }
+    let out = ""
+    let i: u64 = 0
+    while i < 8 {
+        if i == best {
+            out.push("::")
+            i += run
+            continue
+        }
+        if i > 0 && !out.ends_with(":") { out.push(":") }
+        out.push(std.text.fmt_hex_u64(g[i].to_u64(), 1))
+        i += 1
+    }
+    out
+}
+pub fn ipv4(b: [u8; 16]) -> str { "${b[12]}.${b[13]}.${b[14]}.${b[15]}" }
+
+/// The page to open for a listener. An address that means "everywhere" isn't a place to go, so it becomes this Mac.
+pub fn Port.url(p: Port) -> Option<str> {
+    if !p.tcp { return .None }
+    let at: Option<u64> = try p.address.rfind(":")
+    let i = if at is .Some(i) { i } else { return .None }
+    if i == 0 { return .None }
+    let host = match p.address[0..i].clone() { "*" => "localhost", "0.0.0.0" => "127.0.0.1", "[::]" | "::" => "[::1]", h => h.clone() }
+    .Some("http://$host:${p.port}")
+}
+/// Whether other computers can reach it.
+pub fn Port.open(p: Port) -> bool { p.address.starts_with("*:") || p.address.starts_with("0.0.0.0:") || p.address.starts_with("[::]:") }
+
+/// Processes the app never ends: the ones macOS can't run without, and itself.
+pub fn protected(pid: i32, own: i32, name: str) -> bool {
+    if pid <= 1 || pid == own { return true }
+    match std.text.lower(name.trim()) { "kernel_task" | "launchd" | "windowserver" | "loginwindow" | "bloodissant" => true, _ => false }
+}

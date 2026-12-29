@@ -1,0 +1,167 @@
+/// When a keep-awake session starts, pauses and ends.
+namespace core.awake
+
+/// The settings. A session also ends at `limit` percent on battery; 0 never does.
+@derive(Copy)
+pub struct Rules {
+    pub display: bool = false
+    pub power: bool = false
+    pub apps: bool = false
+    /// Every chosen condition has to hold, not just one.
+    pub all: bool = false
+    pub pause_locked: bool = false
+    /// How long a session outlives its power cable.
+    pub grace_s: i64 = 0
+    pub limit: i64 = 10
+}
+/// The Mac as it is now. `.None` means it couldn't be read, which is neither a yes nor a no.
+@derive(Copy)
+pub struct Seen { pub now: f64, pub display: Option<bool> = .None, pub plugged: Option<bool> = .None, pub percent: i64 = 100, pub apps: bool = false, pub locked: bool = false }
+
+@derive(Copy, Eq)
+pub enum End { Asked, Timer, Battery }
+@derive(Copy, Eq)
+pub enum By { Hand, Launch, Rule }
+
+@derive(Copy)
+pub struct Session {
+    pub on: bool = false
+    pub until: Option<f64> = .None
+    pub by: By = .Hand
+    /// The screen is locked and the settings say to let the Mac sleep then.
+    pub paused: bool = false
+    /// A session was ended by hand while the rules still held, so they wait until they stop holding.
+    pub held: bool = false
+    saw_power: bool = false
+    was_plugged: bool = false
+    unplugged_at: Option<f64> = .None
+    /// The latest confirmed states.
+    plugged: bool = false
+    display: bool = false
+}
+
+pub const DURATIONS: [i64; 7] = [15, 30, 60, 120, 240, 480, 0]
+pub const LIMITS: [i64; 5] = [0, 5, 10, 15, 20]
+
+pub fn Session.awake(s: Session) -> bool { s.on && !s.paused }
+
+struct Match { display: bool, power: bool, apps: bool }
+
+fn holds(r: Rules, m: Match) -> bool {
+    if !m.display && !m.power && !m.apps { return false }
+    !r.all || (m.display == r.display && m.power == r.power && m.apps == r.apps)
+}
+/// Keeps the last confirmed answer where the current one is missing.
+fn Session.matches(mut s: Session, r: Rules, seen: Seen) -> Match {
+    if !r.power || seen.plugged == .Some(false) { s.plugged = false }
+    else if seen.plugged == .Some(true) { s.plugged = true }
+    else if !s.held && (!s.on || s.until.is_some()) { s.plugged = false }
+    s.display = if r.display { seen.display ?? s.display } else { false }
+    Match { display: s.display, power: s.plugged, apps: r.apps && seen.apps }
+}
+fn low(r: Rules, seen: Seen) -> bool { r.limit > 0 && seen.plugged == .Some(false) && seen.percent <= r.limit }
+
+/// Keeps power counted for a while after the cable goes. `.None` once the time is up or doesn't apply.
+fn Session.grace(mut s: Session, r: Rules, plugged: bool, now: f64) -> Option<f64> {
+    if !r.power || plugged || r.grace_s <= 0 {
+        s.unplugged_at = .None
+        return .None
+    }
+    if s.was_plugged { s.unplugged_at = .Some(now) }
+    if s.unplugged_at is .Some(t) {
+        let end = t + r.grace_s.to_f64()
+        if now < end { return .Some(end) }
+        s.unplugged_at = .None
+    }
+    .None
+}
+
+/// Starts or restarts a session. Returns why it ended when it can't run at all.
+pub fn Session.start(mut s: Session, r: Rules, seen: Seen, until: Option<f64>, by: By) -> Option<End> {
+    if by != .Rule { s.held = false }
+    let m = s.matches(r, seen)
+    s.on = true
+    s.until = until
+    s.by = by
+    s.unplugged_at = .None
+    s.paused = seen.locked && r.pause_locked
+    let follows = by == .Rule || until.is_none()
+    s.was_plugged = follows && m.power
+    s.saw_power = s.was_plugged
+    if !s.paused && low(r, seen) { return .Some(s.end(.Battery)) }
+    .None
+}
+fn Session.end(mut s: Session, why: End) -> End {
+    s = Session { held: s.held, plugged: s.plugged, display: s.display }
+    why
+}
+/// Ends the session because the user said so.
+pub fn Session.stop(mut s: Session, r: Rules, seen: Seen) {
+    s.held = holds(r, s.matches(r, seen))
+    let _ = s.end(.Asked)
+}
+pub fn Session.extend(mut s: Session, minutes: i64, now: f64) {
+    if s.until is .Some(t) { s.until = .Some((if t > now { t } else { now }) + minutes.to_f64() * 60.0) }
+}
+
+/// Looks at everything again. Call it when any part of `seen` changes and at `wake`. Returns why a session ended.
+pub fn Session.step(mut s: Session, r: Rules, seen: Seen) -> Option<End> {
+    let lock = seen.locked && r.pause_locked
+    if s.on && lock { s.paused = true }
+    let resuming = s.paused && !lock
+    if resuming { s.paused = false }
+    let m = s.matches(r, seen)
+    let sure = holds(r, m)
+    if s.on && !lock && s.until is .Some(t) {
+        if t <= seen.now {
+            // The rules may take over from a timer, but only where they would have started a session themselves.
+            if s.by != .Rule && !s.held && sure && !low(r, seen) { return s.start(r, seen, .None, .Rule) }
+            return .Some(s.end(.Timer))
+        }
+    }
+    if s.held {
+        if !sure { s.held = false }
+        return if s.on && s.by == .Rule { .Some(s.end(.Asked)) } else if s.awake() && low(r, seen) { .Some(s.end(.Battery)) } else { .None }
+    }
+    if !r.power && s.saw_power {
+        s.saw_power = false
+        s.was_plugged = false
+        s.unplugged_at = .None
+    } else if s.on && m.power { s.saw_power = true }
+    let auto = s.on && s.by == .Rule
+    // An open-ended session that has seen power ends with it too, unless it was started on battery on purpose.
+    let follows = s.on && !auto && s.until.is_none() && s.saw_power && r.power
+    let counted = m
+    if auto || follows {
+        let late = s.grace(r, m.power, seen.now).is_some()
+        s.was_plugged = m.power
+        if late { counted = Match { display: m.display, power: true, apps: m.apps } }
+    }
+    if lock { return .None }
+    if s.on && low(r, seen) { return .Some(s.end(.Battery)) }
+    let keep = holds(r, counted)
+    if !keep && (auto || (follows && !counted.power)) { return .Some(s.end(.Asked)) }
+    if keep && !s.on && !low(r, seen) { return s.start(r, seen, .None, .Rule) }
+    .None
+}
+
+/// When `step` has something to do even if nothing changes.
+pub fn Session.wake(s: Session, r: Rules) -> Option<f64> {
+    if !s.on || s.paused { return .None }
+    let at = s.until
+    if s.unplugged_at is .Some(t) { let g = t + r.grace_s.to_f64(); if g < (at ?? g + 1.0) { at = .Some(g) } }
+    at
+}
+
+/// The next time the clock shows `minute` of the day, from `now` at `today` minutes and `second` seconds into the day.
+pub fn until_clock(now: f64, today: i64, second: f64, minute: i64) -> f64 {
+    let ahead = minute - today
+    now - second + (if ahead > 0 { ahead } else { ahead + 1440 }).to_f64() * 60.0
+}
+
+/// A point one step away from the pointer and still on its screen.
+pub fn nudge(x: f64, y: f64, left: f64, top: f64, right: f64, bottom: f64) -> (f64, f64) {
+    let cx = std.num.clamp(x, left + 2.0, right - 2.0)
+    let cy = std.num.clamp(y, top + 2.0, bottom - 2.0)
+    if cx + 1.0 <= right - 2.0 { (cx + 1.0, cy) } else if cx - 1.0 >= left + 2.0 { (cx - 1.0, cy) } else if cy + 1.0 <= bottom - 2.0 { (cx, cy + 1.0) } else { (cx, cy - 1.0) }
+}

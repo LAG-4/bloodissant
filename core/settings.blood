@@ -9,7 +9,10 @@ pub service Store {
     fn list(key: str) -> Vec<str>;
 }
 
-pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? false }
+pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? starts_on(key) }
+
+/// The few switches that start on.
+fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "bluetoothSleepRestoreOnWake" => true, _ => false } }
 
 /// A switch. `skip` names its list of apps to leave alone, when it has one.
 pub struct Toggle { pub key: str, pub title: str, pub skip: str = "" }
@@ -19,6 +22,71 @@ pub enum Values { Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, R
 pub struct Choice { pub key: str, pub title: str, pub owner: str, pub values: Values }
 
 pub fn groups() -> Vec<Group> { [Group { title: "Mouse wheel", toggles: wheel_toggles() }, Group { title: "Worn hardware", toggles: worn_toggles() }] }
+
+/// How a keep-awake session behaves.
+pub fn awake_toggles() -> Vec<Toggle> {
+    [
+        Toggle { key: "keepAwakeAllowDisplaySleep", title: "Let the display sleep" }
+        Toggle { key: "keepAwakePauseWhenLocked", title: "Pause while the screen is locked" }
+        Toggle { key: "keepAwakeMouseJiggleEnabled", title: "Nudge the pointer now and then" }
+        Toggle { key: "keepAwakeAutoStart", title: "Start when Bloodissant opens" }
+    ]
+}
+/// What starts a session by itself.
+pub fn awake_conditions() -> Vec<Toggle> {
+    [
+        Toggle { key: "keepAwakeConnectedToPower", title: "While on external power" }
+        Toggle { key: "keepAwakeExternalDisplay", title: "While an external display is connected" }
+        Toggle { key: "keepAwakeRunningApps", title: "While chosen apps are open" }
+        Toggle { key: "keepAwakeAutomationRequireAll", title: "Only when all of these are true" }
+    ]
+}
+pub const AWAKE_APPS: str = "keepAwakeRunningAppBundleIDs"
+/// A stored number that has to be one of `allowed`.
+fn one_of(key: str, allowed: [i64], default: i64) -> i64 needs { Store } {
+    let n = Store.int(key) ?? default
+    for a in allowed { if a == n { return n } }
+    default
+}
+pub fn awake_minutes() -> i64 needs { Store } { one_of("defaultDurationMinutes", core.awake.DURATIONS, 0) }
+pub fn jiggle_minutes() -> i64 needs { Store } { one_of("keepAwakeMouseJiggleIntervalMinutes", [1, 2, 5, 10, 15], 5) }
+pub fn awake() -> core.awake.Rules needs { Store } {
+    let grace = Store.int("keepAwakePowerDisconnectDelaySeconds") ?? 0
+    core.awake.Rules {
+        display: on("keepAwakeExternalDisplay"), power: on("keepAwakeConnectedToPower")
+        apps: on("keepAwakeRunningApps") && !Store.list(AWAKE_APPS).is_empty(), all: on("keepAwakeAutomationRequireAll")
+        pause_locked: on("keepAwakePauseWhenLocked"), grace_s: if grace > 0 && grace <= 60 && grace % 5 == 0 { grace } else { 0 }
+        limit: one_of("batteryLimitPercent", core.awake.LIMITS, 10)
+    }
+}
+
+/// The readings that can sit in the menu bar, in Vorssaint's order.
+pub fn metrics() -> Vec<Toggle> {
+    [
+        Toggle { key: "menuBarCPU", title: "CPU" }
+        Toggle { key: "menuBarCPUTemperature", title: "CPU temperature" }
+        Toggle { key: "menuBarGPU", title: "GPU" }
+        Toggle { key: "menuBarGPUTemperature", title: "GPU temperature" }
+        Toggle { key: "menuBarMemory", title: "Memory" }
+        Toggle { key: "menuBarBattery", title: "Battery" }
+        Toggle { key: "menuBarBatteryTime", title: "Battery time" }
+        Toggle { key: "menuBarBatteryTemperature", title: "Battery temperature" }
+        Toggle { key: "menuBarNetwork", title: "Network" }
+        Toggle { key: "menuBarDiskUsage", title: "Disk space" }
+        Toggle { key: "menuBarDiskActivity", title: "Disk activity" }
+        Toggle { key: "menuBarPower", title: "Power" }
+        Toggle { key: "menuBarFanSpeed", title: "Fans" }
+    ]
+}
+pub fn monitor_seconds() -> i64 needs { Store } { one_of("monitorIntervalSeconds", [1, 2, 5], 2) }
+
+pub fn link_rules() -> core.links.Rules needs { Store } {
+    core.links.rules(Store.text("urlCleanerCustomParameters") ?? "", Store.text("urlCleanerSiteParameters") ?? "", Store.text("urlCleanerDisabledParameters") ?? "")
+}
+pub fn hotkey(h: core.shortcut.Hotkey) -> core.shortcut.Shortcut needs { Store } {
+    let s: Option<core.shortcut.Shortcut> = if Store.text(h.key) is .Some(t) { core.shortcut.parse(t) } else { .None }
+    s ?? h.default
+}
 
 fn worn_toggles() -> Vec<Toggle> {
     [

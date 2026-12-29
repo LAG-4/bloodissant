@@ -1,0 +1,81 @@
+namespace core.awake
+
+const AC: Seen = Seen { now: 0.0, plugged: .Some(true) }
+const BATTERY: Seen = Seen { now: 0.0, plugged: .Some(false), percent: 50 }
+
+test "a timer ends the session, or hands it to rules that hold" {
+    let s = Session {}
+    let r = Rules {}
+    assert s.start(r, AC, .Some(60.0), .Hand).is_none() && s.awake() && s.wake(r) == .Some(60.0)
+    assert s.step(r, Seen { now: 59.0 }).is_none()
+    assert s.step(r, Seen { now: 60.0 }) == .Some(End.Timer) && !s.on
+    let power = Rules { power: true }
+    let _ = s.start(power, AC, .Some(60.0), .Hand)
+    assert s.step(power, Seen { now: 61.0, plugged: .Some(true) }).is_none()
+    assert s.on && s.by == .Rule && s.until.is_none()
+}
+
+test "a stopped rule waits until its condition clears" {
+    let s = Session {}
+    let r = Rules { power: true }
+    let _ = s.step(r, AC)
+    assert s.on && s.by == .Rule
+    s.stop(r, AC)
+    let _ = s.step(r, AC)
+    assert !s.on && s.held
+    let _ = s.step(r, BATTERY)
+    assert !s.held
+    let _ = s.step(r, AC)
+    assert s.on
+}
+
+test "unplugging waits for the grace period" {
+    let s = Session {}
+    let r = Rules { power: true, grace_s: 30 }
+    let _ = s.step(r, AC)
+    assert s.step(r, Seen { now: 10.0, plugged: .Some(false), percent: 50 }).is_none()
+    assert s.on && s.wake(r) == .Some(40.0)
+    assert s.step(r, Seen { now: 39.0, plugged: .Some(false), percent: 50 }).is_none()
+    assert s.step(r, Seen { now: 40.0, plugged: .Some(false), percent: 50 }) == .Some(End.Asked)
+}
+
+test "an open session follows the power rule only once it has seen power" {
+    let s = Session {}
+    let r = Rules { power: true }
+    let _ = s.start(r, BATTERY, .None, .Hand)
+    assert s.step(r, BATTERY).is_none() && s.on
+    let _ = s.step(r, AC)
+    assert s.step(r, BATTERY) == .Some(End.Asked)
+}
+
+test "a missing reading is not an unplug" {
+    let s = Session {}
+    let r = Rules { power: true }
+    let _ = s.step(r, AC)
+    assert s.step(r, Seen { now: 1.0 }).is_none() && s.on
+}
+
+test "all conditions have to hold when asked" {
+    let s = Session {}
+    let r = Rules { power: true, display: true, all: true }
+    let _ = s.step(r, AC)
+    assert !s.on
+    let both = Seen { now: 0.0, plugged: .Some(true), display: .Some(true) }
+    let _ = s.step(r, both)
+    assert s.on
+    assert s.step(r, AC).is_none() && s.on
+    assert s.step(r, Seen { now: 0.0, plugged: .Some(true), display: .Some(false) }) == .Some(End.Asked)
+}
+
+test "a low battery ends a session, and a locked screen pauses it" {
+    let s = Session {}
+    let r = Rules { pause_locked: true }
+    let _ = s.start(r, BATTERY, .None, .Hand)
+    assert s.step(r, Seen { now: 0.0, plugged: .Some(false), percent: 10 }) == .Some(End.Battery)
+    assert s.start(r, Seen { now: 0.0, plugged: .Some(false), percent: 9 }, .None, .Hand) == .Some(End.Battery)
+    let _ = s.start(r, AC, .None, .Hand)
+    let _ = s.step(r, Seen { now: 0.0, plugged: .Some(true), locked: true })
+    assert s.on && !s.awake()
+    let _ = s.step(r, AC)
+    assert s.awake()
+}

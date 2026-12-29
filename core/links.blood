@@ -1,0 +1,138 @@
+/// Takes tracking parameters out of copied links.
+namespace core.links
+
+/// Trackers on any site. Every `utm_` name counts too.
+fn tracker(n: str) -> bool {
+    match n {
+        "fbclid" | "gclid" | "dclid" | "gbraid" | "wbraid" | "msclkid" | "yclid" | "mc_cid" | "mc_eid" | "igshid" | "twclid" | "ttclid" | "li_fat_id" => true
+        "mkt_tok" | "_hsenc" | "_hsmi" | "__twitter_impression" | "fb_action_ids" | "fb_action_types" | "fb_source" | "mibextid" => true
+        _ => false
+    }
+}
+
+const SITES: [str; 11] = ["youtube.com", "youtu.be", "twitter.com", "x.com", "instagram.com", "spotify.com", "reddit.com", "tiktok.com", "bilibili.com", "xiaohongshu.com", ""]
+
+/// Names that track on one site and mean something else elsewhere: `t` is a tracker on X and the position in a video on YouTube.
+fn site_tracker(site: str, n: str) -> bool {
+    match site {
+        "youtube.com" | "youtu.be" => match n { "si" | "pp" | "feature" | "kw" => true, _ => false }
+        "twitter.com" | "x.com" => match n { "s" | "t" | "cn" | "src" | "refsrc" | "ref_src" | "ref_url" => true, _ => false }
+        "instagram.com" => n == "igsh"
+        "spotify.com" => n == "si"
+        "reddit.com" => match n { "correlation_id" | "ref_campaign" | "ref_source" | "rdt" | "share_id" | "_branch_match_id" | "$$deep_link" | "$$3p" | "$$original_url" => true, _ => false }
+        "tiktok.com" => match n { "u_code" | "preview_pb" | "_d" | "_t" | "_r" | "timestamp" | "user_id" | "share_app_name" | "share_iid" => true, _ => false }
+        "bilibili.com" => match n {
+            "spm_id_from" | "from_spmid" | "from_source" | "share_source" | "share_from" | "share_medium" | "share_plat" | "share_tag" | "share_session_id" => true
+            "msource" | "refer_from" | "seid" | "unique_k" | "vd_source" | "plat_id" | "buvid" | "bbid" | "up_id" | "is_story_h5" | "timestamp" | "ts" => true
+            "visit_id" | "session_id" | "broadcast_type" | "is_room_feed" => true
+            _ => false
+        }
+        "xiaohongshu.com" => match n {
+            "xhsshare" | "author_share" | "xsec_source" | "share_from_user_hidden" | "shareredid" | "share_id" | "exsource" | "app_version" | "app_platform" | "apptime" | "appuid" => true
+            _ => false
+        }
+        _ => false
+    }
+}
+
+/// A parameter name on a site. An empty site is every site.
+pub struct Rule { pub site: str, pub name: str }
+/// What the user changed: names they added and built-in names they switched off.
+pub struct Rules { pub added: Vec<Rule> = [], pub off: Vec<Rule> = [] }
+
+/// A comma or line separated list without its blanks.
+fn items(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in s.split(",") { for part in line.split("\n") { for p in part.split("\r") { if p.trim() != "" { out.push(p.trim()) } } } }
+    out
+}
+fn tokens(s: str) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for t in items(s) {
+        let at: Option<u64> = try t.find("|")
+        if at is .Some(i) { if i + 1 < t.len() { out.push(Rule { site: std.text.lower(t[0..i]), name: std.text.lower(t[i + 1..t.len()]) }) } }
+    }
+    out
+}
+/// The three stored lists. Added names for every site have a list of their own, so a blank site in `sites` is ignored.
+pub fn rules(names: str, sites: str, off: str) -> Rules {
+    let added: Vec<Rule> = []
+    for n in items(names) { added.push(Rule { site: "", name: std.text.lower(n) }) }
+    for r in tokens(sites) { if r.site != "" { added.push(r.clone()) } }
+    Rules { added, off: tokens(off) }
+}
+
+fn Rules.is_off(r: Rules, site: str, n: str) -> bool {
+    for o in r.off { if o.site == site && o.name == n { return true } }
+    false
+}
+fn under(host: str, site: str) -> bool {
+    host == site || (host.len() > site.len() && host.ends_with(site) && host.byte(host.len() - site.len() - 1) == '.')
+}
+fn drops(r: Rules, host: str, n: str) -> bool {
+    if n.starts_with("utm_") && !r.is_off("", "utm_*") { return true }
+    if tracker(n) && !r.is_off("", n) { return true }
+    for s in SITES { if s != "" && under(host, s) && site_tracker(s, n) && !r.is_off(s, n) { return true } }
+    for a in r.added { if a.name == n && (a.site == "" || under(host, a.site)) && !r.is_off(a.site, n) { return true } }
+    false
+}
+
+pub struct Cleaned { pub url: str, pub removed: Vec<str> }
+
+/// The name of one `name=value` pair. An escape that can't be decoded leaves it as written.
+fn name_of(pair: str) -> str {
+    let eq: Option<u64> = try pair.find("=")
+    let raw = pair[0..eq ?? pair.len()]
+    if !raw.contains("%") { return raw }
+    let out = ""
+    let ok: Option<()> = try std.enc.push_percent_decode(mut out, raw)
+    if ok.is_some() { out } else { raw }
+}
+
+/// Whether text could be a link at all, before anything heavier parses it.
+pub fn maybe(text: str) -> bool {
+    let t = text.trim_view()
+    if t.len() < 5 { return false }
+    let s = std.text.lower(t[0..5])
+    if s != "http:" && s != "https" { return false }
+    for c in t.chars() { if std.text.is_whitespace(c) { return false } }
+    true
+}
+
+/// `url` is a valid http or https link without spaces around it, and `host` is its host.
+pub fn clean(url: str, host: str, r: Rules) -> Cleaned {
+    let h = std.text.lower(host)
+    let hash: Option<u64> = try url.find("#")
+    let end = hash ?? url.len()
+    let mark: Option<u64> = try url[0..end].find("?")
+    let q = if mark is .Some(i) { i } else { return Cleaned { url: url.clone(), removed: [] } }
+    let removed: Vec<str> = []
+    let out = url[0..q].clone()
+    let sep = "?"
+    let query = url[q + 1..end].clone()
+    for pair in query.split("&") {
+        let n = name_of(pair)
+        if drops(r, h, std.text.lower(n)) {
+            if !removed.contains(n) { removed.push(n.clone()) }
+        } else {
+            out.push(sep)
+            out.push(pair)
+            sep = "&"
+        }
+    }
+    if removed.is_empty() { return Cleaned { url: url.clone(), removed } }
+    out.push(url[end..url.len()])
+    Cleaned { url: out, removed }
+}
+
+/// Whether a clipboard type can go when the link is written back alone. `declared` types are ones macOS knows; the rest are
+/// an app's private notes. `text` covers text, links and formatted text.
+pub fn expendable(kind: str, declared: bool, file: bool, text: bool) -> bool {
+    match kind {
+        "public.utf8-plain-text" | "public.url" | "public.url-name" | "NSStringPboardType" | "NSURLPboardType" | "com.apple.linkpresentation.metadata" => true
+        // A password, something about to be put back, or a file.
+        "org.nspasteboard.ConcealedType" | "org.nspasteboard.TransientType" => false
+        "NSFilenamesPboardType" | "com.apple.NSFilePromiseItemMetaData" | "Apple files promise pasteboard type" => false
+        _ => !declared || (!file && text)
+    }
+}
