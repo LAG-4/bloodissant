@@ -1,0 +1,135 @@
+/// Driving a mini LED screen past its usual white. A clear window over everything is multiplied with what is below it by a
+/// number above 1, which macOS shows with the light it keeps for HDR.
+namespace mac
+
+pub extern service Metal {
+    fn device() -> Obj = "MTLCreateSystemDefaultDevice";
+    fn space(name: Obj) -> Obj = "CGColorSpaceCreateWithName";
+    fn builtin(id: u32) -> u32 = "CGDisplayIsBuiltin";
+    fn clear(r: Obj, s: Sel, r0: f64, g: f64, b: f64, a: f64) -> () = "objc_msgSend";
+}
+struct Pane { window: Obj, layer: Obj }
+pub struct Glow { panes: Vec<Pane> = [], queue: Obj = NIL, display: i64 = 0, pub boost: core.bright.Boost = core.bright.Boost {} }
+
+pub fn mac_model() -> str needs { Sys } {
+    let b: [u8; 64] = [0; 64]
+    let size: u64 = 64
+    if Sys.sysctl_bytes(c"hw.model", mut b, mut size, 0, 0) != 0 { return "" }
+    let out = ""
+    for i in 0..64 {
+        if b[i] == 0 { break }
+        out.push_char(std.text.Char(b[i].to_u32()))
+    }
+    out
+}
+fn screen_number(s: Obj) -> i64 needs { Rt } { unboxed(Rt.o_o(Rt.o(s, Rt.sel(c"deviceDescription")), Rt.sel(c"objectForKey:"), ns("NSScreenNumber"))) }
+fn potential(s: Obj) -> f64 needs { Rt } { Rt.f(s, Rt.sel(c"maximumPotentialExtendedDynamicRangeColorComponentValue")) }
+/// The built-in screen, if it has light to spare.
+fn bright_screen() -> Option<Obj> needs { Rt, Sys, Metal } {
+    let all = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    for i in 0..count(all) {
+        let s = at(all, i)
+        if Metal.builtin(screen_number(s).to_u32()) != 0 && core.bright.supported(mac_model(), text(Rt.o(s, Rt.sel(c"localizedName"))), potential(s)) { return .Some(s) }
+    }
+    .None
+}
+pub fn can_glow() -> bool needs { Rt, Sys, Metal } { bright_screen().is_some() }
+
+fn pane(device: Obj, x: f64, y: f64, w: f64, h: f64, multiply: bool) -> Pane needs { Rt, Win, Draw, Metal, Ev } {
+    let p = Win.panel(alloc(Rt.cls(c"NSWindow")), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), x, y, w, h, 0, 2, false)
+    Rt.v_i(p, Rt.sel(c"setLevel:"), 2147483628)
+    for s in [c"setOpaque:", c"setHasShadow:", c"setReleasedWhenClosed:"] { Rt.v_b(p, Rt.sel(s), false) }
+    Rt.v_b(p, Rt.sel(c"setIgnoresMouseEvents:"), true)
+    Rt.v_o(p, Rt.sel(c"setBackgroundColor:"), color("clear"))
+    // Screenshots and recordings leave it out.
+    Rt.v_i(p, Rt.sel(c"setSharingType:"), 0)
+    Rt.v_i(p, Rt.sel(c"setAnimationBehavior:"), 2)
+    Rt.v_i(p, Rt.sel(c"setCollectionBehavior:"), 1 | 16 | 64 | 256 | 1 << 18)
+    let l = Rt.o(Rt.cls(c"CAMetalLayer"), Rt.sel(c"layer"))
+    Rt.v_o(l, Rt.sel(c"setDevice:"), device)
+    // Half floats, in linear light that may go past 1.
+    Rt.v_i(l, Rt.sel(c"setPixelFormat:"), 115)
+    Rt.v_b(l, Rt.sel(c"setWantsExtendedDynamicRangeContent:"), true)
+    let space = Metal.space(ns("kCGColorSpaceExtendedLinearSRGB"))
+    if space.ok() {
+        Rt.v_o(l, Rt.sel(c"setColorspace:"), space)
+        Ev.release(space)
+    }
+    Rt.v_b(l, Rt.sel(c"setOpaque:"), false)
+    if multiply { Rt.v_o(l, Rt.sel(c"setCompositingFilter:"), ns("multiply")) }
+    Draw.size(l, Rt.sel(c"setDrawableSize:"), 2.0, 2.0)
+    Draw.frame(l, Rt.sel(c"setFrame:"), 0.0, 0.0, w, h)
+    let v = Rt.o(Win.framed(alloc(Rt.cls(c"NSView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, w, h), Rt.sel(c"autorelease"))
+    Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+    Rt.v_o(v, Rt.sel(c"setLayer:"), l)
+    Rt.v_o(p, Rt.sel(c"setContentView:"), v)
+    Pane { window: p, layer: l }
+}
+/// Fills a pane with one grey.
+fn Glow.paint(g: Glow, i: u64, level: f64) needs { Rt, Metal } {
+    let drawable = Rt.o(g.panes[i].layer, Rt.sel(c"nextDrawable"))
+    let commands = Rt.o(g.queue, Rt.sel(c"commandBuffer"))
+    if !drawable.ok() || !commands.ok() { return }
+    let pass = Rt.o(Rt.cls(c"MTLRenderPassDescriptor"), Rt.sel(c"renderPassDescriptor"))
+    let c = Rt.o_i(Rt.o(pass, Rt.sel(c"colorAttachments")), Rt.sel(c"objectAtIndexedSubscript:"), 0)
+    Rt.v_o(c, Rt.sel(c"setTexture:"), Rt.o(drawable, Rt.sel(c"texture")))
+    // Clear, then keep.
+    Rt.v_i(c, Rt.sel(c"setLoadAction:"), 2)
+    Rt.v_i(c, Rt.sel(c"setStoreAction:"), 1)
+    Metal.clear(c, Rt.sel(c"setClearColor:"), level, level, level, 1.0)
+    let e = Rt.o_o(commands, Rt.sel(c"renderCommandEncoderWithDescriptor:"), pass)
+    if !e.ok() { return }
+    Rt.v(e, Rt.sel(c"endEncoding"))
+    Rt.v_o(commands, Rt.sel(c"presentDrawable:"), drawable)
+    Rt.v(commands, Rt.sel(c"commit"))
+}
+/// Whether something that must not be covered is up: a password panel, a purchase, or macOS choosing an area to capture.
+fn stand_aside() -> bool needs { Rt, Win, Ev } {
+    if pid_of("com.apple.SecurityAgent") != 0 || text(Rt.o(Rt.o(workspace(), Rt.sel(c"frontmostApplication")), Rt.sel(c"bundleIdentifier"))) == "com.apple.AppStore" { return true }
+    let list = Win.windows(17, 0)
+    if !list.ok() { return false }
+    let found = false
+    for i in 0..count(list) { if listed_window(at(list, i), "kCGWindowLayer") == 1498 { found = true } }
+    Ev.release(list)
+    found
+}
+/// One step, four times a second: macOS takes the extra light back soon after frames stop coming.
+pub fn Glow.tick(mut g: Glow, level: f64, at_once: bool) needs { Rt, Win, Draw, Metal, Sys, Ev } {
+    let s = if bright_screen() is .Some(s) { s } else {
+        g.stop()
+        return
+    }
+    let f = Win.rect(s, Rt.sel(c"frame"))
+    if g.display != screen_number(s) {
+        g.stop()
+        let device = Metal.device()
+        if !device.ok() { return }
+        g.queue = Rt.o(device, Rt.sel(c"newCommandQueue"))
+        // Two halves: one window over the whole screen would count as a full screen app. The dot holds the range open.
+        let half = std.f64.floor(f.h / 2.0)
+        g.panes = [pane(device, f.x, f.y, f.w, half, true), pane(device, f.x, f.y + half, f.w, f.h - half, true), pane(device, f.x + f.w - 1.0, f.y, 1.0, 1.0, false)]
+        Rt.v(device, Rt.sel(c"release"))
+        g.display = screen_number(s)
+    }
+    let aside = stand_aside()
+    let now = Rt.f(s, Rt.sel(c"maximumExtendedDynamicRangeColorComponentValue"))
+    let p = core.bright.panel(mac_model())
+    if at_once { g.boost.jump(level, now, potential(s), p) } else { let _ = g.boost.step(level, now, potential(s), p) }
+    for i in 0..g.panes.len() {
+        let w = g.panes[i].window
+        if aside {
+            Rt.v_o(w, Rt.sel(c"orderOut:"), NIL)
+            continue
+        }
+        g.paint(i, if i == 2 { 1.8 } else { g.boost.shown })
+        if !Rt.b(w, Rt.sel(c"isVisible")) { Rt.v(w, Rt.sel(c"orderFrontRegardless")) }
+    }
+}
+pub fn Glow.stop(mut g: Glow) needs { Rt } {
+    for p in g.panes {
+        Rt.v_o(p.window, Rt.sel(c"orderOut:"), NIL)
+        Rt.v(p.window, Rt.sel(c"release"))
+    }
+    if g.queue.ok() { Rt.v(g.queue, Rt.sel(c"release")) }
+    g = Glow {}
+}

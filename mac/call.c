@@ -50,3 +50,6 @@ _Bool bl_field_key(void *self, void *cmd, void *field, void *view, void *what);
 void *bl_field_key_address(void) { return (void *)bl_field_key; }
 void bl_pressed(void *self, void *cmd, void *event);
 void *bl_pressed_address(void) { return (void *)bl_pressed; }
+
+// For macOS calls that insist on being given a block to run afterwards.
+void *bl_no_block(void) { return (void *)^{}; }

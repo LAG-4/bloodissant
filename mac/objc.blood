@@ -70,6 +70,10 @@ pub extern service Rt {
     fn o_ob(r: Obj, s: Sel, a: Obj, b: bool) -> Obj = "objc_msgSend";
     fn i_io(r: Obj, s: Sel, a: i64, b: Obj) -> i64 = "objc_msgSend";
     fn f_o(r: Obj, s: Sel, a: Obj) -> f64 = "objc_msgSend";
+    fn o_oiie(r: Obj, s: Sel, a: Obj, b: i64, c: i64, err: u64) -> Obj = "objc_msgSend";
+    fn b_obie(r: Obj, s: Sel, a: Obj, b: bool, c: i64, err: u64) -> bool = "objc_msgSend";
+    fn b_oie(r: Obj, s: Sel, a: Obj, b: i64, err: u64) -> bool = "objc_msgSend";
+    fn o_iiobe(r: Obj, s: Sel, a: i64, b: i64, c: Obj, d: bool, err: u64) -> Obj = "objc_msgSend";
     fn o_ffff(r: Obj, s: Sel, a: f64, b: f64, c: f64, d: f64) -> Obj = "objc_msgSend";
     fn o_ff(r: Obj, s: Sel, a: f64, b: f64) -> Obj = "objc_msgSend";
     fn o_i32(r: Obj, s: Sel, a: i32) -> Obj = "objc_msgSend";
@@ -134,4 +138,4 @@ pub fn boxed(n: i64) -> Obj needs { Rt } { Rt.o_i(Rt.cls(c"NSNumber"), Rt.sel(c"
 pub fn unboxed(o: Obj) -> i64 needs { Rt } { Rt.i(o, Rt.sel(c"integerValue")) }
 
 /// Everything the app may ask of macOS.
-pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot, Draw, Typist, Pick, Folds, Sorted, Seek }
+pub bundle Mac = { Rt, Ev, Sys, Power, Hal, Proc, Carbon, Tool, Ax, Dl, Defaults, Hand, Layout, Win, Screen, Finder, Watcher, Shared, Mice, Boot, Draw, Typist, Pick, Folds, Sorted, Seek, Quiet, Lens, Metal }

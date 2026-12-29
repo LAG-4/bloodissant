@@ -166,13 +166,14 @@ fn send_to(v: Obj, target: Obj, command: str) needs { Rt, Draw } {
     Rt.v_o(v, Rt.sel(c"setTarget:"), target)
     Draw.set_action(v, Rt.sel(c"setAction:"), Rt.sel(c"control:"))
 }
-pub fn switch_(target: Obj, command: str, on: bool, says: str) -> (Obj, f64, f64) needs { Rt, Draw } {
+pub fn switch_(target: Obj, command: str, on: bool, says: str) -> (Obj, f64, f64) needs { Rt, Draw, Win } {
     let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSSwitch")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
     Rt.v_i(v, Rt.sel(c"setControlSize:"), 1)
     Rt.v_i(v, Rt.sel(c"setState:"), if on { 1 } else { 0 })
     Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(says))
     send_to(v, target, command)
-    (v, 32.0, 18.0)
+    let z = Win.size(v, Rt.sel(c"intrinsicContentSize"))
+    (v, z.x, z.y)
 }
 pub fn button(target: Obj, command: str, words: str) -> (Obj, f64, f64) needs { Rt, Draw, Win } {
     let v = Rt.o_oso(Rt.cls(c"NSButton"), Rt.sel(c"buttonWithTitle:target:action:"), ns(words), Sel { raw: target.raw }, Obj { raw: Rt.sel(c"control:").raw })

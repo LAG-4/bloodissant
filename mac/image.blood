@@ -1,0 +1,165 @@
+/// Installing the app inside a disk image that was just opened, and choosing files.
+namespace mac
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Image { pub mount: str, pub app: str, pub file: str, pub name: str, pub mark: str, pub downloaded: bool }
+
+/// Which file on disk this is, so a different one that takes its place isn't mistaken for it.
+fn file_mark(path: str) -> str needs { Rt } {
+    let a = Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0)
+    if !a.ok() || text(field(a, "NSFileType")) != "NSFileTypeRegular" { return "" }
+    "${number(field(a, "NSFileSystemNumber")) ?? 0}/${number(field(a, "NSFileSystemFileNumber")) ?? 0}"
+}
+fn plist(s: str) -> Obj needs { Rt } { Rt.o_oiie(Rt.cls(c"NSPropertyListSerialization"), Rt.sel(c"propertyListWithData:options:format:error:"), Rt.o_i(ns(s), Rt.sel(c"dataUsingEncoding:"), 4), 0, 0, 0) }
+fn is_folder(path: str) -> bool needs { Rt } {
+    let a = Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0)
+    a.ok() && text(field(a, "NSFileType")) == "NSFileTypeDirectory"
+}
+/// Whether an app's folder is whole: its program exists, can run and is inside it.
+fn whole_app(path: str) -> bool needs { Rt } {
+    let b = Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns(path))
+    let exe = Rt.o(b, Rt.sel(c"executableURL"))
+    if !exe.ok() { return false }
+    let at = real_path(exe)
+    Rt.b_o(files(), Rt.sel(c"isExecutableFileAtPath:"), ns(at)) && at.starts_with("${real_path(file_url(path))}/")
+}
+fn app_folders() -> Vec<str> needs { Rt } { ["/Applications", "${home()}/Applications"] }
+
+/// The one app in a disk image that was mounted at `mount`, if it isn't installed and the image is the person's own.
+pub fn image_app(mount: str) -> Option<Image> needs { Rt } {
+    let (code, out) = run_text("/usr/bin/hdiutil", ["info", "-plist"])
+    if code != 0 { return .None }
+    let images = field(plist(out), "images")
+    let file = ""
+    let here = real_path(file_url(mount))
+    for i in 0..count(images) {
+        let parts = field(at(images, i), "system-entities")
+        for k in 0..count(parts) {
+            let m = text(field(at(parts, k), "mount-point"))
+            if m != "" && real_path(file_url(m)) == here { file = text(field(at(images, i), "image-path")) }
+        }
+    }
+    if !std.text.lower(file).ends_with(".dmg") { return .None }
+    let real = real_path(file_url(file))
+    // Installers and Homebrew mount images of their own.
+    let own: Vec<str> = ["/private/tmp/", "/tmp/", "/private/var/folders/", "${home()}/Library/Caches/Homebrew/"]
+    for p in own { if real.starts_with(p) { return .None } }
+    let up = parent(real)
+    while up != "/" && up != "" {
+        if is_file(joined(up, ".vorssaint-no-install")) || is_file(joined(up, ".no-install")) { return .None }
+        up = parent(up)
+    }
+    let found: Vec<str> = []
+    for n in names_in(mount) { if !n.starts_with(".") && std.text.lower(n).ends_with(".app") && is_folder(joined(mount, n)) && whole_app(joined(mount, n)) { found.push(joined(mount, n)) } }
+    if found.len() != 1 { return .None }
+    for f in app_folders() { if is_file(joined(f, leaf(found[0]))) { return .None } }
+    let b = Rt.o_o(Rt.cls(c"NSBundle"), Rt.sel(c"bundleWithPath:"), ns(found[0]))
+    let name = core.history.brief(text(Rt.o_o(b, Rt.sel(c"objectForInfoDictionaryKey:"), ns("CFBundleDisplayName"))))
+    if name == "" { name = text(Rt.o(ns(leaf(found[0])), Rt.sel(c"stringByDeletingPathExtension"))) }
+    let marked = file_mark(real)
+    if marked == "" { return .None }
+    let (tagged, _) = run_text("/usr/bin/xattr", ["-p", "com.apple.quarantine", real.clone()])
+    .Some(Image { mount: mount.clone(), app: found[0].clone(), file: real.clone(), name, mark: marked, downloaded: tagged == 0 || real.starts_with("${home()}/Downloads/") })
+}
+/// Copies the app next to where it goes, checks it as macOS would, and only then moves it in. Says how it went.
+pub fn install(i: Image, trash: bool, own: bool) -> (Option<str>, str) needs { Rt } {
+    let folder = app_folders()[if own { 1 } else { 0 }].clone()
+    let to = joined(folder, leaf(i.app))
+    if is_file(to) { return (.None, "${i.name} is already installed.") }
+    let _ = Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(folder), true, 0, 0)
+    let room = Rt.o_iiobe(files(), Rt.sel(c"URLForDirectory:inDomain:appropriateForURL:create:error:"), 99, 1, file_url(folder), true, 0)
+    if !room.ok() { return (.None, "${i.name} couldn't be copied.") }
+    let staging = text(Rt.o(room, Rt.sel(c"path")))
+    let copy = joined(staging, leaf(i.app))
+    let (copied, _) = run_text("/usr/bin/ditto", ["--rsrc", "--extattr", "--acl", "--noqtn", i.app.clone(), copy.clone()])
+    let bad = if copied != 0 || !whole_app(copy) { "${i.name} couldn't be copied." } else if !trusted_app(copy) { "macOS couldn't confirm who made ${i.name}, so it wasn't installed." } else { "" }
+    if bad == "" && !Rt.b_ooe(files(), Rt.sel(c"moveItemAtPath:toPath:error:"), ns(copy), ns(to), 0) { bad = "${i.name} couldn't be moved to its folder." }
+    delete_file(staging)
+    if bad != "" { return (.None, bad) }
+    if !Rt.b_oe(workspace(), Rt.sel(c"unmountAndEjectDeviceAtURL:error:"), file_url(i.mount), 0) { return (.Some(to), "${i.name} is installed. The disk image is still in use, so it stays open.") }
+    if !trash { return (.Some(to), "${i.name} is installed.") }
+    if file_mark(i.file) != i.mark || !trash_file(i.file) { return (.Some(to), "${i.name} is installed. The download couldn't be moved to the Trash.") }
+    (.Some(to), "${i.name} is installed, and the download is in the Trash.")
+}
+fn trusted_app(path: str) -> bool needs { Rt } {
+    let (sealed, _) = run_text("/usr/bin/codesign", ["--verify", "--deep", "--strict", path.clone()])
+    if sealed != 0 { return false }
+    let (_, state) = run_text("/usr/sbin/spctl", ["--status"])
+    if state.contains("disabled") { return true }
+    let (ok, _) = run_text("/usr/sbin/spctl", ["-a", "-t", "exec", path.clone()])
+    ok == 0
+}
+pub fn trash_file(path: str) -> bool needs { Rt } { Rt.b_oie(files(), Rt.sel(c"trashItemAtURL:resultingItemURL:error:"), file_url(path), 0, 0) }
+
+fn tick_box(words: str, on: bool) -> Obj needs { Rt } {
+    let b = Rt.o_oso(Rt.cls(c"NSButton"), Rt.sel(c"checkboxWithTitle:target:action:"), ns(words), Sel { raw: 0 }, NIL)
+    Rt.v_i(b, Rt.sel(c"setState:"), if on { 1 } else { 0 })
+    b
+}
+/// Asks whether to install. Answers with whether to trash the download, show the app and use the person's own folder.
+pub fn ask_install(i: Image, trash: bool, reveal: bool, own: bool) -> Option<(bool, bool, bool)> needs { Rt, Draw } {
+    let a = new(c"NSAlert")
+    Rt.v_o(a, Rt.sel(c"setMessageText:"), ns("Install ${i.name}?"))
+    Rt.v_o(a, Rt.sel(c"setInformativeText:"), ns("It is copied to Applications and the disk image is ejected."))
+    Rt.v_o(a, Rt.sel(c"setIcon:"), Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(i.app)))
+    for t in ["Install", "Cancel"] { let _ = Rt.o_o(a, Rt.sel(c"addButtonWithTitle:"), ns(t)) }
+    let boxes = [tick_box("Move the download to the Trash", trash && i.downloaded), tick_box("Show the app in the Finder", reveal), tick_box("Install only for me", own)]
+    let p = page(250.0, NIL)
+    for k in 0..3 { place(p, boxes[k], 0.0, k.to_f64() * 24.0, 250.0, 20.0) }
+    Draw.frame(p.view, Rt.sel(c"setFrame:"), 0.0, 0.0, 250.0, 70.0)
+    Rt.v_o(a, Rt.sel(c"setAccessoryView:"), p.view)
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    if Rt.i(a, Rt.sel(c"runModal")) != 1000 { return .None }
+    .Some((Rt.i(boxes[0], Rt.sel(c"state")) == 1, Rt.i(boxes[1], Rt.sel(c"state")) == 1, Rt.i(boxes[2], Rt.sel(c"state")) == 1))
+}
+/// Where a newly mounted disk is.
+pub fn mounted_at(n: Obj) -> str needs { Rt } { text(Rt.o(Rt.o_o(Rt.o(n, Rt.sel(c"userInfo")), Rt.sel(c"objectForKey:"), ns("NSWorkspaceVolumeURLKey")), Rt.sel(c"path"))) }
+/// Whether a disk shows up in the Finder.
+pub fn browsable(mount: str) -> bool needs { Rt } {
+    let v = Rt.o_oe(file_url(mount), Rt.sel(c"resourceValuesForKeys:error:"), array([ns("NSURLVolumeIsBrowsableKey")]), 0)
+    (number(field(v, "NSURLVolumeIsBrowsableKey")) ?? 0) != 0
+}
+
+/// Asks for a file or a folder. "" when the person changes their mind.
+pub fn choose_path(folders: bool, prompt: str) -> str needs { Rt } {
+    let p = Rt.o(Rt.cls(c"NSOpenPanel"), Rt.sel(c"openPanel"))
+    Rt.v_b(p, Rt.sel(c"setCanChooseFiles:"), !folders)
+    Rt.v_b(p, Rt.sel(c"setCanChooseDirectories:"), folders)
+    Rt.v_o(p, Rt.sel(c"setPrompt:"), ns(prompt))
+    Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)
+    if Rt.i(p, Rt.sel(c"runModal")) != 1 { return "" }
+    text(Rt.o(Rt.o(p, Rt.sel(c"URL")), Rt.sel(c"path")))
+}
+
+fn support_folder(name: str) -> str needs { Rt } {
+    let f = "${home()}/Library/Application Support/Bloodissant/$name"
+    let _ = Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(f), true, 0, 0)
+    f
+}
+/// Keeps a copy of a file to start new ones from. Returns its id.
+pub fn keep_template(path: str) -> str needs { Rt } {
+    let id = new_id()
+    let size = number(field(Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0), "NSFileSize")) ?? 0
+    if size > 64 * 1024 * 1024 || file_mark(path) == "" { return "" }
+    if Rt.b_ooe(files(), Rt.sel(c"copyItemAtPath:toPath:error:"), ns(path), ns(joined(support_folder("Templates"), id)), 0) { id } else { "" }
+}
+pub fn drop_template_file(id: str) needs { Rt } { if id != "" { delete_file(joined(support_folder("Templates"), id)) } }
+
+/// Makes a new file in a folder and returns where, or nothing when it couldn't be made.
+pub fn make_file(i: core.newfile.Item, folder: str) -> Option<str> needs { Rt } {
+    let from = if i.template is .Some(t) { joined(support_folder("Templates"), t.id) } else if i.built_in is .Some(k) {
+        if k == "txt" || k == "md" || k == "json" { "" } else { text(Rt.o_oo(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"pathForResource:ofType:"), ns("Blank"), ns(k))) }
+    } else { "" }
+    // A document made of nothing wouldn't open.
+    if from == "" && (i.template.is_some() || i.built_in is .Some(k) && !(k == "txt" || k == "md" || k == "json")) { return .None }
+    for _ in 0..5 {
+        let to = free_path(folder, i.file())
+        let made = if from != "" { Rt.b_ooe(files(), Rt.sel(c"copyItemAtPath:toPath:error:"), ns(from), ns(to), 0) } else {
+            // 2 never replaces a file.
+            Rt.b_oie(Rt.o_i(ns(if i.built_in == .Some("json") { "{}\n" } else { "" }), Rt.sel(c"dataUsingEncoding:"), 4), Rt.sel(c"writeToFile:options:error:"), ns(to), 2, 0)
+        }
+        if made { return .Some(to) }
+        if !is_file(to) { return .None }
+    }
+    .None
+}

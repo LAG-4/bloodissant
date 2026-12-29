@@ -1,0 +1,107 @@
+/// A small floating mirror from the camera.
+namespace mac
+
+pub extern service Lens { fn nothing() -> Obj = "bl_no_block"; }
+const VIDEO: str = "vide"
+const MIRROR_W: f64 = 320.0
+const MIRROR_H: f64 = 240.0
+
+@derive(Copy)
+pub struct Mirror { pub window: Obj = NIL, inside: Obj = NIL, session: Obj = NIL }
+
+fn cameras() -> Obj needs { Rt } {
+    let kinds = array([ns("AVCaptureDeviceTypeBuiltInWideAngleCamera"), ns("AVCaptureDeviceTypeExternal"), ns("AVCaptureDeviceTypeContinuityCamera")])
+    Rt.o(Rt.o_ooi(Rt.cls(c"AVCaptureDeviceDiscoverySession"), Rt.sel(c"discoverySessionWithDeviceTypes:mediaType:position:"), kinds, ns(VIDEO), 0), Rt.sel(c"devices"))
+}
+fn camera_id(d: Obj) -> str needs { Rt } { text(Rt.o(d, Rt.sel(c"uniqueID"))) }
+/// 0 not asked yet, 1 and 2 refused, 3 allowed.
+fn camera_leave() -> i64 needs { Rt } { Rt.i_o(Rt.cls(c"AVCaptureDevice"), Rt.sel(c"authorizationStatusForMediaType:"), ns(VIDEO)) }
+/// macOS ends an app that asks for the camera without saying why in its Info.plist, as a bare binary would.
+fn may_ask() -> bool needs { Rt } { Rt.o_o(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"objectForInfoDictionaryKey:"), ns("NSCameraUsageDescription")).ok() }
+
+pub fn Mirror.shown(m: Mirror) -> bool needs { Rt } { m.window.ok() && Rt.b(m.window, Rt.sel(c"isVisible")) }
+pub fn Mirror.open(mut m: Mirror, target: Obj) needs { Rt, Draw, Win, Lens } {
+    if !m.window.ok() {
+        let (w, glass) = glass_panel(MIRROR_W, MIRROR_H, true)
+        Rt.v_o(glass, Rt.sel(c"setAppearance:"), Rt.o_o(Rt.cls(c"NSAppearance"), Rt.sel(c"appearanceNamed:"), ns("NSAppearanceNameDarkAqua")))
+        Rt.v_b(w, Rt.sel(c"setMovableByWindowBackground:"), true)
+        m.window = w
+        m.inside = glass
+        on_app("NSWindowDidResignKeyNotification", target, c"pick-away:")
+    }
+    let s = pointer_screen()
+    Win.v_rect(m.window, Rt.sel(c"setFrame:display:"), s.x + (s.w - MIRROR_W) / 2.0, s.y + s.h - MIRROR_H - 48.0, MIRROR_W, MIRROR_H, true)
+    if camera_leave() == 0 && may_ask() { Rt.v_oo(Rt.cls(c"AVCaptureDevice"), Rt.sel(c"requestAccessForMediaType:completionHandler:"), ns(VIDEO), Lens.nothing()) }
+    m.fill(target)
+    Rt.v_o(m.window, Rt.sel(c"makeKeyAndOrderFront:"), NIL)
+}
+/// Whether the person still has to answer macOS.
+pub fn Mirror.waiting(m: Mirror) -> bool needs { Rt } { m.shown() && !m.session.ok() && camera_leave() == 0 && may_ask() }
+/// Fills the panel with the picture, or with why there is none.
+pub fn Mirror.fill(mut m: Mirror, target: Obj) needs { Rt, Draw, Win } {
+    m.stop()
+    let old = Rt.o(Rt.o(m.inside, Rt.sel(c"subviews")), Rt.sel(c"copy"))
+    for i in 0..count(old) { Rt.v(at(old, i), Rt.sel(c"removeFromSuperview")) }
+    Rt.v(old, Rt.sel(c"release"))
+    let p = page(MIRROR_W, target)
+    Draw.frame(p.view, Rt.sel(c"setFrame:"), 0.0, 0.0, MIRROR_W, MIRROR_H)
+    Rt.v_o(m.inside, Rt.sel(c"addSubview:"), p.view)
+    // Escape reaches a button that can't be seen.
+    let close = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_b(close, Rt.sel(c"setTransparent:"), true)
+    Rt.v_o(close, Rt.sel(c"setKeyEquivalent:"), ns("\u{1B}"))
+    send_to(close, target, "camera")
+    place(p, close, 0.0, 0.0, 1.0, 1.0)
+    let leave = camera_leave()
+    let list = cameras()
+    let why = if leave == 0 { if may_ask() { "Waiting for permission" } else { "Open the app itself to use the camera" } } else if leave != 3 { "The camera isn't allowed yet" } else if count(list) == 0 { "No camera connected" } else { "" }
+    if why != "" {
+        let icon = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), tile("video.slash.fill", "gray", 44.0))
+        place(p, icon, (MIRROR_W - 44.0) / 2.0, 64.0, 44.0, 44.0)
+        let l = label(why, 13.0, false, "white")
+        Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
+        place(p, l, 10.0, 122.0, MIRROR_W - 20.0, 18.0)
+        if leave == 1 || leave == 2 {
+            let (b, w, h) = button(target, "open|x-apple.systempreferences:com.apple.preference.security?Privacy_Camera", "Allow…")
+            place(p, b, (MIRROR_W - w) / 2.0, 150.0, w, h)
+        }
+        return
+    }
+    // The one the person last chose anywhere, as macOS remembers it.
+    let first = at(list, 0)
+    let liked = camera_id(Rt.o(Rt.cls(c"AVCaptureDevice"), Rt.sel(c"userPreferredCamera")))
+    let items: Vec<(str, str, bool)> = []
+    for i in 0..count(list) { if camera_id(at(list, i)) == liked { first = at(list, i) } }
+    for i in 0..count(list) { items.push((text(Rt.o(at(list, i), Rt.sel(c"localizedName"))), "lens|${camera_id(at(list, i))}", at(list, i) == first)) }
+    let s = Rt.o(alloc(Rt.cls(c"AVCaptureSession")), Rt.sel(c"init"))
+    let input = Rt.o_oe(Rt.cls(c"AVCaptureDeviceInput"), Rt.sel(c"deviceInputWithDevice:error:"), first, 0)
+    if input.ok() && Rt.b_o(s, Rt.sel(c"canAddInput:"), input) { Rt.v_o(s, Rt.sel(c"addInput:"), input) }
+    let picture = Rt.o_o(Rt.cls(c"AVCaptureVideoPreviewLayer"), Rt.sel(c"layerWithSession:"), s)
+    Rt.v_o(picture, Rt.sel(c"setVideoGravity:"), ns("AVLayerVideoGravityResizeAspectFill"))
+    Draw.frame(picture, Rt.sel(c"setFrame:"), 0.0, 0.0, MIRROR_W, MIRROR_H)
+    let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSView")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_o(v, Rt.sel(c"setLayer:"), picture)
+    Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+    place(p, v, 0.0, 0.0, MIRROR_W, MIRROR_H)
+    if items.len() > 1 {
+        let (b, w, h) = popup(target, items, 200.0)
+        place(p, b, (MIRROR_W - w) / 2.0, MIRROR_H - h - 10.0, w, h)
+    }
+    m.session = s
+    // Starting takes a moment.
+    in_background(s, c"startRunning", NIL)
+}
+fn Mirror.stop(mut m: Mirror) needs { Rt } {
+    if !m.session.ok() { return }
+    in_background(m.session, c"stopRunning", NIL)
+    Rt.v(m.session, Rt.sel(c"release"))
+    m.session = NIL
+}
+pub fn Mirror.close(mut m: Mirror) needs { Rt } {
+    m.stop()
+    if m.window.ok() { Rt.v_o(m.window, Rt.sel(c"orderOut:"), NIL) }
+}
+pub fn like_camera(id: str) needs { Rt } {
+    let d = Rt.o_o(Rt.cls(c"AVCaptureDevice"), Rt.sel(c"deviceWithUniqueID:"), ns(id))
+    if d.ok() { Rt.v_o(Rt.cls(c"AVCaptureDevice"), Rt.sel(c"setUserPreferredCamera:"), d) }
+}
