@@ -1,0 +1,2 @@
+namespace app
+pub fn main() { provide { mac.Rt } { mac.run_probe() } }

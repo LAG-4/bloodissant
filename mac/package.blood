@@ -1,0 +1,8 @@
+/// `mac`: raw AppKit, CoreGraphics and libSystem bindings. Every unsafe call in the port lives here.
+Package {
+    name: "mac"
+    ffi: Ffi {
+        symbols: ["objc_*", "class_*", "sel_registerName", "vb_*", "@indirect"]
+        macos: Link { frameworks: ["AppKit", "CoreGraphics", "ApplicationServices", "CoreFoundation"] }
+    }
+}
