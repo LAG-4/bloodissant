@@ -150,7 +150,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "quick" => quick_command(mut a, command, f)
         "pick" => choose_offer(mut a, number(f[1]).to_u64())
         "insert" => for s in all_snippets() { if s.id == f[1] { send(a, "insert|${mac.key_code(118) ?? 9}|${s.replacement}") } }
-        "launch" => mac.open_app(f[1])
+        "launch" => mac.open_app(joined_from(f, 1))
         "clip" => {
             let i = std.num.parse_u64(f[1]) ?? 0
             if i >= a.history.len() { return }
@@ -283,9 +283,9 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {
-        let f = result.split("|")
+        let f = unpacked(result[5..result.len()])
         a.apps = []
-        let i: u64 = 1
+        let i: u64 = 0
         while i + 1 < f.len() {
             a.apps.push(mac.Offer { title: f[i].clone(), path: f[i + 1].clone(), section: "Apps", command: "launch|${f[i + 1]}" })
             i += 2

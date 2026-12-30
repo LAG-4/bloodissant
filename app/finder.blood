@@ -92,9 +92,12 @@ fn finder_work(f: Vec<str>) -> Option<str> needs { mac.Mac } {
             .Some("")
         }
         "apps" => {
-            let out = "apps"
-            for (name, path) in mac.installed() { out.push("|$name|$path") }
-            .Some(out)
+            let out: Vec<str> = []
+            for (name, path) in mac.installed() {
+                out.push(name.clone())
+                out.push(path.clone())
+            }
+            .Some("apps|${packed(out)}")
         }
         "ding" => {
             ding()

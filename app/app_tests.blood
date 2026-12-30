@@ -80,3 +80,11 @@ test "files with bars in their names stay whole on their way" { provide { mac.Ma
     drop_bare(move a)
     assert left == paths
 } }
+test "an app with a bar in its name leaves the others alone" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    done(mut a, "apps|${packed(["Notes | Work", "/Applications/Notes | Work.app", "Safari", "/Applications/Safari.app"])}")
+    let paths: Vec<str> = []
+    for o in a.apps { paths.push(o.path.clone()) }
+    drop_bare(move a)
+    assert paths == ["/Applications/Notes | Work.app", "/Applications/Safari.app"]
+} }
