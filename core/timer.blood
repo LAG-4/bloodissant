@@ -1,0 +1,97 @@
+/// Times are seconds on a continuous clock, including sleep. Each next phase requires a click.
+namespace core.timer
+
+@derive(Copy)
+pub struct Plan { pub focus: i64 = 25, pub short: i64 = 5, pub long: i64 = 15, pub interval: i64 = 4, pub total: i64 = 4 }
+pub fn limit(n: i64, top: i64) -> i64 { if n < 1 { 1 } else if n > top { top } else { n } }
+pub fn Plan.clean(p: Plan) -> Plan {
+    Plan { focus: limit(p.focus,180), short: limit(p.short,60), long: limit(p.long,60), interval: limit(p.interval,24), total: limit(p.total,24) }
+}
+@derive(Copy, Eq)
+pub enum State { Idle, Running, Paused, Done }
+pub struct Session {
+    pub state: State = .Idle
+    pub phase: str = "timer"
+    pub duration: f64 = 300.0
+    pub finished: i64 = 0
+    pub plan: Plan = Plan {}
+    at: f64 = 0.0
+}
+pub fn Session.up(s: Session) -> bool { s.phase == "stopwatch" }
+pub fn Session.reading(s: Session, now: f64) -> f64 {
+    match s.state {
+        .Idle => s.duration
+        .Running => std.f64.max(0.0, if s.up() { now - s.at } else { s.at - now })
+        .Paused => s.at
+        .Done => 0.0
+    }
+}
+pub fn Session.start(mut s: Session, mode: str, minutes: i64, now: f64, plan: Plan) {
+    if s.state != .Idle || !now.is_finite() { return }
+    s.plan = plan.clean()
+    s.phase = match mode { "pomodoro" => "focus", "stopwatch" => "stopwatch", _ => "timer" }
+    s.duration = if s.up() { 0.0 } else { (if s.phase == "focus" { s.plan.focus } else { limit(minutes,180) }).to_f64() * 60.0 }
+    s.at = now + s.duration
+    s.state = .Running
+}
+pub fn Session.finish(mut s: Session, now: f64) -> bool {
+    if s.state != .Running || s.up() || !now.is_finite() || now < s.at { return false }
+    s.state = .Done
+    if s.phase == "focus" { s.finished += 1 }
+    true
+}
+pub fn Session.pause(mut s: Session, now: f64) {
+    if s.state != .Running || !now.is_finite() || s.finish(now) { return }
+    s.at = s.reading(now)
+    s.state = .Paused
+}
+pub fn Session.resume(mut s: Session, now: f64) {
+    if s.state != .Paused || !now.is_finite() { return }
+    s.at = if s.up() { now - s.at } else { now + s.at }
+    s.state = .Running
+}
+pub fn Session.next(s: Session) -> str {
+    if s.state != .Done || s.phase == "timer" || s.finished >= s.plan.total { return "" }
+    if s.phase != "focus" { "focus" } else if s.finished % s.plan.interval == 0 { "longBreak" } else { "shortBreak" }
+}
+pub fn Session.advance(mut s: Session, now: f64) {
+    let phase = s.next()
+    if phase == "" || !now.is_finite() { return }
+    s.duration = (match phase { "focus" => s.plan.focus, "longBreak" => s.plan.long, _ => s.plan.short }).to_f64() * 60.0
+    s.phase = phase
+    s.at = now + s.duration
+    s.state = .Running
+}
+fn pair(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+pub fn digits(value: f64, up: bool) -> str {
+    let v = if value.is_finite() { std.f64.max(0.0, value) } else { 0.0 }
+    let n = if up { std.f64.floor(std.f64.min(359999.0, v)).to_i64() } else { std.f64.ceil(std.f64.min(10800.0, v)).to_i64() }
+    let last = "${pair(n / 60 % 60)}:${pair(n % 60)}"
+    if n >= 3600 { "${n / 3600}:$last" } else { last }
+}
+
+test "sleep only ends one phase and early pause keeps the fractional second" {
+    let s = Session {}
+    s.start("pomodoro",15,0.0,Plan { focus: 1, total: 2, interval: 1 })
+    s.pause(59.8)
+    assert digits(s.reading(1000.0),false) == "00:01"
+    s.resume(1000.0)
+    assert !s.finish(1000.1)
+    assert s.finish(9000.0)
+    assert s.next() == "longBreak"
+    s.advance(9010.0)
+    assert s.reading(9010.0) == 900.0
+    assert s.finish(10000.0)
+    s.advance(10001.0)
+    s.pause(10061.0)
+    assert s.next() == "" && s.state == .Done && s.finished == 2
+}
+test "stopwatch pause and digit limits" {
+    let s = Session {}
+    s.start("stopwatch",0,1.0,Plan {})
+    s.pause(62.7)
+    s.resume(1000.0)
+    assert digits(s.reading(1001.0),true) == "01:02"
+    assert digits(999999.0,true) == "99:59:59"
+    assert digits(3599.1,false) == "1:00:00"
+}

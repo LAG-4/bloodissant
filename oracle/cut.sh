@@ -95,3 +95,13 @@ sed '/    static func screenIsInView(/,/^    }/d;/    static func shouldPausePre
     done | sed -e '/shortcutSelectionRequests/d;/ShelfTooltipPopover/d;s/^    private /    /' -e 's/items\[index\] = batchItem(id: items\[index\].id, children: \[items\[index\]\] + additions)/mend(targetID); items[index] = batchItem(id: fresh, children: [items[index]] + additions)/'
     echo '}'
 } > build/oracle/shelf.swift
+{
+    echo "import Foundation"
+    timer="$src/Notch/NotchTimerSupport.swift"
+    sed -n '/^enum NotchTimerMode:/p;/^enum NotchTimerPhase:/p;/^struct NotchPomodoroConfiguration:/,/    static func load(/p' "$timer" | sed '/    static func load(/d'
+    echo "}"
+    sed -n '/^struct NotchTimerSession:/,/^}/p' "$timer"
+    echo "enum NotchTimerSupport {"
+    sed -n '/    static let timerLimit:/,/    static func hoursText(/p' "$timer" | sed '/    static func hoursText(/d;/    static func savedMode(/,/^    }/d'
+    echo "}"
+} >build/oracle/timer.swift

@@ -60,6 +60,8 @@ swiftc -O oracle/radial/main.swift build/oracle/radial.swift "$src"/RadialMenu/R
 radial=$!
 swiftc -O oracle/shelf/main.swift build/oracle/shelf.swift "$src"/Shelf/ShelfSupport.swift -o build/oracle/shelf &
 shelf=$!
+swiftc -O oracle/timer/main.swift build/oracle/timer.swift -o build/oracle/timer &
+timer=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -85,9 +87,10 @@ wait $switcher
 wait $previews
 wait $radial
 wait $shelf
+wait $timer
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes switcher previews radial shelf; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes switcher previews radial shelf timer; do
     # The update rules are worked out for a home folder called /Users/x.
     CFFIXED_USER_HOME=/Users/x build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1

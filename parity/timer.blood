@@ -1,0 +1,31 @@
+namespace parity
+
+pub fn timer(all: str) -> u64 needs { std.sys.Stdio } {
+    let s = core.timer.Session {}
+    let n = 0u64
+    let bad = 0u64
+    for line in all.lines() {
+        let f = line.split(" ")
+        let now = int(f,1).to_f64() / 8.0
+        match f[0] {
+            "0" => {
+                s = core.timer.Session {}
+                s.start(f[2],int(f,3),now,core.timer.Plan { focus: int(f,4), short: int(f,5), long: int(f,6), interval: int(f,7), total: int(f,8) })
+            }
+            "1" => s.pause(now)
+            "2" => s.resume(now)
+            "3" | "4" => s.advance(now)
+            _ => { let _ = s.finish(now) }
+        }
+        let state = match s.state { .Running => "run", .Paused => "pause", _ => "done" }
+        let reading = s.reading(now)
+        let result = "$state ${s.phase} ${s.finished} ${(reading * 8.0).to_i64()} ${core.timer.digits(reading,s.up())}"
+        if !line.ends_with(" $result") {
+            bad += 1
+            if bad <= 5 { std.sys.Stdio.eprintln("was $line\nnow $result") }
+        }
+        n += 1
+    }
+    std.sys.Stdio.eprintln("timer: $n transitions, $bad differ")
+    if n == 0 { 1 } else { bad }
+}
