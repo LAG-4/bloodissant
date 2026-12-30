@@ -153,6 +153,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         }
         "forget" => { a.history = [] }
         "light" => { let _ = mac.light((std.num.parse_i64(f[1]) ?? 0).to_u32(), (std.num.parse_i64(f[2]) ?? 100).to_f64() / 100.0) }
+        "record" => record_command(mut a, f[1])
         "scan" | "shot" => send(a, command)
         "layout" => arrange(mut a, f[1])
         "color" => mac.pick_color(a.target, c"color:")
@@ -165,6 +166,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "end" | "finder" | "eject" | "display" => send(a, command)
         // Hand the taps back before the process goes, so no event waits on them.
         "quit" => {
+            if a.rec.active() { a.rec.quitting = true; stop_take(mut a); return }
             stop_mixer(mut a)
             end_reel(mut a)
             hide_notes(mut a)

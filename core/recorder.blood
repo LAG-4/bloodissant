@@ -1,0 +1,17 @@
+/// Even dimensions for H.264, preserving the source aspect ratio in either orientation.
+namespace core.recorder
+
+pub fn dimensions(w: f64, h: f64, scale: f64, maximum: i64) -> (i64, i64) {
+    if !(w >= 2.0 && h >= 2.0 && w <= 65536.0 && h <= 65536.0) { return (0, 0) }
+    let limit = if maximum == 1080 || maximum == 720 { maximum.to_f64() } else { 2160.0 }
+    let factor = std.f64.min(if scale > 0.0 { scale } else { 1.0 }, std.f64.min(3840.0 / std.f64.max(w,h), limit / std.f64.min(w,h)))
+    (std.f64.round(w * factor / 2.0).to_i64() * 2, std.f64.round(h * factor / 2.0).to_i64() * 2)
+}
+
+test "Retina, portrait, large display, odd sizes and closed windows" {
+    assert dimensions(776.0,680.0,2.0,2160) == (1552,1360)
+    assert dimensions(1080.0,1920.0,2.0,720) == (720,1280)
+    assert dimensions(5120.0,2880.0,1.0,1080) == (1920,1080)
+    assert dimensions(901.0,601.0,1.0,720) == (902,602)
+    assert dimensions(0.0,601.0,1.0,720) == (0,0)
+}

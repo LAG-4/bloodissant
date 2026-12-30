@@ -335,3 +335,8 @@ unsigned bl_word(const unsigned char *data, unsigned long at) { return data ? da
 // A view that takes every click inside it, whatever is drawn there.
 static void *takes_all(void *self, void *cmd, double x, double y) { return self; }
 void *bl_takes_all_address(void) { return (void *)takes_all; }
+
+// The recorder trial can ask for this process's windows only.
+void *bl_content_block(void *target, void *method) {
+    return _Block_copy((const void *)^(void *content, void *error) { bl_forward(target, method, content); });
+}

@@ -11,6 +11,7 @@
   <key>LSMinimumSystemVersion</key><string>15.0</string>
   <key>LSUIElement</key><true/>
   <key>NSAudioCaptureUsageDescription</key><string>Adjusts the volume and output of apps you choose. Audio stays on this Mac and is never saved.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Includes microphone audio in screen recordings when you select Include microphone.</string>
   <key>NSCameraUsageDescription</key><string>Shows you in a small mirror. Nothing is recorded or sent.</string>
   <key>NSAppleEventsUsageDescription</key><string>Asks the Finder which files are selected and which folder is open, and starts your music player.</string>
   <key>NSHumanReadableCopyright</key><string>GPL-3.0-or-later. A port of Vorssaint, copyright 2026 Vorssaint.</string>

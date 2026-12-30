@@ -163,6 +163,8 @@ fn fill_new_files(mut p: mac.Page, a: App) needs { mac.Mac } {
 }
 
 fn fill_display(mut p: mac.Page, a: App) needs { mac.Mac } {
+    recording_page(mut p, a)
+    p.heading("Display")
     let t = a.target
     if mac.can_glow() {
         add_row(mut p, a, core.settings.Toggle { key: GLOW, title: "Extra brightness" })

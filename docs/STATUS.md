@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **64 of 81 work.**
+**Working** means you can use it, with the gaps listed. **65 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -91,7 +91,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `radialMenu` | Working. Wheels, wheels inside wheels, what is playing, and a page to arrange them. The websites' icons come from the site itself. **Untried**: a real mouse button, four real fingers, running the actions for real, a second display |
 | `scratchpad` | Working. Tabs, saving by itself, formatting, tick boxes, find, a formatted reading with real tables, renaming, saving as a file. Untried: closing by a click in another app |
 | `commandBar` | Working. Sums, units, colors, dates, files, emoji, links, menus of the front app, settings pages and processes. No windows or pinned rows yet |
-| `screenRecorder` | Not started |
+| `screenRecorder` | Working. Window, app or display through the system picker, countdown, shortcut, output folder, click and cursor options, QuickTime recording and Media conversion. Tested recording the settings window, cancellation, stop and quit. Untried with real picker selection, system audio or microphone. No area selection, pause, zoom and annotation editor, camera overlay, per-app sound or sharing |
 | `wallpaper` | Working. Apple's pictures and your own, folders, filters, every display and Space, iCloud pictures, and an undo the original lacks. The changed list compared on copies. Untried: putting a picture up for real, undo, fetching from iCloud |
 | `killProcess` | Working. Lists the 25 largest. Can't end processes owned by other users |
 | `portManager` | Working. Can't end processes owned by other users |

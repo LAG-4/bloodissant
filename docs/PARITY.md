@@ -150,3 +150,11 @@ A temporary build measured peaks inside the callback. At 50% the input was 0.000
 and output 0.0000870214. At 200% after relaunch they were 0.000362595 and 0.00145038.
 Mute gave zero with a nonzero input. Reset removed the saved setting and stopped the tap.
 These are digital sample levels before the hardware output.
+
+### Screen recording
+
+After building, run `parity/record.zsh` with ffprobe and Python 3 installed.
+It records only its own Settings window, with audio disabled and isolated preferences.
+It checks that cancellation produces no file and that Stop and Quit both finish a decodable
+H.264 track with increasing presentation times. Run one at a time. In simultaneous trials,
+ScreenCaptureKit interrupted one stream with error -3805.

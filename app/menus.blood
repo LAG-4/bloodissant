@@ -34,6 +34,7 @@ fn add_sub(m: mac.Obj, title: str, target: mac.Obj) needs { mac.Mac } {
 fn fill_menu(a: App) needs { mac.Mac } {
     let m = a.menu
     mac.menu_clear(m)
+    if a.rec.active() || a.rec.pending.ok() { let _ = mac.menu_item(m, a.rec.action(), a.target, "record|toggle", false); mac.menu_line(m) }
     if a.note != "" {
         mac.menu_note(m, a.note)
         mac.menu_line(m)
@@ -83,7 +84,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
                 let _ = mac.menu_item(m, "Forget all of it", t, "forget", false)
             }
         }
-        x if x == SCREEN => fill_screen(m, t)
+        x if x == SCREEN => fill_screen(a, m, t)
         x if x == MAKE => for o in new_file_offers() { let _ = mac.menu_item(m, o.title[4..o.title.len() - 5], t, o.command, false) }
         x if x == LAYOUTS => fill_layouts(m, t)
         x if x == SOUND => fill_sound(a, m)
@@ -118,7 +119,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
 }
 const KEPT: str = "quitAppsKeptApps"
 
-fn fill_screen(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
+fn fill_screen(a: App, m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
     for d in mac.lit_displays() {
         let sub = mac.menu(d.name)
         // Highest first, like a slider.
@@ -131,6 +132,8 @@ fn fill_screen(m: mac.Obj, t: mac.Obj) needs { mac.Mac } {
     let _ = mac.menu_item(m, "Camera", t, "camera", false)
     let _ = mac.menu_item(m, "Clean the keyboard", t, "wipe", false)
     mac.menu_line(m)
+    let _ = mac.menu_item(m, a.rec.action(), t, "record|toggle", false)
+    if a.rec.last != "" { let _ = mac.menu_item(m, "Show last recording", t, "record|show", false) }
     for (title, how) in [("an area", "-i"), ("a window", "-iW"), ("everything", "")] {
         let _ = mac.menu_item(m, "Picture of $title, to the desktop", t, "shot|$how|file", false)
         let _ = mac.menu_item(m, "Picture of $title, to the clipboard", t, "shot|$how|copy", false)

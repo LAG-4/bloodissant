@@ -1,0 +1,159 @@
+/// Stop is asynchronous. Keep the stream alive and defer Quit until the movie is closed.
+namespace app
+
+struct Recorder {
+    picking: bool = false
+    pending: mac.Obj = mac.NIL
+    remaining: i64 = 0
+    trial: bool = false
+    take: mac.Take = mac.Take {}
+    started: bool = false
+    stopping: bool = false
+    quitting: bool = false
+    last: str = ""
+}
+fn Recorder.active(r: Recorder) -> bool { r.take.stream.ok() }
+fn Recorder.action(r: Recorder) -> str {
+    if r.pending.ok() { "Cancel countdown" } else if r.picking { "Cancel selection" } else if r.stopping { "Finishing recording…" } else if r.active() { "Stop recording" } else { "Record screen…" }
+}
+fn capture_options() -> mac.CaptureOptions needs { mac.Mac } {
+    let fps = core.settings.Store.int("recorderFrameRate") ?? 60
+    mac.CaptureOptions { microphone: core.settings.on("recorderMicrophone"), audio: core.settings.on("recorderSystemAudio"), cursor: !core.settings.on("recordHideCursor"),
+        clicks: core.settings.on("recordClicks"), fps: if fps == 30 { 30 } else { 60 },
+        size: core.settings.Store.int("recordSize") ?? 2160 }
+}
+fn recording_folder() -> str needs { mac.Mac } { core.settings.Store.text("recorderSaveFolder") ?? "" }
+fn record_delay() -> i64 needs { mac.Mac } {
+    let n = core.settings.Store.int("recorderCountdown") ?? 3
+    match n { 0 | 3 | 5 | 10 => n, _ => 3 }
+}
+fn finish_take(mut a: App, ok: bool) needs { mac.Mac } {
+    let path = a.rec.take.path.clone()
+    a.rec.take.release()
+    a.rec.take = mac.Take {}
+    a.rec.stopping = false
+    a.rec.started = false
+    mac.pick_capture(a.target, false)
+    if ok && mac.is_file(path) {
+        a.rec.last = path
+        say(mut a, "Recording saved")
+    } else { say(mut a, "Recording failed. Check screen recording access and disk space.") }
+    if a.rec.quitting { mac.on_main(a.target, c"command:", mac.ns("quit")) }
+}
+fn stop_take(mut a: App) needs { mac.Mac } {
+    if a.rec.stopping { return }
+    a.rec.stopping = true
+    if a.rec.started { a.rec.take.stop() }
+}
+fn record_command(mut a: App, op: str) needs { mac.Mac } {
+    if op == "folder" {
+        let path = mac.choose_path(true, "Choose Recording Folder")
+        if path != "" { mac.save_text("recorderSaveFolder", path) }
+        return
+    }
+    if op == "desktop" { mac.drop_key("recorderSaveFolder"); return }
+    if a.rec.pending.ok() {
+        a.rec.pending = mac.NIL
+        mac.pick_capture(a.target, false)
+        say(mut a, "Recording cancelled")
+        return
+    }
+    if op == "trial" {
+        if mac.argument(1) != "--settings" || a.rec.active() || a.rec.picking { return }
+        mac.own_content(a.target)
+        return
+    }
+    if op == "show" { if mac.is_file(a.rec.last) { mac.reveal(a.rec.last) }; return }
+    if op == "convert" {
+        if mac.is_file(a.rec.last) && drop_reels(mut a, [a.rec.last.clone()]) { a.tool = room_of(REELS); open_tools(mut a) }
+        return
+    }
+    if a.rec.active() { stop_take(mut a); return }
+    a.rec.picking = !a.rec.picking
+    mac.pick_capture(a.target, a.rec.picking)
+}
+/// The delayed selector owns its filter. Cancelling clears the identity, so a late tick cannot start another take.
+fn record_tick(mut a: App, filter: mac.Obj) needs { mac.Mac } {
+    if !filter.ok() || a.rec.pending != filter { return }
+    if a.rec.remaining > 0 {
+        say(mut a, "Recording in ${a.rec.remaining}")
+        a.rec.remaining -= 1
+        mac.later_with(a.target, c"takeTick:", filter, 1.0)
+        return
+    }
+    a.rec.pending = mac.NIL
+    a.notice.show("")
+    let opt = capture_options()
+    let path = if a.rec.trial { mac.argument(4) } else { mac.capture_path(recording_folder()) }
+    if a.rec.trial { opt.audio = false; opt.microphone = false }
+    if path.ends_with(".mov") {
+        if mac.record_filter(a.target, filter, path, opt) is .Some(t) { a.rec.take = t; return }
+    }
+    finish_take(mut a, false)
+}
+fn record_event(mut a: App, name: str, arg: mac.Obj) needs { mac.Mac } {
+    if mac.argument(1) == "--settings" { mac.print("Recorder $name") }
+    match name {
+        "takeTick:" => record_tick(mut a, arg)
+        "takeOwn:" => if !a.rec.active() && !a.rec.picking && !a.rec.pending.ok() {
+            let filter = a.settings.own_filter(arg)
+            a.rec.trial = true
+            a.rec.pending = filter
+            a.rec.remaining = record_delay()
+            record_tick(mut a, filter)
+        }
+        "takeCancel:" => if a.rec.picking {
+            a.rec.picking = false
+            mac.pick_capture(a.target, false)
+            if arg.ok() { say(mut a, "Could not open screen sharing") }
+        }
+        "takeFilter:" => if a.rec.picking && arg.ok() {
+            a.rec.picking = false
+            a.rec.trial = false
+            a.rec.pending = arg
+            a.rec.remaining = record_delay()
+            record_tick(mut a, arg)
+        }
+        "takeStarted:" => if arg.ok() && arg == a.rec.take.file {
+            a.rec.started = true
+            if a.rec.stopping { a.rec.take.stop() }
+        }
+        "takeStartResult:" => if arg.ok() && a.rec.active() { finish_take(mut a, false) }
+        "takeFailed:" => if arg.ok() && (arg == a.rec.take.file || arg == a.rec.take.stream) {
+            if arg == a.rec.take.file { a.rec.take.stop() }
+            finish_take(mut a, false)
+        }
+        "takeFinished:" => if arg.ok() && arg == a.rec.take.file { finish_take(mut a, true) }
+        _ => {}
+    }
+    if a.settings.shown() && tabs()[a.tab].title == SCREEN { fill_settings(a, true) }
+}
+fn recording_page(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    let opt = capture_options()
+    p.heading("Screen recording")
+    p.row("Window, app or display", [mac.button(t, "record|toggle", a.rec.action())], false)
+    if !a.rec.active() && !a.rec.picking && !a.rec.pending.ok() {
+        let delays: Vec<(str, str, bool)> = []
+        for n in [0i64,3,5,10] { delays.push((if n == 0 { "Off" } else { "$n seconds" }, "set|recorderCountdown|$n", record_delay() == n)) }
+        p.row("Countdown", [mac.popup(t, delays, 150.0)], false)
+        let folder = recording_folder()
+        if folder == "" {
+            p.row("Save to Desktop", [mac.button(t, "record|folder", "Choose folder…")], false)
+        } else {
+            p.row(folder, [mac.button(t, "record|desktop", "Use Desktop"), mac.button(t, "record|folder", "Choose…")], false)
+        }
+        let sizes: Vec<(str, str, bool)> = []
+        for n in [720i64,1080,2160] { sizes.push(("${n}p", "set|recordSize|$n", opt.size == n)) }
+        let rates: Vec<(str, str, bool)> = []
+        for n in [30i64,60] { rates.push(("$n fps", "set|recorderFrameRate|$n", opt.fps == n)) }
+        p.row("Maximum size and frame rate", [mac.popup(t, sizes, 100.0), mac.popup(t, rates, 100.0)], false)
+        for (key, title) in [("recorderSystemAudio","Include system audio"),("recorderMicrophone","Include microphone"),("recordHideCursor","Hide pointer"),("recordClicks","Highlight clicks")] {
+            add_row(mut p, a, core.settings.Toggle { key: key.clone(), title: title.clone() })
+        }
+    }
+    if a.rec.last != "" && mac.is_file(a.rec.last) {
+        p.row("Last recording", [mac.button(t, "record|show", "Show in Finder"), mac.button(t, "record|convert", "Convert…")], false)
+    }
+    p.note("Choose what to share in the macOS picker. Stop from the menu bar to save a QuickTime movie.")
+}

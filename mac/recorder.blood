@@ -1,0 +1,128 @@
+/// The system sharing picker hands a filter to the recorder. The file belongs to
+/// SCRecordingOutput until the delegate reports completion, even after Stop.
+namespace mac
+
+pub extern service Capture {
+    fn content(target: Obj, method: Sel) -> Obj = "bl_content_block";
+    @c_symbol("bl_rec_one") fn one() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>;
+    @c_symbol("bl_rec_two") fn two() -> std.ffi.CFn<fn(Obj, Sel, Obj, Obj) -> ()>;
+    @c_symbol("bl_rec_three") fn three() -> std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj) -> ()>;
+    fn add_two(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn add_three(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, Obj, Obj) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+}
+
+pub fn recorder_methods(target: Obj) needs { Rt, Pick, Capture } {
+    let c = Pick.class_of(target)
+    for name in [c"recordingOutputDidStartRecording:", c"recordingOutputDidFinishRecording:", c"contentSharingPickerStartDidFailWithError:"] {
+        let _ = Rt.add_method(c, Rt.sel(name), Capture.one(), c"v@:@")
+    }
+    for name in [c"contentSharingPicker:didCancelForStream:", c"recordingOutput:didFailWithError:", c"stream:didStopWithError:"] {
+        let _ = Capture.add_two(c, Rt.sel(name), Capture.two(), c"v@:@@")
+    }
+    let _ = Capture.add_three(c, Rt.sel(c"contentSharingPicker:didUpdateWithFilter:forStream:"), Capture.three(), c"v@:@@@")
+}
+@c_fn("bl_rec_one")
+pub fn rec_one(target: Obj, cmd: Sel, obj: Obj) {
+    provide { Rt } {
+        match selector(cmd) {
+            "recordingOutputDidStartRecording:" => on_main(target, c"takeStarted:", obj)
+            "recordingOutputDidFinishRecording:" => on_main(target, c"takeFinished:", obj)
+            _ => on_main(target, c"takeCancel:", obj)
+        }
+    }
+}
+@c_fn("bl_rec_two")
+pub fn rec_two(target: Obj, cmd: Sel, obj: Obj, _error: Obj) {
+    provide { Rt } {
+        if argument(1) == "--settings" && _error.ok() { print(text(Rt.o(_error, Rt.sel(c"description")))) }
+        if selector(cmd) == "contentSharingPicker:didCancelForStream:" { on_main(target, c"takeCancel:", NIL) }
+        else { on_main(target, c"takeFailed:", obj) }
+    }
+}
+@c_fn("bl_rec_three")
+pub fn rec_three(target: Obj, _cmd: Sel, _picker: Obj, filter: Obj, stream: Obj) {
+    provide { Rt } { if !stream.ok() { on_main(target, c"takeFilter:", filter) } }
+}
+
+fn sharing_picker() -> Obj needs { Rt } { Rt.o(Rt.cls(c"SCContentSharingPicker"), Rt.sel(c"sharedPicker")) }
+pub fn pick_capture(target: Obj, show: bool) needs { Rt } {
+    let picker = sharing_picker()
+    if show {
+        let options = new(c"SCContentSharingPickerConfiguration")
+        Rt.v_i(options, Rt.sel(c"setAllowedPickerModes:"), 1 | 4 | 16)
+        Rt.v_b(options, Rt.sel(c"setAllowsChangingSelectedContent:"), false)
+        Rt.v_o(picker, Rt.sel(c"setDefaultConfiguration:"), options)
+        Rt.v_o(picker, Rt.sel(c"addObserver:"), target)
+        Rt.v_b(picker, Rt.sel(c"setActive:"), true)
+        Rt.v(picker, Rt.sel(c"present"))
+    } else {
+        Rt.v_o(picker, Rt.sel(c"removeObserver:"), target)
+        Rt.v_b(picker, Rt.sel(c"setActive:"), false)
+    }
+}
+
+pub struct Take { pub stream: Obj = NIL, pub file: Obj = NIL, pub path: str = "" }
+pub struct CaptureOptions { pub audio: bool, pub microphone: bool, pub cursor: bool, pub clicks: bool, pub fps: i64, pub size: i64 }
+
+pub fn capture_path(folder: str) -> str needs { Rt } {
+    let day = new(c"NSDateFormatter")
+    Rt.v_o(day, Rt.sel(c"setDateFormat:"), ns("yyyy-MM-dd HH.mm.ss"))
+    let date = text(Rt.o_o(day, Rt.sel(c"stringFromDate:"), Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date"))))
+    let dir = if folder == "" { "~/Desktop" } else { folder.clone() }
+    let base = text(Rt.o(ns("$dir/Recording $date"), Rt.sel(c"stringByExpandingTildeInPath")))
+    if is_file("$base.mov") { "$base ${new_id()}.mov" } else { "$base.mov" }
+}
+pub fn record_filter(target: Obj, filter: Obj, path: str, opt: CaptureOptions) -> Option<Take> needs { Rt, Win, Lab, Tool } {
+    let rect = Win.rect(filter, Rt.sel(c"contentRect"))
+    let (w,h) = core.recorder.dimensions(rect.w, rect.h, Lab.rate(filter, Rt.sel(c"pointPixelScale")).to_f64(), opt.size)
+    if w < 2 || h < 2 || path == "" || is_file(path) { return .None }
+    let settings = new(c"SCStreamConfiguration")
+    Rt.v_i(settings, Rt.sel(c"setWidth:"), w)
+    Rt.v_i(settings, Rt.sel(c"setHeight:"), h)
+    Rt.v_b(settings, Rt.sel(c"setShowsCursor:"), opt.cursor)
+    Rt.v_b(settings, Rt.sel(c"setShowMouseClicks:"), opt.clicks)
+    Rt.v_b(settings, Rt.sel(c"setCapturesAudio:"), opt.audio)
+    if opt.microphone {
+        if !Rt.o_o(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"objectForInfoDictionaryKey:"), ns("NSMicrophoneUsageDescription")).ok() { return .None }
+        Rt.v_b(settings, Rt.sel(c"setCaptureMicrophone:"), true)
+    }
+    Rt.v_b(settings, Rt.sel(c"setExcludesCurrentProcessAudio:"), true)
+    Lab.v_t(settings, Rt.sel(c"setMinimumFrameInterval:"), Lab.time(1.0 / opt.fps.to_f64(), 600))
+    let config = new(c"SCRecordingOutputConfiguration")
+    Rt.v_o(config, Rt.sel(c"setOutputURL:"), file_url(path))
+    Rt.v_o(config, Rt.sel(c"setOutputFileType:"), ns("com.apple.quicktime-movie"))
+    let file = Rt.o_oo(alloc(Rt.cls(c"SCRecordingOutput")), Rt.sel(c"initWithConfiguration:delegate:"), config, target)
+    let stream = Rt.o_ooo(alloc(Rt.cls(c"SCStream")), Rt.sel(c"initWithFilter:configuration:delegate:"), filter, settings, target)
+    if !file.ok() || !stream.ok() || !Rt.b_oe(stream, Rt.sel(c"addRecordingOutput:error:"), file, 0) {
+        Rt.v(stream, Rt.sel(c"release"))
+        Rt.v(file, Rt.sel(c"release"))
+        return .None
+    }
+    let block = Tool.block(target, Rt.sel(c"takeStartResult:"))
+    Rt.v_o(stream, Rt.sel(c"startCaptureWithCompletionHandler:"), block)
+    Rt.v(block, Rt.sel(c"release"))
+    .Some(Take { stream, file, path: path.clone() })
+}
+pub fn Take.stop(t: Take) needs { Rt } { Rt.v_o(t.stream, Rt.sel(c"stopCaptureWithCompletionHandler:"), NIL) }
+pub fn Take.release(t: Take) needs { Rt } {
+    Rt.v(t.stream, Rt.sel(c"release"))
+    Rt.v(t.file, Rt.sel(c"release"))
+}
+
+/// In trials, restrict capture to this process's own settings window.
+pub fn own_content(target: Obj) needs { Rt, Capture } {
+    let block = Capture.content(target, Rt.sel(c"takeOwn:"))
+    Rt.v_o(Rt.cls(c"SCShareableContent"), Rt.sel(c"getCurrentProcessShareableContentWithCompletionHandler:"), block)
+    Rt.v(block, Rt.sel(c"release"))
+}
+pub fn Settings.own_filter(s: Settings, content: Obj) -> Obj needs { Rt } {
+    let id = Rt.i(s.window, Rt.sel(c"windowNumber"))
+    let windows = Rt.o(content, Rt.sel(c"windows"))
+    for i in 0..count(windows) {
+        let window = at(windows, i)
+        if Rt.i32(window, Rt.sel(c"windowID")).to_i64() == id {
+            return Rt.o(Rt.o_o(alloc(Rt.cls(c"SCContentFilter")), Rt.sel(c"initWithDesktopIndependentWindow:"), window), Rt.sel(c"autorelease"))
+        }
+    }
+    NIL
+}
