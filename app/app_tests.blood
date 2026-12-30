@@ -189,3 +189,12 @@ test "readings use the mark this Mac writes" { provide { mac.Mac, Hooks } {
     assert all.contains("Swap  1,2 GB")
     assert !all.contains("1.")
 } }
+test "a setting keeps the bars in its value" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.text(PLAYER)
+    let a = bare()
+    act(mut a, "set|$PLAYER|/Applications/Radio | Live.app")
+    let got = core.settings.Store.text(PLAYER)
+    if was is .Some(s) { mac.save_text(PLAYER, s) } else { mac.drop_key(PLAYER) }
+    drop_bare(move a)
+    assert got == .Some("/Applications/Radio | Live.app")
+} }

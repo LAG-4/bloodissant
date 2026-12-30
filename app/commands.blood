@@ -89,8 +89,9 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             sync(mut a)
         }
         "set" => {
-            let n: Option<i64> = try std.num.parse_i64(f[2])
-            if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], f[2]) }
+            let value = joined_from(f, 2)
+            let n: Option<i64> = try std.num.parse_i64(value)
+            if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], value) }
             if f[2] != "off" && (f[1] == CLEAN_WHEN && core.settings.on("cleanerScheduleNotify") || f[1] == NEWS_WHEN && core.settings.on(NEWS_TELL)) { mac.ask_to_notify() }
             sync(mut a)
         }
