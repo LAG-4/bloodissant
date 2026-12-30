@@ -90,7 +90,8 @@ pub fn answer_date(q: core.when.Ask) -> Option<(str, str)> needs { Rt } {
                 for id in all {
                     let f = id.split("/")
                     let name = std.text.replace(f[f.len() - 1], "_", " ")
-                    if std.text.lower(name) == want { return .Some((dated(moment(), 0, 1, zone_named(id)), "$name, ${dated(moment(), 4, 0, zone_named(id))}")) }
+                    // macOS lists Kolkata under its old name.
+                    if core.when.city(std.text.lower(name)) == want { return .Some((dated(moment(), 0, 1, zone_named(id)), "$name, ${dated(moment(), 4, 0, zone_named(id))}")) }
                 }
             }
             .None
@@ -346,3 +347,6 @@ fn press_under(e: Obj, way: Vec<str>, k: u64) -> bool needs { Rt, Ax, Ev } {
 pub fn quit_app(pid: i64) needs { Rt } { let _ = Rt.b(app_of(pid), Rt.sel(c"terminate")) }
 pub fn clipboard_text() -> str needs { Rt } { text(read_text(clipboard(), TEXT)) }
 pub fn open_place(path: str) -> bool needs { Rt } { open_file(text(Rt.o(ns(std.text.trim(path)), Rt.sel(c"stringByExpandingTildeInPath")))) }
+test "cities in India have a time" { provide { Mac } {
+    for s in ["time in mumbai", "time in new delhi", "time in kolkata", "time in calcutta", "time in tokyo"] { assert answer_date(core.when.ask(s)).is_some() }
+} }
