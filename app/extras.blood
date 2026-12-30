@@ -218,7 +218,7 @@ fn extra_work(job: str, f: Vec<str>) -> Option<str> needs { mac.Mac } {
             let read: Option<mac.Image> = try std.json.decode<mac.Image>(job[14..job.len()])
             if read is .Some(i) {
                 let (at, words) = mac.install(i, f[1] == "1" && i.downloaded, f[3] == "1")
-                .Some(if at is .Some(p) { "found|${if f[2] == "1" { p } else { "" }}|$words" } else { "say|$words" })
+                .Some(if at is .Some(p) { "found|${packed([if f[2] == "1" { p } else { "" }, words])}" } else { "say|$words" })
             } else { .Some("") }
         }
         // The folder, or none for the one open in the Finder.
@@ -226,16 +226,17 @@ fn extra_work(job: str, f: Vec<str>) -> Option<str> needs { mac.Mac } {
             let read: Option<core.newfile.Item> = try std.json.decode<core.newfile.Item>(job[11 + f[1].len()..job.len()])
             let i = if read is .Some(i) { i } else { return .Some("") }
             let folder = if f[1] != "" { f[1].clone() } else if mac.finder_folder() is .Some(d) { d } else { return .Some("say|The Finder didn't say which folder is open") }
-            if mac.make_file(i, folder) is .Some(p) { .Some("found|$p|") } else { .Some("say|The file couldn't be made there") }
+            if mac.make_file(i, folder) is .Some(p) { .Some("found|${packed([p, ""])}") } else { .Some("say|The file couldn't be made there") }
         }
         _ => .None
     }
 }
-/// `found|path|words`: shows a file in the Finder and says what happened, either of which may be left out.
+/// `found|` with a path and words: shows a file in the Finder and says what happened, either of which may be left out.
 fn extra_done(mut a: App, result: str) -> bool needs { mac.Mac } {
-    let f = result.split("|")
-    if f[0] != "found" { return false }
-    if f[1] != "" { mac.reveal(f[1]) }
-    if f[2] != "" { say(mut a, f[2]) }
+    if !result.starts_with("found|") { return false }
+    let f = unpacked(result[6..result.len()])
+    if f.len() != 2 { return true }
+    if f[0] != "" { mac.reveal(f[0]) }
+    if f[1] != "" { say(mut a, f[1]) }
     true
 }
