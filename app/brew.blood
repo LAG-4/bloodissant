@@ -85,7 +85,7 @@ fn fill_brew(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) nee
     let typed = std.text.lower(std.text.trim(b.typed))
     for i in 0..b.all.len() {
         let k = b.all[i]
-        if k.next != "" && !k.pinned { news += 1 }
+        if k.can_update() { news += 1 }
         if k.cask { apps += 1 }
         if b.only == "apps" && !k.cask || b.only == "tools" && k.cask { continue }
         if typed == "" || b.sought != "" || std.text.lower(k.title).contains(typed) || std.text.lower(k.name).contains(typed) || std.text.lower(k.about).contains(typed) { shown.push(i) }
@@ -112,10 +112,10 @@ fn fill_package(mut p: mac.Page, t: mac.Obj, b: Brews, k: core.brew.Package, und
     let open = b.open.contains(id)
     let turn: Vec<(mac.Obj, f64, f64)> = []
     let late: u64 = 0
-    for d in under { if b.all[d].next != "" { late += 1 } }
+    for d in under { if b.all[d].can_update() { late += 1 } }
     if late > 0 && k.next == "" { turn.push(mac.status("$late inside", "orange")) }
     if k.count > 0 { turn.push(mac.status(core.brew.short_count(k.count), "dim")) }
-    if k.next != "" && !b.busy() { turn.push(mac.button(t, "brew|do|upgrade|${if k.cask { "1" } else { "0" }}|${k.name}", "Update")) }
+    if k.can_update() && !b.busy() { turn.push(mac.button(t, "brew|do|upgrade|${if k.cask { "1" } else { "0" }}|${k.name}", "Update")) }
     if !under.is_empty() { turn.push(mac.sign(t, "brew|fold|$id", if open { "chevron.down" } else { "chevron.right" }, if open { "Tuck away" } else { "Show the ${under.len()} it brought along" })) }
     let version = if k.next != "" { "${k.here} → ${k.next}" } else if k.here != "" { k.here.clone() } else { k.newest.clone() }
     let detail = if version == "" { k.about.clone() } else if k.about == "" { version } else { "$version  ·  ${k.about}" }

@@ -185,3 +185,11 @@ test "a feed may hold any letter anywhere" {
     let named = core.feeds.releases("version: 2.0\npath: a.zip\nreleaseName: Été\n", true)
     assert named is .Some(_)
 }
+test "a pinned package can't be updated" {
+    let p = core.brew.Package { cask: false, name: "tool", title: "tool", here: "1.0" }
+    assert !p.can_update()
+    p.next = "2.0"
+    assert p.can_update()
+    p.pinned = true
+    assert !p.can_update()
+}

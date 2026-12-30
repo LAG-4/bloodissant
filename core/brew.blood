@@ -22,6 +22,8 @@ pub struct Package {
     pub count: i64 = 0
     pub rank: u64 = 0
 }
+/// Homebrew refuses to update what is pinned.
+pub fn Package.can_update(p: Package) -> bool { p.next != "" && !p.pinned }
 pub fn Package.id(p: Package) -> str { if p.cask { "cask:${p.name}" } else { "formula:${p.name}" } }
 
 /// A name that is safe to pass on.
