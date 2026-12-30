@@ -118,11 +118,11 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `monitorCPU` | Working. No per-core load, top processes, graph or alerts |
-| `monitorGPU` | Working. No graph or alerts |
-| `monitorMemory` | Working. No top processes, graph or alerts |
-| `monitorNetwork` | Working. No per-app traffic, graph or alerts |
-| `monitorDisk` | Working. One total. No separate volumes or drive health |
-| `monitorPower` | Working. No accessory batteries or alerts |
+| `monitorCPU` | Working. Live graph. No per-core load, top processes or alerts |
+| `monitorGPU` | Working. Live graph. No alerts |
+| `monitorMemory` | Working. Live graph. No top processes or alerts |
+| `monitorNetwork` | Working. Download and upload graph. No per-app traffic or alerts |
+| `monitorDisk` | Working. Read and write graph. No separate volumes or drive health |
+| `monitorPower` | Working. Battery and power graphs. No accessory batteries or alerts |
 | `connectedDevices` | Working. USB devices only |
 | `fanControl` | Not started |

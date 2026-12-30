@@ -17,7 +17,7 @@ settings() {
 }
 take() {
   "$work/bloodissant-shots" --show "$1" & local app=$!
-  sleep 3
+  if [[ "$1" == System ]]; then sleep 24; else sleep 3; fi
   screencapture -x -o -l"$("$work/window" $app)" "docs/images/$2.png"
   [[ "$1" == Notice ]] && { kill $app; wait $app 2>/dev/null || true; return; }
   # macOS draws the menu's shadow inside its window: 75 points of margin at 2x scale.

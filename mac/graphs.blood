@@ -1,0 +1,78 @@
+namespace mac
+
+pub struct Trends {
+    cpu: core.monitor.History = core.monitor.History {}
+    gpu: core.monitor.History = core.monitor.History {}
+    memory: core.monitor.History = core.monitor.History {}
+    net: core.monitor.History = core.monitor.History {}
+    disk: core.monitor.History = core.monitor.History {}
+    battery: core.monitor.History = core.monitor.History {}
+    watts: core.monitor.History = core.monitor.History {}
+}
+pub fn Trends.record(mut h: Trends, r: Reading) {
+    h.cpu.add(r.cpu,.None)
+    h.gpu.add(r.gpu,.None)
+    if r.memory is .Some(m) && m.total > 0 { h.memory.add(.Some(m.used.to_f64()/m.total.to_f64()),.None) }
+    h.net.add(r.down,r.up)
+    h.disk.add(r.disk_read,r.disk_write)
+    if r.battery is .Some(b) { h.battery.add(.Some(b.percent.to_f64()/100.0),.None) }
+    h.watts.add(r.temps.watts,.None)
+}
+fn trace(h: core.monitor.History, scale: f64, tint: str, second: bool) needs { Rt, Draw } {
+    let path = new(c"NSBezierPath")
+    Rt.v_f(path,Rt.sel(c"setLineWidth:"),1.5)
+    Rt.v_i(path,Rt.sel(c"setLineJoinStyle:"),1)
+    Rt.v_i(path,Rt.sel(c"setLineCapStyle:"),1)
+    Rt.v(color(tint),Rt.sel(c"setStroke"))
+    let span = std.f64.max(11.0,h.len().to_f64()-1.0)
+    for i in 0..h.len() {
+        let point = h.sample(i)
+        let value = if second { point.1 } else { point.0 }
+        let x = 69.0 - 66.0*(h.len()-1-i).to_f64()/span
+        let y = 2.5 + 13.0*std.f64.clamp(value/scale,0.0,1.0)
+        if i == 0 { Draw.size(path,Rt.sel(c"moveToPoint:"),x,y) }
+        Draw.size(path,Rt.sel(c"lineToPoint:"),x,y)
+    }
+    Rt.v(path,Rt.sel(c"stroke"))
+}
+fn graph(menu: Obj, row: i64, h: core.monitor.History, scale: f64, tint: str, paired: bool) needs { Rt, Draw } {
+    let view = meter_part(menu,row,1)
+    if !view.ok() || h.len() == 0 { return }
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")),Rt.sel(c"initWithSize:"),72.0,18.0),Rt.sel(c"autorelease"))
+    Rt.v(image,Rt.sel(c"lockFocus"))
+    Rt.v(color("card"),Rt.sel(c"setFill"))
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"),Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"),0.0,0.0,72.0,18.0,5.0,5.0),Rt.sel(c"fill"))
+    if paired { trace(h,scale,"orange",true) }
+    trace(h,scale,tint,false)
+    Rt.v(image,Rt.sel(c"unlockFocus"))
+    Rt.v_o(view,Rt.sel(c"setImage:"),image)
+    if paired { Rt.v_o(view,Rt.sel(c"setToolTip:"),ns(if row == 4 { "Blue shows downloads, orange shows uploads" } else { "Blue shows reads, orange shows writes" })) }
+}
+pub fn Trends.draw(h: Trends, menu: Obj) needs { Rt, Draw } {
+    graph(menu,0,h.cpu,1.0,"blue",false)
+    graph(menu,1,h.gpu,1.0,"purple",false)
+    graph(menu,2,h.memory,1.0,"teal",false)
+    graph(menu,4,h.net,h.net.peak(),"blue",true)
+    graph(menu,5,h.disk,h.disk.peak(),"blue",true)
+    graph(menu,7,h.battery,1.0,"green",false)
+    graph(menu,8,h.watts,h.watts.peak(),"orange",false)
+}
+
+pub fn menu_reading(m: Obj, words: str) needs { Rt, Draw } {
+    let item = menu_item(m,words,NIL,"",false)
+    let p = page(470.0,NIL)
+    Draw.frame(p.view,Rt.sel(c"setFrame:"),0.0,0.0,p.w,27.0)
+    place(p,label(words,13.0,false,""),16.0,5.0,355.0,18.0)
+    place(p,new(c"NSImageView"),381.0,4.0,72.0,18.0)
+    Rt.v_o(item,Rt.sel(c"setView:"),p.view)
+}
+fn meter_part(menu: Obj, row: i64, index: i64) -> Obj needs { Rt } {
+    if row >= count_items(menu) { return NIL }
+    let view = Rt.o(Rt.o_i(menu,Rt.sel(c"itemAtIndex:"),row),Rt.sel(c"view"))
+    let parts = Rt.o(view,Rt.sel(c"subviews"))
+    if count(parts) > index { at(parts,index) } else { NIL }
+}
+pub fn menu_retitle(m: Obj, i: i64, words: str) needs { Rt } {
+    let l = meter_part(m,i,0)
+    if l.ok() { Rt.v_o(l,Rt.sel(c"setStringValue:"),ns(words)); Rt.v_o(l,Rt.sel(c"setToolTip:"),ns(words)) }
+}

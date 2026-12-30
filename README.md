@@ -26,7 +26,7 @@ Things to do are in the menu bar item, and everything is set in one window. [Fea
 - **Quit protection**: hold ⌘Q or ⌘W, press it twice, or add a key
 - **Window layout**: 41 layouts by shortcut or menu, with gaps and undo
 - **Keep awake**: for a set time, or while chosen apps, power, a display or an unlocked screen call for it
-- **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, in the menu or the menu bar
+- **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, with live graphs in the System menu. Blue shows downloads and disk reads, orange shows uploads and writes
 - **Clipboard**: removes trackers from copied links, pastes without formatting, and remembers copied text until you quit
 - **Screen**: copies text out of anything on screen, sets the brightness, takes simple screenshots and records a window, app or display
 - **Sound**: mixes app volumes, routes apps to outputs, switches devices, mutes the microphones, and can keep your best device selected

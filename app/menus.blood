@@ -65,7 +65,10 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
     mac.menu_clear(m)
     match title {
         x if x == AWAKE => fill_awake(a, m)
-        x if x == SYSTEM => for s in readings(a.latest) { mac.menu_reading(m, s) }
+        x if x == SYSTEM => {
+            for s in readings(a.latest) { mac.menu_reading(m, s) }
+            a.trends.draw(m)
+        }
         x if x == DEVICES => {
             let list = mac.usb()
             if list.is_empty() { mac.menu_note(m, "Nothing connected") }

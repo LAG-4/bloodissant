@@ -26,6 +26,7 @@ linear struct App {
     keys: Vec<mac.Obj> = []
     awake: Awake = Awake {}
     monitor: mac.Monitor
+    trends: mac.Trends = mac.Trends {}
     latest: mac.Reading = mac.Reading {}
     meter: Timer = Timer {}
     /// The System submenu while it is open.

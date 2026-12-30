@@ -1,0 +1,29 @@
+namespace core.monitor
+
+/// Keep paired rates on the same time axis and scale. Avoid shifting samples on every tick.
+pub struct History {
+    points: Vec<(f64,f64)> = []
+    cursor: u64 = 0
+}
+pub fn History.add(mut h: History, a: Option<f64>, b: Option<f64>) {
+    if a.is_none() && b.is_none() { return }
+    let point = (a ?? 0.0,b ?? 0.0)
+    if h.points.len() < 120 { h.points.push(point) }
+    else { h.points[h.cursor] = point; h.cursor = (h.cursor+1)%120 }
+}
+pub fn History.len(h: History) -> u64 { h.points.len() }
+pub fn History.sample(h: History, i: u64) -> (f64,f64) { h.points[(h.cursor+i)%h.points.len()] }
+pub fn History.peak(h: History) -> f64 {
+    let scale = 1.0
+    for (a,b) in h.points { scale = std.f64.max(scale,std.f64.max(a,b)) }
+    scale
+}
+test "metric history wraps in order and drops old peaks" {
+    let h = History {}
+    h.add(.None,.None)
+    assert h.len() == 0 && h.peak() == 1.0
+    h.add(.Some(9999.0),.None)
+    for i in 0..253 { h.add(.Some(i.to_f64()),.Some(2.0*i.to_f64())) }
+    assert h.len() == 120 && h.peak() == 504.0
+    for i in 0..120 { assert h.sample(i).0 == (133+i).to_f64() }
+}
