@@ -429,6 +429,13 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             if path == "" { return }
             command = "reel|out|$path"
         }
+        if command.starts_with("wheel|delete") && !mac.confirm("Delete this wheel?", "Its actions and everything that opens it go too. You can't undo this.", "Delete") { return }
+        if command == "wheel|reset" && !mac.confirm("Start over with this wheel?", "Its actions go back to the ones it came with.", "Start over") { return }
+        if command == "wheel|app" || command == "wheel|file" {
+            let path = if command == "wheel|app" { mac.choose_app("Choose") } else { mac.choose_any("Choose") }
+            if path == "" { return }
+            command = "wheel|path|$path"
+        }
         if command.starts_with("choose-file|") {
             let path = mac.choose_path(false, "Choose")
             if path == "" { return }
@@ -499,7 +506,10 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "clean:" => clean_tick(mut a)
             "news:" => news_tick(mut a)
             "pictured:" => if mac.list_text(arg, 0).starts_with("wall|") { walls_pictured(mut a, arg) } else if mac.list_text(arg, 0).starts_with("shot|") { shot_came(mut a, arg) } else { reel_pictured(mut a, arg) }
-            "refill:" => if a.settings.shown() { fill_settings(a, true) }
+            "refill:" => if a.settings.shown() {
+                fill_settings(a, true)
+                a.dial.opened = false
+            }
             "menuNeedsUpdate:" => if arg == a.menu {
                 fill_menu(a)
                 a.note = ""
@@ -753,6 +763,7 @@ pub fn main() {
             mac.on_main(t, c"command:", mac.ns("pad"))
         } else if mac.argument(1) == "--settings" {
             mac.on_main(t, c"command:", mac.ns("settings|${mac.argument(2)}"))
+            try_turns(t)
         } else if mac.argument(1) == "--tools" {
             mac.on_main(t, c"command:", mac.ns("box|${mac.argument(2)}"))
             if mac.argument(3) != "" { mac.on_main(t, c"command:", mac.ns("drop|${mac.argument(3)}")) }

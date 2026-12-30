@@ -1,0 +1,338 @@
+/// The radial menu's page in Settings: each wheel is drawn as it opens and is changed right there.
+namespace app
+
+const DOES: [(core.radial.Kind, str); 9] = [(core.radial.Kind.App, "Open an app"), (core.radial.Kind.File, "Open a file or folder"), (core.radial.Kind.Url, "Open a link"), (core.radial.Kind.Shortcut, "Press a shortcut"), (core.radial.Kind.Tool, "Use a tool"), (core.radial.Kind.Toggle, "Turn something on or off"), (core.radial.Kind.Layout, "Place the window"), (core.radial.Kind.Media, "Control what plays"), (core.radial.Kind.Wheel, "Open another wheel")]
+
+fn wheel_at(a: App) -> u64 {
+    for k in 0..a.dial.wheels.len() { if a.dial.wheels[k].id == a.dial.picked { return k } }
+    0
+}
+/// The wheel being changed: a wheel's own actions, or those of the one inside it.
+fn level(a: App) -> Vec<core.radial.Item> {
+    if a.dial.wheels.is_empty() { return [] }
+    let w = a.dial.wheels[wheel_at(a)].clone()
+    for i in w.items { if a.dial.inside != "" && i.id == a.dial.inside { return i.children.clone() } }
+    w.items
+}
+fn inside_name(a: App) -> str {
+    if a.dial.wheels.is_empty() { return "" }
+    for i in a.dial.wheels[wheel_at(a)].items { if i.id == a.dial.inside { return if i.name == "" { "More" } else { i.name.clone() } } }
+    ""
+}
+/// What already answers to these keys.
+fn keys_taken(a: App, s: core.shortcut.Shortcut, wheel: str) -> str needs { mac.Mac } {
+    if core.radial.opened_by(a.dial.wheels, s.text(), wheel) is .Some(w) { return w }
+    for h in core.shortcut.hotkeys() { if core.settings.on(h.on) && core.settings.hotkey(h) == s { return h.title.clone() } }
+    if core.settings.on(core.settings.LAYOUT) { for l in core.layout.actions() { if core.settings.layout_key(l) == .Some(s) { return l.title.clone() } } }
+    ""
+}
+fn wheels_need_trust(a: App) -> bool {
+    for w in a.dial.wheels { if w.tap || core.radial.button_of(w.button) != 0 || core.radial.needs_trust(w.items) { return true } }
+    false
+}
+
+fn fill_wheels(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    p.row("Use the radial menu", [mac.switch_(t, "toggle|$DIAL_ON", core.settings.on(DIAL_ON), "Use the radial menu")], false)
+    if !core.settings.on(DIAL_ON) || a.dial.wheels.is_empty() { return }
+    let n = wheel_at(a)
+    let w = a.dial.wheels[n].clone()
+    let names: Vec<(str, str, bool)> = []
+    for x in a.dial.wheels { names.push((x.title(), "wheel|pick|${x.id}", x.id == w.id)) }
+    let sets: Vec<(str, str, bool)> = []
+    for (id, title, _) in core.radial.PRESETS { sets.push((title.clone(), "wheel|add|$id", false)) }
+    let tools: Vec<(mac.Obj, f64, f64)> = [mac.popup(t, names, 170.0), mac.picks(t, "New", sets, 72.0), mac.button(t, "wheel|copy", "Copy")]
+    if a.dial.wheels.len() > 1 { tools.push(mac.button(t, "wheel|delete", "Delete…")) }
+    p.row("Wheel", tools, false)
+    let all = level(a)
+    let within = a.dial.inside != "" && inside_name(a) != ""
+    let at: Option<u64> = .None
+    if a.dial.edit is .Some(e) { for k in 0..all.len() { if all[k].id == e.id { at = .Some(k) } } }
+    let shown: Vec<mac.Blade> = []
+    for i in all { shown.push(blade(i)) }
+    p.wheel(shown, w.color, at, if within { .Some(w.title()) } else { .None })
+    // The same actions by name, for the keyboard and VoiceOver.
+    let list: Vec<(str, str, bool)> = []
+    for k in 0..all.len() { list.push((action_name(all[k]), "wheel|slot|$k", at == .Some(k))) }
+    let row: Vec<(mac.Obj, f64, f64)> = []
+    if within { row.push(mac.button(t, "wheel|middle", "Back")) }
+    if !list.is_empty() { row.push(mac.picks(t, "Edit", list, 72.0)) }
+    if all.len() < core.radial.MOST { row.push(mac.button(t, "wheel|new", "Add")) }
+    if !within { if w.origin() is .Some(set) { if set != "blank" { row.push(mac.button(t, "wheel|reset", "Start over…")) } } }
+    if !within { row.push(mac.main_button(t, "wheel|try", "Try it", !all.is_empty())) }
+    p.row(if all.is_empty() { "No actions yet" } else { "Click or drag one" }, row, false)
+    if a.dial.edit is .Some(e) {
+        let from = p.y
+        fill_action(mut p, a, e, at, all.len())
+        if a.dial.opened { p.look_at(from) }
+    }
+    p.heading("Look")
+    p.row("Name", [mac.entry(t, "wheel|name", w.name, "General", 220.0)], false)
+    let colors: Vec<(str, str, str, bool)> = []
+    for (id, title) in core.radial.COLORS { colors.push(("wheel|color|$id", core.radial.shade(id, mac.dark() ?? true), title.clone(), w.color == id)) }
+    p.row("Color", [mac.swatches(t, colors)], false)
+    p.heading("Opened by")
+    let keys = core.shortcut.parse(w.shortcut)
+    p.row("Shortcut", [mac.recorder(t, "wheel|keys", if keys is .Some(s) { s.title() } else { "" })], false)
+    if keys is .Some(s) {
+        let who = keys_taken(a, s, w.id)
+        if who != "" { p.row("Already used by “$who”", [mac.status("Only one will open", "orange")], true) }
+    }
+    let b = core.radial.button_of(w.button)
+    let buttons: Vec<(str, str, bool)> = [("None", "wheel|button|0", b == 0)]
+    for k in 3i64..32 { buttons.push((core.buttons.name(k), "wheel|button|$k", b == k)) }
+    p.row("Mouse button", [mac.popup(t, buttons, 150.0)], false)
+    if b != 0 {
+        let word = if a.dial.testing { mac.status("Press it now", "dim") } else if a.dial.seen == b { mac.status("It works", "green") } else if a.dial.seen != 0 { mac.status("That was ${std.text.lower(core.buttons.name(a.dial.seen))}", "orange") } else { mac.space(1.0) }
+        p.row(if b < 5 { "It no longer goes ${if b == 3 { "back" } else { "forward" }} in apps" } else { "Does the mouse send it?" }, [word, mac.button(t, "wheel|test", "Test")], true)
+    }
+    let four = core.settings.on("middleClickEnabled") && core.settings.tap_fingers() == 4
+    p.row("Tap with four fingers", if four && w.tap { [mac.status("Middle click uses it", "orange"), mac.switch_(t, "wheel|tap", w.tap, "Tap with four fingers")] } else { [mac.switch_(t, "wheel|tap", w.tap, "Tap with four fingers")] }, false)
+    if !w.opens() { p.row("Nothing opens this wheel yet", [mac.status("Give it a shortcut, a button or the tap", "orange")], false) }
+    p.heading("Every wheel")
+    let mode = core.settings.Store.text(DIAL_MODE) ?? "pressOrHold"
+    let modes: Vec<(str, str, bool)> = []
+    for (id, title) in [("pressOrHold", "Tap or hold"), ("press", "Tap, then choose"), ("hold", "Hold, let go to choose")] { modes.push((title.clone(), "set|$DIAL_MODE|$id", mode == id)) }
+    p.row("Opens with", [mac.popup(t, modes, 200.0)], false)
+    let near = core.settings.Store.flag(DIAL_AT) ?? true
+    p.row("Where", [mac.popup(t, [("At the pointer", "wheel|where|1", near), ("In the middle of the screen", "wheel|where|0", !near)], 200.0)], false)
+    if !mac.trusted() && wheels_need_trust(a) { p.row("Keys, buttons and windows need Accessibility", [mac.button(t, "trust", "Allow…")], false) }
+}
+/// One action, under the wheel it is on.
+fn fill_action(mut p: mac.Page, a: App, i: core.radial.Item, at: Option<u64>, count: u64) needs { mac.Mac } {
+    let t = a.target
+    p.heading(if at.is_none() { "New action" } else { action_name(i).replace("\n", " ") })
+    let kinds: Vec<(str, str, bool)> = []
+    for (k, title) in DOES { if k != .Wheel || a.dial.inside == "" { kinds.push((title.clone(), "wheel|kind|${k.id()}", k == i.kind)) } }
+    p.row("Does", [mac.popup(t, kinds, 220.0)], false)
+    match i.kind {
+        .App => p.row("App", [mac.button(t, "wheel|app", if i.payload == "" { "Choose…" } else { mac.shown_name(i.payload) })], false)
+        .File => p.row("File or folder", [mac.button(t, "wheel|file", if i.payload == "" { "Choose…" } else { mac.shown_name(i.payload) })], false)
+        .Url => {
+            p.row("Link", [mac.entry(t, "wheel|to", i.payload, "example.com", 220.0)], false)
+            let good = provide { mac.WebLinks } { core.radial.icon_address(i.payload) }
+            if i.payload != "" && !(provide { mac.WebLinks } { i.valid() }) { p.row("That isn't a link", [mac.status("Not saved", "orange")], true) } else if good.is_some() {
+                let word: Vec<(mac.Obj, f64, f64)> = if a.dial.says == "" { [mac.button(t, "wheel|icon", "Get it")] } else { [mac.status(a.dial.says, "dim"), mac.button(t, "wheel|icon", "Get it")] }
+                p.row("The site's own icon", word, false)
+            }
+        }
+        .Shortcut => {
+            let keys = core.shortcut.parse(i.payload)
+            p.row("Keys", [mac.recorder(t, "wheel|press", if keys is .Some(s) { s.title() } else { "" })], false)
+        }
+        .Tool => p.row("Tool", [mac.popup(t, choices_of(core.radial.TOOLS, i.payload), 220.0)], false)
+        .Toggle => p.row("What", [mac.popup(t, choices_of(core.radial.TOGGLES, i.payload), 220.0)], false)
+        .Layout => {
+            let l: Vec<(str, str, bool)> = []
+            for x in core.layout.actions() { l.push((x.title.clone(), "wheel|to|${x.id}", x.id == i.payload)) }
+            p.row("Place", [mac.popup(t, l, 220.0)], false)
+        }
+        .Media => {
+            let l: Vec<(str, str, bool)> = []
+            for (id, title, _, _) in core.radial.KEYS { l.push((title.clone(), "wheel|to|$id", id == i.payload)) }
+            p.row("What", [mac.popup(t, l, 220.0)], false)
+        }
+        .Wheel => if at.is_some() { p.row("${i.children.len()} actions", [mac.button(t, "wheel|in|${i.id}", "Edit them")], false) }
+    }
+    p.row("Name", [mac.entry(t, "wheel|title", i.name, if i.payload == "" && i.kind != .Wheel { "Automatic" } else { action_name(core.radial.Item { kind: i.kind, payload: i.payload.clone() }) }, 220.0)], false)
+    let signs: Vec<(mac.Obj, f64, f64)> = [blade(i).view(26.0), mac.button(t, "wheel|signs", if a.dial.signs { "Hide" } else { "Change" })]
+    if i.symbol != "" || i.icon != "" { signs.push(mac.button(t, "wheel|sign|", "Automatic")) }
+    p.row("Icon", signs, false)
+    if a.dial.signs {
+        let grid: Vec<(str, str, str, bool)> = []
+        for s in core.radial.SIGNS { grid.push(("wheel|sign|$s", s.clone(), s.replace(".", " "), s == i.symbol)) }
+        p.symbols(grid)
+    }
+    let last: Vec<(mac.Obj, f64, f64)> = []
+    if at is .Some(k) {
+        last.push(mac.button(t, "wheel|remove", "Remove"))
+        if count > 1 {
+            last.push(mac.button(t, "wheel|swap|$k|${(k + count - 1) % count}", "Move left"))
+            last.push(mac.button(t, "wheel|swap|$k|${(k + 1) % count}", "Move right"))
+        }
+    }
+    last.push(mac.main_button(t, "wheel|done", if at.is_none() { "Cancel" } else { "Done" }, true))
+    p.row("", last, false)
+}
+/// The tools or toggles that work here.
+fn choices_of(list: [(str, str, str, str)], now: str) -> Vec<(str, str, bool)> {
+    let out: Vec<(str, str, bool)> = []
+    for (id, title, _, command) in list { if command != "" || id == now { out.push((title.clone(), "wheel|to|$id", id == now)) } }
+    out
+}
+
+/// Stores the wheels and puts what opens them to work.
+fn save_wheels(mut a: App) needs { mac.Mac, Hooks } {
+    mac.save_data(DIAL_LIST, provide { mac.WebLinks } { core.radial.write(a.dial.wheels) })
+    a.dial.wheels = read_wheels()
+    sync(mut a)
+}
+fn save_level(mut a: App, all: Vec<core.radial.Item>) needs { mac.Mac, Hooks } {
+    let n = wheel_at(a)
+    let found = false
+    for k in 0..a.dial.wheels[n].items.len() { if a.dial.inside != "" && a.dial.wheels[n].items[k].id == a.dial.inside {
+        a.dial.wheels[n].items[k].children = all.clone()
+        found = true
+    } }
+    if !found { a.dial.wheels[n].items = all.clone() }
+    save_wheels(mut a)
+}
+/// Keeps a change to the action being edited, and stores it once it can work.
+fn keep_action(mut a: App, i: core.radial.Item) needs { mac.Mac, Hooks } {
+    a.dial.edit = .Some(i.clone())
+    if provide { mac.WebLinks } { i.valid() } {
+        let all = core.radial.put(level(a), i)
+        save_level(mut a, all)
+    }
+}
+fn stop_editing(mut a: App) {
+    a.dial.edit = .None
+    a.dial.signs = false
+    a.dial.says = ""
+}
+/// `wheel|what|value`. The value may hold bars.
+fn wheel_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac, Hooks } {
+    have_wheels(mut a)
+    let value = if f.len() > 2 { command[7 + f[1].len()..command.len()].clone() } else { "" }
+    let n = wheel_at(a)
+    match f[1] {
+        "where" => mac.save_flag(DIAL_AT, value == "1")
+        "pick" => {
+            stop_editing(mut a)
+            a.dial.picked = value
+            a.dial.inside = ""
+            a.dial.seen = 0
+        }
+        "add" | "copy" => {
+            let w = if f[1] == "add" { core.radial.from_set(value, a.dial.wheels.len(), mac.new_id(), new_ids(core.radial.MOST)) } else { a.dial.wheels[n].again(mac.new_id()) }
+            stop_editing(mut a)
+            a.dial.picked = w.id.clone()
+            a.dial.inside = ""
+            a.dial.wheels.push(w)
+            save_wheels(mut a)
+        }
+        "delete" => if a.dial.wheels.len() > 1 {
+            stop_editing(mut a)
+            let kept: Vec<core.radial.Wheel> = []
+            for k in 0..a.dial.wheels.len() { if k != n { kept.push(a.dial.wheels[k].clone()) } }
+            a.dial.wheels = kept
+            a.dial.picked = a.dial.wheels[std.num.min(n, a.dial.wheels.len() - 1)].id.clone()
+            a.dial.inside = ""
+            save_wheels(mut a)
+        }
+        "name" => {
+            a.dial.wheels[n].name = value.trim()
+            save_wheels(mut a)
+        }
+        "color" => {
+            a.dial.wheels[n].color = value
+            save_wheels(mut a)
+        }
+        "keys" => {
+            leave(a)
+            if value != "keep" {
+                a.dial.wheels[n].shortcut = if value == "none" { "" } else { value }
+                save_wheels(mut a)
+            }
+        }
+        "button" => {
+            a.dial.wheels = core.radial.assign(a.dial.wheels, a.dial.wheels[n].id, core.radial.button_id(number(value)))
+            a.dial.seen = 0
+            save_wheels(mut a)
+        }
+        "test" => {
+            a.dial.testing = true
+            a.dial.seen = 0
+            sync_input(mut a)
+        }
+        "tap" => {
+            let on = !a.dial.wheels[n].tap
+            for k in 0..a.dial.wheels.len() { a.dial.wheels[k].tap = on && k == n }
+            save_wheels(mut a)
+        }
+        "reset" => if a.dial.wheels[n].origin() is .Some(set) {
+            stop_editing(mut a)
+            a.dial.wheels[n].items = core.radial.stocked(set, new_ids(core.radial.MOST))
+            a.dial.inside = ""
+            save_wheels(mut a)
+        }
+        "try" => toggle_dial(mut a, n, false, 0)
+        "slot" => {
+            let all = level(a)
+            let k = number(value).to_u64()
+            let same = if a.dial.edit is .Some(e) { k < all.len() && e.id == all[k].id } else { false }
+            stop_editing(mut a)
+            if k < all.len() && !same {
+                a.dial.edit = .Some(all[k].clone())
+                a.dial.opened = true
+            }
+        }
+        "swap" => {
+            let all = core.radial.swapped(level(a), number(f[2]).to_u64(), number(f[3]).to_u64())
+            save_level(mut a, all)
+        }
+        "middle" => if a.dial.inside != "" {
+            stop_editing(mut a)
+            a.dial.inside = ""
+        } else if a.dial.edit.is_some() { stop_editing(mut a) }
+        "in" => {
+            stop_editing(mut a)
+            a.dial.inside = value
+        }
+        "new" => {
+            stop_editing(mut a)
+            a.dial.edit = .Some(core.radial.Item { id: mac.new_id() })
+            a.dial.opened = true
+        }
+        "done" => stop_editing(mut a)
+        "remove" => if a.dial.edit is .Some(e) {
+            let all = core.radial.without(level(a), e.id)
+            stop_editing(mut a)
+            save_level(mut a, all)
+        }
+        "signs" => { a.dial.signs = !a.dial.signs }
+        "icon" => if a.dial.edit is .Some(e) { if provide { mac.WebLinks } { core.radial.icon_address(e.payload) } is .Some(s) {
+            a.dial.says = "Asking…"
+            send(a, "site-icon|${e.id}|$s")
+        } }
+        "kind" | "to" | "title" | "sign" | "press" | "path" => {
+            let i = if a.dial.edit is .Some(e) { e.clone() } else { return }
+            match f[1] {
+                "kind" => if core.radial.kind_of(value) is .Some(k) { i.turn(k) }
+                "title" => { i.name = value.trim() }
+                "sign" => {
+                    i.symbol = value.clone()
+                    if value == "" { i.icon = "" }
+                }
+                "press" => {
+                    leave(a)
+                    if value == "keep" { return }
+                    i.payload = if value == "none" { "" } else { value }
+                }
+                _ => {
+                    // Another site has another picture.
+                    if i.kind == .Url && i.payload != value { i.icon = "" }
+                    i.payload = value
+                }
+            }
+            if f[1] != "sign" { a.dial.says = "" }
+            keep_action(mut a, i)
+        }
+        _ => {}
+    }
+}
+/// The site's picture came, for the action that asked.
+fn icon_done(mut a: App, result: str) -> bool needs { mac.Mac, Hooks } {
+    if !result.starts_with("site-icon|") { return false }
+    let f = result.split("|")
+    let i = if a.dial.edit is .Some(e) { e.clone() } else { return true }
+    if i.id != f[1] { return true }
+    a.dial.says = if f[2] == "" { "The site has none" } else { "" }
+    if f[2] != "" {
+        i.icon = f[2].clone()
+        i.symbol = ""
+        keep_action(mut a, i)
+    }
+    if a.settings.shown() { fill_settings(a, true) }
+    true
+}

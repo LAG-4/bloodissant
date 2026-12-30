@@ -1,0 +1,57 @@
+/// Tests for changing wheels by hand.
+namespace core.radial
+
+test "a new wheel comes from its set with ids of its own" {
+    let w = from_set("media", 1, "w", ["a", "b", "c", "d", "e"])
+    assert w.name == "Media"
+    assert w.color == "purple"
+    assert w.items.len() == 4
+    assert w.items[3].id == "d"
+    assert from_set("general", 2, "w", []).name == "General 3"
+    assert from_set("blank", 2, "w", []).items.is_empty()
+}
+test "a copy opens by nothing yet" {
+    let c = Wheel { id: "a", name: "Mine", shortcut: "command:3", button: "button:7", tap: true, items: [Item { id: "i" }] }.again("b")
+    assert c.name == "Mine 2"
+    assert c.id == "b"
+    assert !c.opens()
+    assert c.items.len() == 1
+}
+test "another kind of action starts with something that works" {
+    let i = Item { kind: .Url, payload: "a.com", icon: "AAAA", name: "Mine", symbol: "star.fill" }
+    i.turn(.Tool)
+    assert i.command() != ""
+    assert i.icon == ""
+    assert i.name == "Mine"
+    assert i.symbol == "star.fill"
+    i.turn(.Media)
+    assert i.payload == "playPause"
+    i.turn(.App)
+    assert i.payload == ""
+}
+test "actions trade places, get replaced and leave" {
+    let all: Vec<Item> = [Item { id: "a" }, Item { id: "b" }, Item { id: "c" }]
+    assert swapped(all, 0, 2)[0].id == "c"
+    assert swapped(all, 0, 2)[2].id == "a"
+    assert swapped(all, 0, 9)[0].id == "a"
+    assert put(all, Item { id: "b", name: "x" })[1].name == "x"
+    assert put(all, Item { id: "d" }).len() == 4
+    assert without(all, "b").len() == 2
+    let full: Vec<Item> = []
+    for k in 0..MOST { full.push(Item { id: "$k" }) }
+    assert put(full, Item { id: "z" }).len() == MOST
+}
+test "keys that open another wheel are known" {
+    let all: Vec<Wheel> = [Wheel { id: "a", name: "One", shortcut: "command:3" }, Wheel { id: "b" }]
+    assert opened_by(all, "command:3", "b") == .Some("One")
+    assert opened_by(all, "command:3", "a").is_none()
+    assert opened_by(all, "", "b").is_none()
+}
+test "a site's picture is asked for at its front door" {
+    provide { Plain } {
+        assert icon_address("example.com/a?b#c") == .Some("https://example.com/favicon.ico")
+        assert icon_address("http://me:secret@example.com:81/x") == .Some("http://example.com:81/favicon.ico")
+        assert icon_address("mailto:me@example.com").is_none()
+        assert icon_address("").is_none()
+    }
+}

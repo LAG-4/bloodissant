@@ -125,7 +125,8 @@ void bl_keep(const char *s) { free(kept); kept = strdup(s); }
 const char *bl_kept(void) { return kept ? kept : ""; }
 
 // A page from the web as text, following at most five redirects to addresses the app allows, and giving up on answers that
-// are too long. Nothing is kept between fetches, and no cookies or passwords are sent. The status goes in `status`.
+// are too long. With `checked` 2 only the same site may answer, and it comes as Base64. Nothing is kept between fetches, and
+// no cookies or passwords are sent. The status goes in `status`.
 _Bool bl_allows(const char *url);
 struct fetch { dispatch_semaphore_t done; char *data; size_t used, most; long status; int hops, checked, bad; };
 static char tag;
@@ -162,12 +163,28 @@ static void arrived(void *self, void *cmd, void *session, void *task, void *data
     f->used += n;
     more[f->used] = 0;
 }
+// Whether two addresses are on the same site: the same scheme, host and port.
+static word port(void *url) {
+    void *p = SEND(void *, void *, void *)(url, SEL_("port"));
+    if (p) return SEND(word, void *, void *)(p, SEL_("unsignedIntegerValue"));
+    void *s = SEND(void *, void *, void *)(url, SEL_("scheme"));
+    return s && SEND(long, void *, void *, void *)(s, SEL_("caseInsensitiveCompare:"), text("https")) == 0 ? 443 : 80;
+}
+static int same_site(void *a, void *b) {
+    if (!a || !b || port(a) != port(b)) return 0;
+    const char *parts[] = {"scheme", "host"};
+    for (int i = 0; i < 2; i++) {
+        void *x = SEND(void *, void *, void *)(a, SEL_(parts[i])), *y = SEND(void *, void *, void *)(b, SEL_(parts[i]));
+        if (!x || !y || SEND(long, void *, void *, void *)(x, SEL_("caseInsensitiveCompare:"), y) != 0) return 0;
+    }
+    return 1;
+}
 static void moved(void *self, void *cmd, void *session, void *task, void *response, void *request, void (^go)(void *)) {
     struct fetch *f = of(self);
     void *url = SEND(void *, void *, void *)(request, SEL_("URL"));
     void *words = SEND(void *, void *, void *)(url, SEL_("absoluteString"));
     const char *s = words ? SEND(const char *, void *, void *)(words, SEL_("UTF8String")) : 0;
-    if (++f->hops > 5 || !s || (f->checked && !bl_allows(s))) { f->bad = 1; go(0); return; }
+    if (++f->hops > 5 || !s || (f->checked == 1 && !bl_allows(s)) || (f->checked == 2 && !same_site(SEND(void *, void *, void *)(response, SEL_("URL")), url))) { f->bad = 1; go(0); return; }
     go(SEND(void *, void *, void *, void *)(objc_getClass("NSURLRequest"), SEL_("requestWithURL:"), url));
 }
 static void over(void *self, void *cmd, void *session, void *task, void *error) {
@@ -187,7 +204,7 @@ char *bl_fetch(const char *address, const char *agent, double wait, double most_
             objc_registerClassPair(c);
         } else c = objc_getClass("BLFetch");
     }
-    struct fetch f = {dispatch_semaphore_create(0), 0, 0, most, 0, 0, checked != 0, 0};
+    struct fetch f = {dispatch_semaphore_create(0), 0, 0, most, 0, 0, (int)checked, 0};
     void *url = SEND(void *, void *, void *, void *)(objc_getClass("NSURL"), SEL_("URLWithString:"), text(address));
     void *self = SEND(void *, void *, void *)(SEND(void *, void *, void *)(c, SEL_("alloc")), SEL_("init"));
     void *how = SEND(void *, void *, void *)(objc_getClass("NSURLSessionConfiguration"), SEL_("ephemeralSessionConfiguration"));
@@ -208,6 +225,12 @@ char *bl_fetch(const char *address, const char *agent, double wait, double most_
     SEND(void, void *, void *)(self, SEL_("release"));
     *status = f.status;
     if (f.bad) { free(f.data); return 0; }
+    // A picture has to cross as text.
+    if (checked == 2) {
+        void *d = SEND(void *, void *, void *, const void *, word)(objc_getClass("NSData"), SEL_("dataWithBytes:length:"), f.data, f.used);
+        free(f.data);
+        return strdup(SEND(const char *, void *, void *)(SEND(void *, void *, void *, word)(d, SEL_("base64EncodedStringWithOptions:"), 0), SEL_("UTF8String")));
+    }
     return f.data ? f.data : strdup("");
 }
 

@@ -1,0 +1,85 @@
+/// Changing wheels by hand: new ones, copies, and the actions on them.
+namespace core.radial
+
+/// A new wheel from a starter set. `id` and `ids` name it and its actions; general ones are numbered.
+pub fn from_set(set: str, count: u64, id: str, ids: Vec<str>) -> Wheel {
+    let w = Wheel { id: id.clone(), preset: set.clone(), items: stocked(set, ids) }
+    for (name, title, color) in PRESETS { if name == set {
+        w.name = if set == "general" { "$title ${count + 1}" } else { title.clone() }
+        w.color = color.clone()
+    } }
+    w
+}
+/// The actions of a starter set, each with an id.
+pub fn stocked(set: str, ids: Vec<str>) -> Vec<Item> {
+    let all = preset(set)
+    for k in 0..std.num.min(all.len(), ids.len()) { all[k].id = ids[k].clone() }
+    all
+}
+/// The same wheel again. What opens the first one stays with it.
+pub fn Wheel.again(w: Wheel, id: str) -> Wheel {
+    let c = w.clone()
+    c.id = id.clone()
+    c.name = "${w.title()} 2"
+    c.shortcut = ""
+    c.button = "off"
+    c.tap = false
+    c
+}
+/// Makes an action do another kind of thing. What it opened goes; a name and a sign chosen by hand stay.
+pub fn Item.turn(mut i: Item, k: Kind) {
+    if i.kind == k { return }
+    i.kind = k
+    if k != .Url { i.icon = "" }
+    if k != .Wheel { i.children = [] }
+    i.payload = match k { .Tool => first(TOOLS), .Toggle => first(TOGGLES), .Layout => "leftHalf", .Media => PLAY, _ => "" }
+}
+/// The first one that works here.
+fn first(list: [(str, str, str, str)]) -> str {
+    for (id, _, _, command) in list { if command != "" { return id.clone() } }
+    ""
+}
+/// Two actions change places.
+pub fn swapped(all: Vec<Item>, a: u64, b: u64) -> Vec<Item> {
+    let out = all.clone()
+    if a >= all.len() || b >= all.len() { return out }
+    out[a] = all[b].clone()
+    out[b] = all[a].clone()
+    out
+}
+/// Puts an action in the place of the one with its id, or at the end.
+pub fn put(all: Vec<Item>, i: Item) -> Vec<Item> {
+    let out = all.clone()
+    for k in 0..out.len() { if out[k].id == i.id {
+        out[k] = i.clone()
+        return out
+    } }
+    if out.len() < MOST { out.push(i.clone()) }
+    out
+}
+pub fn without(all: Vec<Item>, id: str) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in all { if i.id != id { out.push(i.clone()) } }
+    out
+}
+/// Another wheel these keys open.
+pub fn opened_by(all: Vec<Wheel>, keys: str, but: str) -> Option<str> {
+    let k = core.shortcut.parse(keys)
+    if k.is_none() { return .None }
+    for w in all { if w.id != but && core.shortcut.parse(w.shortcut) == k { return .Some(w.title()) } }
+    .None
+}
+/// The address of a site's own small picture, for links that open in a browser.
+pub fn icon_address(raw: str) -> Option<str> needs { Web } {
+    let s = if link(raw) is .Some(s) { s } else { return .None }
+    let low = std.text.lower(s)
+    let head: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return .None }
+    let end = head
+    let from = head
+    while end < s.len() && s.byte(end) != 47 && s.byte(end) != 63 && s.byte(end) != 35 {
+        // A name and password are never sent.
+        if s.byte(end) == 64 { from = end + 1 }
+        end += 1
+    }
+    if from == end { .None } else { .Some("${s[0..head]}${s[from..end]}/favicon.ico") }
+}

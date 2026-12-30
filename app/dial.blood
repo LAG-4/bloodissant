@@ -40,7 +40,9 @@ struct Dials {
     picked: str = ""
     inside: str = ""
     edit: Option<core.radial.Item> = .None
-    fresh: bool = false
+    signs: bool = false
+    /// The editor just opened, so the page scrolls to it once.
+    opened: bool = false
     testing: bool = false
     seen: i64 = 0
     says: str = ""
@@ -300,6 +302,11 @@ fn dial_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
         "player" => {
             if a.dial.playing is .Some(p) { if a.dial.fake.is_some() { mac.print("opens ${mac.player_name(p)}") } else { mac.open_player(p) } }
             hide_tune(mut a)
+        }
+        "seen" => if a.dial.testing {
+            a.dial.testing = false
+            a.dial.seen = number(f[2])
+            sync_input(mut a)
         }
         "press" => dial_press(a, f)
         // Trials: a starter set to show, the pointer from the wheel's middle, and what is on show.

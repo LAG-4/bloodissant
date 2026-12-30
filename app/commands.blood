@@ -68,6 +68,9 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         }
         "keys" => new_keys(mut a, f)
         "snip" => snippet_command(mut a, f)
+        // Trials only.
+        "touch" => if mac.argument(1) == "--settings" { a.settings.touch((real(f[1]), real(f[2])), (real(f[f.len() - 2]), real(f[f.len() - 1]))) }
+        "wheel" => wheel_command(mut a, command, f)
         "login" => if !mac.set_at_login(!mac.at_login()) { a.note = "macOS didn't change the login item" }
         "trust" => { let _ = mac.ask_trust() }
         "toggle" => {
@@ -245,8 +248,8 @@ fn work(job: str) -> str needs { mac.Mac } {
         _ => job.clone()
     }
 }
-fn done(mut a: App, result: str) needs { mac.Mac } {
-    if tune_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
+    if tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

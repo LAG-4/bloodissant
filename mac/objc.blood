@@ -43,6 +43,7 @@ pub extern service Rt {
     fn v_ooiu(r: Obj, s: Sel, a: Obj, b: Obj, c: i64, d: u64) -> () = "objc_msgSend";
     fn v_b(r: Obj, s: Sel, a: bool) -> () = "objc_msgSend";
     fn v_oo(r: Obj, s: Sel, a: Obj, b: Obj) -> () = "objc_msgSend";
+    fn v_ob(r: Obj, s: Sel, a: Obj, b: bool) -> () = "objc_msgSend";
     fn v_bo(r: Obj, s: Sel, a: bool, b: Obj) -> () = "objc_msgSend";
     fn v_io(r: Obj, s: Sel, a: i64, b: Obj) -> () = "objc_msgSend";
     fn i(r: Obj, s: Sel) -> i64 = "objc_msgSend";

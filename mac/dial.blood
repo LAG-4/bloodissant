@@ -4,6 +4,8 @@ namespace mac
 
 pub extern service Dials {
     @c_symbol("bl_dial") fn touched() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>;
+    fn takes_all() -> std.ffi.CFn<fn(Obj, Sel, f64, f64) -> Obj> = "bl_takes_all_address";
+    fn add_hit(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, f64, f64) -> Obj>, types: std.ffi.CStr) -> bool = "class_addMethod";
     fn path() -> Obj = "CGPathCreateMutable";
     fn arc(p: Obj, m: u64, x: f64, y: f64, r: f64, from: f64, to: f64, back: bool) -> () = "CGPathAddArc";
     fn close(p: Obj) -> () = "CGPathCloseSubpath";
@@ -11,6 +13,10 @@ pub extern service Dials {
     fn now() -> f64 = "CACurrentMediaTime";
     fn spot(r: Obj, s: Sel, x: f64, y: f64) -> () = "objc_msgSend";
     fn beep() -> () = "NSBeep";
+    fn mouse(r: Obj, s: Sel, kind: u64, x: f64, y: f64, flags: u64, at: f64, window: i64, context: Obj, number: i64, clicks: i64, pressure: f32) -> Obj = "objc_msgSend";
+    fn within(r: Obj, s: Sel, x: f64, y: f64, view: Obj) -> Point = "objc_msgSend";
+    fn canvas(r: Obj, s: Sel, planes: u64, w: i64, h: i64, bits: i64, samples: i64, alpha: bool, planar: bool, space: Obj, row: i64, pixel: i64) -> Obj = "objc_msgSend";
+    fn draw(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, fx: f64, fy: f64, fw: f64, fh: f64, how: u64, strength: f64) -> () = "objc_msgSend";
     fn other(r: Obj, s: Sel, kind: u64, x: f64, y: f64, flags: u64, at: f64, window: i64, context: Obj, sub: i64, a: i64, b: i64) -> Obj = "objc_msgSend";
 }
 
@@ -58,6 +64,8 @@ pub struct Dial {
     dark: bool = true
     /// Dark or light whatever the screen is, for pictures.
     pub look: Option<bool> = .None
+    /// Drawn on a page, where nothing flies about.
+    still: bool = false
     /// Where the way back leads, on a wheel inside another.
     back: Option<str> = .None
 }
@@ -72,16 +80,22 @@ fn dial_view() -> Obj needs { Rt, Draw, Dials } {
     let c = Rt.cls(c"BLDial")
     if c.ok() { return c }
     c = Rt.alloc_class(Rt.cls(c"NSView"), c"BLDial", 0)
-    for m in [c"mouseDown:", c"rightMouseDown:", c"otherMouseDown:", c"keyDown:"] { let _ = Rt.add_method(c, Rt.sel(m), Dials.touched(), c"v@:@") }
+    for m in [c"mouseDown:", c"mouseDragged:", c"mouseUp:", c"rightMouseDown:", c"otherMouseDown:", c"keyDown:"] { let _ = Rt.add_method(c, Rt.sel(m), Dials.touched(), c"v@:@") }
     let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstResponder"), Draw.flipped(), c"c@:")
     let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstMouse:"), Draw.flipped(), c"c@:@")
+    // Or the first click on a panel that isn't in front would only bring it there.
+    let _ = Dials.add_hit(c, Rt.sel(c"hitTest:"), Dials.takes_all(), c"@@:{CGPoint=dd}")
     Rt.register_class(c)
     c
 }
 @c_fn("bl_dial")
 pub fn dial_touched(this: Obj, cmd: Sel, e: Obj) {
-    provide { Rt } {
+    provide { Rt, Dials, Win } {
         let to = Obj { raw: Rt.attached(this, Rt.sel(c"bl-to")) }
+        if Rt.attached(this, Rt.sel(c"bl-card")) == 2 {
+            wheel_touched(this, to, selector(cmd), e)
+            return
+        }
         match selector(cmd) {
             "mouseDown:" => Rt.v_o(to, Rt.sel(c"command:"), ns(if Rt.attached(this, Rt.sel(c"bl-card")) == 1 { "dial|player" } else { "dial|click" }))
             "keyDown:" => {
@@ -410,7 +424,7 @@ pub fn Dial.change(mut d: Dial, k: u64, b: Blade) needs { Rt, Draw, Win, Dials }
 /// Moves the highlight to a slice, or away.
 pub fn Dial.choose(mut d: Dial, at_: Option<u64>) needs { Rt, Draw, Win, Dials } {
     if d.at == at_ { return }
-    let moves = !calm()
+    let moves = !d.still && !calm()
     let was = d.at
     d.at = at_
     for (which, on) in [(was, false), (at_, true)] { if which is .Some(k) { if k < d.chips.len() {
@@ -511,5 +525,175 @@ pub fn press_media(key: i64) needs { Rt, Ev, Dials } {
         let e = Dials.other(Rt.cls(c"NSEvent"), Rt.sel(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 14, 0.0, 0.0, flags, up_for(), 0, NIL, 8, key << 16 | state << 8, -1)
         let c = if e.ok() { Rt.o(e, Rt.sel(c"CGEvent")) } else { NIL }
         if c.ok() { Ev.post(STAGE_HID, c) }
+    }
+}
+
+/// A wheel drawn on a page. A click on an action arrives as `wheel|slot|N`, one dragged onto another as `wheel|swap|N|N`, and a
+/// click in the middle as `wheel|middle`.
+pub fn Page.wheel(mut p: Page, all: Vec<Blade>, tint: str, chosen: Option<u64>, back: Option<str>) needs { Ev, Rt, Draw, Win, Dl, Dials } {
+    p.end()
+    let high = core.radial.DISC + 28.0
+    let frame = Rt.o(Win.framed(alloc(Rt.cls(c"NSView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, p.w, high), Rt.sel(c"autorelease"))
+    let root = Rt.o(Win.framed(alloc(dial_view()), Rt.sel(c"initWithFrame:"), p.w / 2.0 - HALF, high / 2.0 - HALF, HALF * 2.0, HALF * 2.0), Rt.sel(c"autorelease"))
+    Rt.v_b(root, Rt.sel(c"setWantsLayer:"), true)
+    Rt.attach(root, Rt.sel(c"bl-to"), p.target.raw, 0)
+    Rt.attach(root, Rt.sel(c"bl-card"), 2, 0)
+    Rt.v_o(frame, Rt.sel(c"addSubview:"), root)
+    let d = Dial { root, tint: tint.clone(), back: back.clone(), still: true, dark: dark() ?? true }
+    d.lay_disc()
+    // Only this window is behind it.
+    Rt.v_i(d.disc, Rt.sel(c"setBlendingMode:"), 1)
+    d.lay_ring(all, false)
+    d.choose(chosen)
+    let chips: Vec<Obj> = []
+    for c in d.chips { chips.push(c.layer) }
+    Rt.attach(root, Rt.sel(c"bl-chips"), array(chips).raw, 1)
+    place(p, frame, 0.0, p.y - 8.0, p.w, high)
+    p.y += high + 2.0
+}
+fn wheel_touched(this: Obj, to: Obj, what: str, e: Obj) needs { Rt, Dials, Win } {
+    let chips = Obj { raw: Rt.attached(this, Rt.sel(c"bl-chips")) }
+    let n = count(chips).to_u64()
+    let w = Win.size(e, Rt.sel(c"locationInWindow"))
+    let q = Dials.within(this, Rt.sel(c"convertPoint:fromView:"), w.x, w.y, NIL)
+    let (dx, dy) = (q.x - HALF, q.y - HALF)
+    let far = std.f64.hypot(dx, dy)
+    let on = if far > core.radial.DISC / 2.0 { Option<u64>.None } else { core.radial.slice(dx, dy, n) }
+    let down = Rt.attached(this, Rt.sel(c"bl-down"))
+    match what {
+        "mouseDown:" => {
+            // One more than its number, so that nothing is 0.
+            Rt.attach(this, Rt.sel(c"bl-down"), if on is .Some(k) { k + 1 } else { 0 }, 0)
+            Rt.attach(this, Rt.sel(c"bl-moved"), 0, 0)
+            if on.is_none() && far <= core.radial.DEAD { Rt.v_o(to, Rt.sel(c"command:"), ns("wheel|middle")) }
+        }
+        "mouseDragged:" => if down > 0 && down <= n {
+            let (sx, sy) = core.radial.spot(down - 1, n)
+            if Rt.attached(this, Rt.sel(c"bl-moved")) == 0 && std.f64.hypot(dx - sx * core.radial.RING, dy - sy * core.radial.RING) < core.radial.CHIP / 2.0 + 4.0 { return }
+            Rt.attach(this, Rt.sel(c"bl-moved"), 1, 0)
+            let c = at(chips, (down - 1).to_i64())
+            at_once(true)
+            Rt.v_f(c, Rt.sel(c"setZPosition:"), 5.0)
+            Dials.spot(c, Rt.sel(c"setPosition:"), q.x, q.y)
+            at_once(false)
+        }
+        "mouseUp:" => if down > 0 && down <= n {
+            let moved = Rt.attached(this, Rt.sel(c"bl-moved")) == 1
+            Rt.attach(this, Rt.sel(c"bl-down"), 0, 0)
+            Rt.v_o(to, Rt.sel(c"command:"), ns(if !moved { "wheel|slot|${down - 1}" } else if on is .Some(k) { "wheel|swap|${down - 1}|$k" } else { "wheel|still" }))
+        }
+        _ => {}
+    }
+}
+/// Round colors to choose from.
+pub fn swatches(target: Obj, all: Vec<(str, str, str, bool)>) -> (Obj, f64, f64) needs { Rt, Draw, Win } {
+    let step = 23.0f64
+    let row = Rt.o(Rt.o(alloc(Rt.cls(c"NSView")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    let x = 0.0f64
+    for (command, tint, says, on) in all {
+        let v = sign(target, command, "circle", says).0
+        Rt.v_o(v, Rt.sel(c"setImage:"), dot(tint, on))
+        Rt.v_o(v, Rt.sel(c"setContentTintColor:"), NIL)
+        Rt.v_b(v, Rt.sel(c"setAccessibilitySelected:"), on)
+        Draw.frame(v, Rt.sel(c"setFrame:"), x, 0.0, 22.0, 22.0)
+        Rt.v_o(row, Rt.sel(c"addSubview:"), v)
+        x += step
+    }
+    (row, x, 22.0)
+}
+fn dot(tint: str, on: bool) -> Obj needs { Rt, Draw } {
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), 22.0, 22.0), Rt.sel(c"autorelease"))
+    Rt.v(image, Rt.sel(c"lockFocus"))
+    Rt.v(color(tint), Rt.sel(c"set"))
+    let r = if on { 6.0f64 } else { 8.0 }
+    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 11.0 - r, 11.0 - r, r * 2.0, r * 2.0, r, r), Rt.sel(c"fill"))
+    if on {
+        let ring = Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 2.0, 2.0, 18.0, 18.0, 9.0, 9.0)
+        Rt.v_f(ring, Rt.sel(c"setLineWidth:"), 2.0)
+        Rt.v(ring, Rt.sel(c"stroke"))
+    }
+    Rt.v(image, Rt.sel(c"unlockFocus"))
+    image
+}
+/// A grid of symbols; each sends its command.
+pub fn Page.symbols(mut p: Page, all: Vec<(str, str, str, bool)>) needs { Rt, Draw } {
+    let across: u64 = 16
+    let side = 29.0f64
+    let grid = Rt.o(Rt.o(alloc(flipped_class()), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    let k: u64 = 0
+    for (command, symbol, says, on) in all {
+        let v = sign(p.target, command, symbol, says).0
+        Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+        Rt.v_b(v, Rt.sel(c"setAccessibilitySelected:"), on)
+        if on {
+            Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("white"))
+            Rt.v_o(Rt.o(v, Rt.sel(c"layer")), Rt.sel(c"setBackgroundColor:"), paint("accent"))
+            Rt.v_f(Rt.o(v, Rt.sel(c"layer")), Rt.sel(c"setCornerRadius:"), 7.0)
+        }
+        Draw.frame(v, Rt.sel(c"setFrame:"), side * (k % across).to_f64(), side * (k / across).to_f64(), side - 2.0, side - 2.0)
+        Rt.v_o(grid, Rt.sel(c"addSubview:"), v)
+        k += 1
+    }
+    p.wide(grid, side * ((k + across - 1) / across).to_f64())
+}
+/// A button's picture for a row: the file's icon, the site's, or its symbol.
+pub fn Blade.view(b: Blade, side: f64) -> (Obj, f64, f64) needs { Rt, Draw } {
+    let i = b.picture()
+    if !i.ok() { return (sign_view(b.symbol, side * 0.62, ""), side, side) }
+    let (v, w, h) = view_of(i, side)
+    Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
+    (v, w, h)
+}
+
+const ICON_BYTES: u64 = 2097152
+/// A site's own small picture as Base64, "" when it has none. Asks only the site itself, for at most five seconds.
+pub fn site_icon(address: str) -> str needs { Rt, Beside, Lab, Dials, Ev } {
+    let status: i64 = 0
+    let c = Beside.fetch(c_words(address), c_words(""), 5.0, 5.0, ICON_BYTES, 2, mut status)
+    if !c.ok() { return "" }
+    let data = Rt.o(Rt.o_oi(alloc(Rt.cls(c"NSData")), Rt.sel(c"initWithBase64EncodedString:options:"), ns(Beside.as_text(c).to_str() ?? ""), 0), Rt.sel(c"autorelease"))
+    Beside.free(Beside.as_text(c))
+    if !data.ok() { return "" }
+    let s = Lab.open_data(data, NIL)
+    if !s.ok() { return "" }
+    let about = Lab.about(s, 0, NIL)
+    let (w, h) = if about.ok() { (unboxed(Rt.o_o(about, Rt.sel(c"objectForKey:"), ns("PixelWidth"))), unboxed(Rt.o_o(about, Rt.sel(c"objectForKey:"), ns("PixelHeight")))) } else { (0i64, 0i64) }
+    if about.ok() { Ev.release(about) }
+    Ev.release(s)
+    if w <= 0 || h <= 0 || w > 4096 || h > 4096 { return "" }
+    let i = Rt.o(Rt.o_o(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithData:"), data), Rt.sel(c"autorelease"))
+    if !i.ok() { return "" }
+    // Sharp on a Retina screen, or half of that when it would be too large to keep.
+    for side in [128i64, 64] {
+        let png = square(i, side)
+        if png.ok() && Rt.i(png, Rt.sel(c"length")).to_u64() <= core.radial.ICON { return text(Rt.o_i(png, Rt.sel(c"base64EncodedStringWithOptions:"), 0)) }
+    }
+    ""
+}
+/// A picture as a square PNG.
+fn square(i: Obj, side: i64) -> Obj needs { Rt, Dials } {
+    let r = Dials.canvas(alloc(Rt.cls(c"NSBitmapImageRep")), Rt.sel(c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:"), 0, side, side, 8, 4, true, false, ns("NSCalibratedRGBColorSpace"), 0, 0)
+    if !r.ok() { return NIL }
+    let g = Rt.o_o(Rt.cls(c"NSGraphicsContext"), Rt.sel(c"graphicsContextWithBitmapImageRep:"), r)
+    Rt.v(Rt.cls(c"NSGraphicsContext"), Rt.sel(c"saveGraphicsState"))
+    Rt.v_o(Rt.cls(c"NSGraphicsContext"), Rt.sel(c"setCurrentContext:"), g)
+    Rt.v_i(g, Rt.sel(c"setImageInterpolation:"), 3)
+    Dials.draw(i, Rt.sel(c"drawInRect:fromRect:operation:fraction:"), 0.0, 0.0, side.to_f64(), side.to_f64(), 0.0, 0.0, 0.0, 0.0, 1, 1.0)
+    Rt.v(Rt.cls(c"NSGraphicsContext"), Rt.sel(c"restoreGraphicsState"))
+    let png = Rt.o_io(r, Rt.sel(c"representationUsingType:properties:"), 4, Rt.o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionary")))
+    Rt.v(r, Rt.sel(c"release"))
+    png
+}
+
+/// Presses the mouse in a window of this app's own and lets go somewhere else in it, without the pointer. Counts from the top
+/// left. For trials.
+pub fn Settings.touch(s: Settings, from: (f64, f64), to: (f64, f64)) needs { Rt, Win, Dials } {
+    let tall = Win.rect(s.window, Rt.sel(c"frame")).h
+    let kinds = [1u64, 6, 6, 2]
+    for k in 0..4u64 {
+        let f = std.f64.min(k.to_f64() / 2.0, 1.0)
+        if kinds[k] == 6 && from == to { continue }
+        let e = Dials.mouse(Rt.cls(c"NSEvent"), Rt.sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), kinds[k], from.0 + (to.0 - from.0) * f, tall - from.1 - (to.1 - from.1) * f, 0, up_for(), Rt.i(s.window, Rt.sel(c"windowNumber")), NIL, 0, 1, 1.0)
+        Rt.v_ob(shared_app(), Rt.sel(c"postEvent:atStart:"), e, false)
     }
 }

@@ -121,9 +121,12 @@ pub fn browsable(mount: str) -> bool needs { Rt } {
 }
 
 /// Asks for a file or a folder. "" when the person changes their mind.
-pub fn choose_path(folders: bool, prompt: str) -> str needs { Rt } {
+pub fn choose_path(folders: bool, prompt: str) -> str needs { Rt } { choose(!folders, folders, prompt) }
+/// A file or a folder.
+pub fn choose_any(prompt: str) -> str needs { Rt } { choose(true, true, prompt) }
+fn choose(files: bool, folders: bool, prompt: str) -> str needs { Rt } {
     let p = Rt.o(Rt.cls(c"NSOpenPanel"), Rt.sel(c"openPanel"))
-    Rt.v_b(p, Rt.sel(c"setCanChooseFiles:"), !folders)
+    Rt.v_b(p, Rt.sel(c"setCanChooseFiles:"), files)
     Rt.v_b(p, Rt.sel(c"setCanChooseDirectories:"), folders)
     Rt.v_o(p, Rt.sel(c"setPrompt:"), ns(prompt))
     Rt.v_b(shared_app(), Rt.sel(c"activateIgnoringOtherApps:"), true)

@@ -331,3 +331,7 @@ double bl_solid(void *canvas, int row_bytes, int x, int y) { unsigned char *d = 
 int bl_notice(int (*f)(unsigned, void *, unsigned, void *), unsigned wire, void *tell, unsigned event, void *to) { return f(wire, tell, event, to); }
 int bl_hear_of(int (*f)(unsigned, const unsigned *, int), unsigned wire, const unsigned *list, int n) { return f(wire, list, n); }
 unsigned bl_word(const unsigned char *data, unsigned long at) { return data ? data[at] | data[at + 1] << 8 | data[at + 2] << 16 | (unsigned)data[at + 3] << 24 : 0; }
+
+// A view that takes every click inside it, whatever is drawn there.
+static void *takes_all(void *self, void *cmd, double x, double y) { return self; }
+void *bl_takes_all_address(void) { return (void *)takes_all; }
