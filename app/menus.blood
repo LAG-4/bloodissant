@@ -67,7 +67,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
     match title {
         x if x == AWAKE => fill_awake(a, m)
         x if x == SYSTEM => {
-            for s in readings(a.latest) { mac.menu_reading(m, s) }
+            for s in readings(a.latest, mark_of(a)) { mac.menu_reading(m, s) }
             a.trends.draw(m,a.latest.loads)
             mac.menu_line(m)
             add_sub(m,RANKS,t)
@@ -114,7 +114,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
                 n += 1
                 let sub = mac.menu(p.name)
                 add_end(sub, t, p.pid, p.started, p.name)
-                mac.menu_sub(mac.menu_item(m, "${p.name}  ${core.monitor.bytes(p.memory.to_f64(), ".")}", mac.NIL, "", false), sub)
+                mac.menu_sub(mac.menu_item(m, "${p.name}  ${core.monitor.bytes(p.memory.to_f64(), mark_of(a))}", mac.NIL, "", false), sub)
             }
         }
         x if x == APPS => {
