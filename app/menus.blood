@@ -67,7 +67,7 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
         x if x == AWAKE => fill_awake(a, m)
         x if x == SYSTEM => {
             for s in readings(a.latest) { mac.menu_reading(m, s) }
-            a.trends.draw(m)
+            a.trends.draw(m,a.latest.loads)
         }
         x if x == DEVICES => {
             let list = mac.usb()

@@ -23,7 +23,7 @@ fn measure(mut a: App) needs { mac.Mac } {
     a.latest = a.monitor.read(w)
     a.trends.record(a.latest)
     if a.open.ok() {
-        a.trends.draw(a.open)
+        a.trends.draw(a.open,a.latest.loads)
         let i: i64 = 0
         for s in readings(a.latest) {
             mac.menu_retitle(a.open, i, s)
@@ -48,8 +48,10 @@ fn readings(r: mac.Reading) -> Vec<str> {
     let battery = if r.battery is .Some(b) { "${b.percent}%${if b.charging { ", charging" } else if b.plugged { ", plugged in" } else { "" }}${if b.left is .Some(t) { ", $t left" } else { "" }} · ${b.cycles} cycles · ${core.monitor.percent(b.health / 100.0)} health" } else { "–" }
     [
         "CPU  ${share(r.cpu)}  ·  ${heat(r.temps.cpu)}"
+        if r.loads.is_empty() { "Core activity" } else { "${r.loads.len()} cores" }
         "GPU  ${share(r.gpu)}  ·  ${heat(r.temps.gpu)}"
         "Memory  $memory${if r.pressure >= 4 { "  ·  very low" } else if r.pressure >= 2 { "  ·  low" } else { "" }}"
+        if r.memory is .Some(m) { "Apps  ${core.monitor.bytes(m.app.to_f64(), ".")}  ·  Compressed  ${core.monitor.bytes(m.compressed.to_f64(), ".")}" } else { "Apps  –  ·  Compressed  –" }
         "Swap  ${core.monitor.bytes(r.swap.to_f64(), ".")}"
         "Network  ↓ ${speed(r.down)}  ↑ ${speed(r.up)}"
         "Disk  read ${speed(r.disk_read)}  write ${speed(r.disk_write)}"

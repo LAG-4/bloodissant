@@ -46,16 +46,17 @@ fn graph(menu: Obj, row: i64, h: core.monitor.History, scale: f64, tint: str, pa
     trace(h,scale,tint,false)
     Rt.v(image,Rt.sel(c"unlockFocus"))
     Rt.v_o(view,Rt.sel(c"setImage:"),image)
-    if paired { Rt.v_o(view,Rt.sel(c"setToolTip:"),ns(if row == 4 { "Blue shows downloads, orange shows uploads" } else { "Blue shows reads, orange shows writes" })) }
+    if paired { Rt.v_o(view,Rt.sel(c"setAccessibilityLabel:"),ns(if row == 6 { "Blue shows downloads, orange shows uploads" } else { "Blue shows reads, orange shows writes" })) }
 }
-pub fn Trends.draw(h: Trends, menu: Obj) needs { Rt, Draw } {
+pub fn Trends.draw(h: Trends, menu: Obj, loads: Vec<f64>) needs { Rt, Draw } {
+    core_bars(menu,loads)
     graph(menu,0,h.cpu,1.0,"blue",false)
-    graph(menu,1,h.gpu,1.0,"purple",false)
-    graph(menu,2,h.memory,1.0,"teal",false)
-    graph(menu,4,h.net,h.net.peak(),"blue",true)
-    graph(menu,5,h.disk,h.disk.peak(),"blue",true)
-    graph(menu,7,h.battery,1.0,"green",false)
-    graph(menu,8,h.watts,h.watts.peak(),"orange",false)
+    graph(menu,2,h.gpu,1.0,"purple",false)
+    graph(menu,3,h.memory,1.0,"teal",false)
+    graph(menu,6,h.net,h.net.peak(),"blue",true)
+    graph(menu,7,h.disk,h.disk.peak(),"blue",true)
+    graph(menu,9,h.battery,1.0,"green",false)
+    graph(menu,10,h.watts,h.watts.peak(),"orange",false)
 }
 
 pub fn menu_reading(m: Obj, words: str) needs { Rt, Draw } {
@@ -63,7 +64,8 @@ pub fn menu_reading(m: Obj, words: str) needs { Rt, Draw } {
     let p = page(470.0,NIL)
     Draw.frame(p.view,Rt.sel(c"setFrame:"),0.0,0.0,p.w,27.0)
     place(p,label(words,13.0,false,""),16.0,5.0,355.0,18.0)
-    place(p,new(c"NSImageView"),381.0,4.0,72.0,18.0)
+    let cores = count_items(m) == 2
+    place(p,new(c"NSImageView"),if cores { 137.0 } else { 381.0 },4.0,if cores { 316.0 } else { 72.0 },18.0)
     Rt.v_o(item,Rt.sel(c"setView:"),p.view)
 }
 fn meter_part(menu: Obj, row: i64, index: i64) -> Obj needs { Rt } {
@@ -74,5 +76,28 @@ fn meter_part(menu: Obj, row: i64, index: i64) -> Obj needs { Rt } {
 }
 pub fn menu_retitle(m: Obj, i: i64, words: str) needs { Rt } {
     let l = meter_part(m,i,0)
-    if l.ok() { Rt.v_o(l,Rt.sel(c"setStringValue:"),ns(words)); Rt.v_o(l,Rt.sel(c"setToolTip:"),ns(words)) }
+    if l.ok() { Rt.v_o(l,Rt.sel(c"setStringValue:"),ns(words)) }
+}
+
+fn core_bars(menu: Obj, loads: Vec<f64>) needs { Rt, Draw } {
+    let view = meter_part(menu,1,1)
+    if !view.ok() || loads.is_empty() { return }
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")),Rt.sel(c"initWithSize:"),316.0,18.0),Rt.sel(c"autorelease"))
+    Rt.v(image,Rt.sel(c"lockFocus"))
+    let step = 316.0 / loads.len().to_f64()
+    let width = std.f64.max(1.0,step-3.0)
+    let tip = ""
+    for i in 0..loads.len() {
+        let x = i.to_f64()*step
+        let value = loads[i]
+        if i > 0 { tip.push(if i%4 == 0 { "\n" } else { "   " }) }
+        tip.push("${i+1} · ${core.monitor.percent(value)}")
+        for (height,tint) in [(16.0f64,"card"),(std.f64.max(1.0,value*16.0),"blue")] {
+            Rt.v(color(tint),Rt.sel(c"setFill"))
+            Rt.v(Draw.round(Rt.cls(c"NSBezierPath"),Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"),x,1.0,width,height,2.0,2.0),Rt.sel(c"fill"))
+        }
+    }
+    Rt.v(image,Rt.sel(c"unlockFocus"))
+    Rt.v_o(view,Rt.sel(c"setImage:"),image)
+    Rt.v_o(view,Rt.sel(c"setAccessibilityLabel:"),ns(tip))
 }

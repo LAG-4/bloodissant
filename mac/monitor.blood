@@ -2,6 +2,9 @@
 namespace mac
 
 pub extern service Sys {
+    fn processors(host: u32, flavor: i32, mut cores: u32, mut address: u64, mut count: u32) -> i32 = "host_processor_info";
+    fn copy_ticks(@ptr mut to: [u32], from: u64, bytes: u64) -> u64 = "memcpy";
+    fn release_ticks(task: u32, address: u64, bytes: u64) -> i32 = "mach_vm_deallocate";
     fn host() -> u32 = "mach_host_self";
     fn task() -> u32 = "task_self_trap";
     fn stats(host: u32, flavor: i32, @ptr mut out: [u32], mut count: u32) -> i32 = "host_statistics64";
@@ -253,6 +256,7 @@ pub struct Battery { pub percent: i64, pub charging: bool, pub plugged: bool, pu
 /// One reading. `.None` means this Mac has no such sensor, or that a rate needs a second sample first.
 pub struct Reading {
     pub cpu: Option<f64> = .None
+    pub loads: Vec<f64> = []
     pub gpu: Option<f64> = .None
     pub memory: Option<core.monitor.Memory> = .None
     pub swap: u64 = 0
@@ -277,6 +281,7 @@ pub struct Monitor {
     total: u64
     base: core.stamp.Timebase
     at: u64 = 0
+    previous: Vec<core.monitor.Ticks> = []
     ticks: Option<core.monitor.Ticks> = .None
     gpu: u32 = 0
     gpu_before: Option<f64> = .None
@@ -446,8 +451,8 @@ pub fn Monitor.cpu_temp(mut m: Monitor) -> Option<f64> needs { Sys } {
 
 /// What to read. Anything left out costs nothing.
 @derive(Copy)
-pub struct Want { pub cpu: bool = false, pub gpu: bool = false, pub memory: bool = false, pub net: bool = false, pub io: bool = false, pub space: bool = false, pub battery: bool = false, pub temps: bool = false }
-pub const ALL: Want = Want { cpu: true, gpu: true, memory: true, net: true, io: true, space: true, battery: true, temps: true }
+pub struct Want { pub per_core: bool = false, pub cpu: bool = false, pub gpu: bool = false, pub memory: bool = false, pub net: bool = false, pub io: bool = false, pub space: bool = false, pub battery: bool = false, pub temps: bool = false }
+pub const ALL: Want = Want { per_core: true, cpu: true, gpu: true, memory: true, net: true, io: true, space: true, battery: true, temps: true }
 
 pub fn Monitor.read(mut m: Monitor, w: Want) -> Reading needs { Rt, Sys, Ev } {
     let now = clock(m.base)
@@ -459,6 +464,7 @@ pub fn Monitor.read(mut m: Monitor, w: Want) -> Reading needs { Rt, Sys, Ev } {
         cpu: if w.cpu { m.cpu(seconds > 0.0) } else { .None }, gpu: if w.gpu { m.gpu() } else { .None }
         battery: if w.battery { m.battery() } else { .None }, uptime: uptime()
     }
+    if w.per_core { out.loads = m.core_loads(seconds > 0.0) } else { m.previous = [] }
     if w.memory {
         out.memory = m.memory()
         out.swap = m.swap()
@@ -496,4 +502,30 @@ fn uptime() -> i64 needs { Sys, Rt } {
     let s: u64 = 0
     for k in 0..8 { s = s << 8 | boot[7 - k].to_u64() }
     Rt.f(Rt.o(Rt.cls(c"NSDate"), Rt.sel(c"date")), Rt.sel(c"timeIntervalSince1970")).to_i64() - s.to_i64()
+}
+
+/// The processor snapshot is Mach-owned. Copy only a complete set of tick counters.
+fn Monitor.core_loads(mut m: Monitor, fresh: bool) -> Vec<f64> needs { Sys } {
+    let n: u32 = 0
+    let address: u64 = 0
+    let words: u32 = 0
+    if Sys.processors(m.host,2,mut n,mut address,mut words) != 0 { m.previous = []; return [] }
+    let bytes = words.to_u64()*4
+    let ticks: Vec<u32> = []
+    if n > 0 && n <= 1024 && words == n*4 && address != 0 {
+        ticks = Vec.filled(words.to_u64(),0)
+        let _ = Sys.copy_ticks(mut ticks,address,bytes)
+    }
+    let _ = Sys.release_ticks(Sys.task(),address,bytes)
+    if ticks.is_empty() { m.previous = []; return [] }
+    let snapshot: Vec<core.monitor.Ticks> = []
+    let result: Vec<f64> = []
+    for i in 0..n.to_u64() {
+        let k = i*4
+        let t = core.monitor.Ticks { user: ticks[k], system: ticks[k+1], idle: ticks[k+2], nice: ticks[k+3] }
+        snapshot.push(t)
+        if fresh && m.previous.len() == n.to_u64() { result.push(t.usage(m.previous[i]) ?? 0.0) }
+    }
+    m.previous = move snapshot
+    result
 }
