@@ -128,6 +128,26 @@ test "a file that moved is followed, unless something else is there now" {
         assert v[1].path == "/old.txt" && v[1].title == "old.txt"
     }
 }
+fn long_id(k: u64) -> str { "00000000-0000-4000-8000-0000000000${k + 10}" }
+fn stored(s: Shelf) -> (Vec<Item>, Vec<str>) {
+    match read(.Some(s.write())) { .All { items, pins } => (items, pins), _ => ([], []) }
+}
+test "things in piles of piles all come back, however deep" {
+    let s = Shelf {}
+    assert s.add(note(long_id(0)))
+    for k in 1..7u64 {
+        assert s.drop_on([note(long_id(k))], long_id(0), long_id(k + 20))
+        s.unfold(long_id(k + 20))
+    }
+    s.pin(long_id(0))
+    let (items, pins) = stored(s)
+    let back = Shelf {}
+    back.restore(provide { Made } { sound(items, mut pins) }, pins, mut fresh("f"))
+    assert s.count() == 7 && back.count() == 7
+    assert back.kept().contains(long_id(0))
+    let (items, pins) = stored(back)
+    assert names(provide { Made } { sound(items, mut pins) }) == names(back.items)
+}
 test "a tile takes a file's new place, unless it changed meanwhile" {
     let s = Shelf {}
     let was = file("1", "/a/one.txt", "x")
