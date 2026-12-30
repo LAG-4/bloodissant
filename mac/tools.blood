@@ -40,6 +40,11 @@ pub fn open_url(s: str) needs { Rt } {
 const SKYLIGHT: std.ffi.CStr = c"/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight"
 /// `.None` when this macOS has no such switch.
 pub fn dark() -> Option<bool> needs { Dl } { if private_call(SKYLIGHT, c"SLSGetAppearanceThemeLegacy", 0, 0) is .Some(v) { .Some(v & 255 != 0) } else { .None } }
+/// Whether this app draws dark now, which the system's own switch only suggests.
+pub fn looks_dark() -> bool needs { Rt } {
+    let a = Rt.o(Rt.o(Rt.cls(c"NSApplication"), Rt.sel(c"sharedApplication")), Rt.sel(c"effectiveAppearance"))
+    text(Rt.o(a, Rt.sel(c"name"))).contains("Dark")
+}
 pub fn set_dark(on: bool) needs { Dl } { let _ = private_call(SKYLIGHT, c"SLSSetAppearanceThemeLegacy", if on { 1 } else { 0 }, 0) }
 pub fn screen_saver() needs { Rt } { let _ = Rt.b_o(workspace(), Rt.sel(c"openURL:"), file_url("/System/Library/CoreServices/ScreenSaverEngine.app")) }
 pub fn lock_screen() needs { Dl, Rt } {

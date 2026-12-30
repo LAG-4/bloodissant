@@ -371,7 +371,7 @@ fn dress(l: Obj, tint: str, dark: bool) needs { Rt, Draw } {
 pub fn Dial.open(mut d: Dial, target: Obj, all: Vec<Blade>, tint: str, x: f64, y: f64) needs { Ev, Rt, Draw, Win, Dl, Dials, Tool } {
     if !d.window.ok() { d.make(target) }
     let moves = !calm()
-    d.dark = d.look ?? (dark() ?? true)
+    d.dark = d.look ?? looks_dark()
     Rt.v_o(d.window, Rt.sel(c"setAppearance:"), Rt.o_o(Rt.cls(c"NSAppearance"), Rt.sel(c"appearanceNamed:"), ns(if d.dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })))
     d.tint = tint.clone()
     d.back = .None
@@ -539,7 +539,7 @@ pub fn Page.wheel(mut p: Page, all: Vec<Blade>, tint: str, chosen: Option<u64>, 
     Rt.attach(root, Rt.sel(c"bl-to"), p.target.raw, 0)
     Rt.attach(root, Rt.sel(c"bl-card"), 2, 0)
     Rt.v_o(frame, Rt.sel(c"addSubview:"), root)
-    let d = Dial { root, tint: tint.clone(), back: back.clone(), still: true, dark: dark() ?? true }
+    let d = Dial { root, tint: tint.clone(), back: back.clone(), still: true, dark: looks_dark() }
     d.lay_disc()
     // Only this window is behind it.
     Rt.v_i(d.disc, Rt.sel(c"setBlendingMode:"), 1)

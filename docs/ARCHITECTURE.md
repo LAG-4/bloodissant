@@ -5,14 +5,16 @@
 | `core` | Every decision, as plain functions over plain values. No host access, so it can be tested without a Mac session. |
 | `mac` | Raw bindings to the Objective-C runtime, AppKit and other system frameworks. The only package that calls C. |
 | `app` | The program. |
+| `tune` | A small library that Apple's own `perl` loads to ask what is playing. |
 | `parity` | Replays the cases printed by `oracle/` and reports differences from Vorssaint. |
 | `bench` | Times the port beside Vorssaint's own code. |
 
 Objective-C methods are bound as typed entries over `objc_msgSend`, one per signature. Classes that AppKit calls
 back into are created at run time, and their methods are Blood functions marked `@c_fn`.
 
-One small C file, `mac/call.c`, covers what the bindings can't express: calling a function found at run time, writing an
-untyped CoreAudio property, and wrapping a block.
+Three small C files cover what the bindings can't express. `mac/call.c` calls functions found at run time, writes an
+untyped CoreAudio property and wraps blocks. `mac/outside.c` runs other programs and fetches from the web.
+`tune/wait.c` waits for the system's answer about what is playing.
 
 Blood's own `objc` package can't be used as a downloaded dependency in 0.0.23: the checker refuses
 `std.Unsafe` in external packages. That is why `mac` is a local package.
@@ -29,6 +31,15 @@ sends its result back as a message. Submenus are filled when they open, so openi
 
 The tools, copied text, snippets and the command bar share one panel. Each only lists what it offers: a title, a picture
 and a message. Choosing a row closes the panel and sends its message like a menu choice.
+
+## Radial menu
+
+The input thread keeps the mouse button that opens a wheel and tells the main thread, which draws it and follows the
+pointer once a frame while it is open. Nothing runs while it is closed. The settings page draws the same wheel, so what
+you arrange is what you get.
+
+macOS tells only Apple's own programs what is playing. As in Vorssaint, `/usr/bin/perl` loads a small library that asks
+and prints one line. That happens only when an open wheel shows the song.
 
 ## Clicks that mean something else
 

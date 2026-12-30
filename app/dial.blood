@@ -177,7 +177,8 @@ fn close_dial(mut a: App) needs { mac.Mac } {
 }
 /// Opens a wheel, or closes it when it is the one that is open.
 fn toggle_dial(mut a: App, k: u64, keys: bool, button: i64) needs { mac.Mac } {
-    if k >= a.dial.wheels.len() { return }
+    // Wiping the keyboard and trackpad must not open anything.
+    if k >= a.dial.wheels.len() || a.wiping { return }
     let w = a.dial.wheels[k].clone()
     let same = false
     if a.dial.s is .Some(s) { same = s.wheel.id == w.id }

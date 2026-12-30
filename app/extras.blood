@@ -20,6 +20,7 @@ fn wipe(mut a: App) needs { mac.Mac } {
         let _ = mac.ask_trust()
         return
     }
+    close_dial(mut a)
     a.wiping = true
     sync_input(mut a)
     let holds = if a.input is .Some(i) { !i.broken() } else { false }

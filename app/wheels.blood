@@ -69,7 +69,7 @@ fn fill_wheels(mut p: mac.Page, a: App) needs { mac.Mac } {
     p.heading("Look")
     p.row("Name", [mac.entry(t, "wheel|name", w.name, "General", 220.0)], false)
     let colors: Vec<(str, str, str, bool)> = []
-    for (id, title) in core.radial.COLORS { colors.push(("wheel|color|$id", core.radial.shade(id, mac.dark() ?? true), title.clone(), w.color == id)) }
+    for (id, title) in core.radial.COLORS { colors.push(("wheel|color|$id", core.radial.shade(id, mac.looks_dark()), title.clone(), w.color == id)) }
     p.row("Color", [mac.swatches(t, colors)], false)
     p.heading("Opened by")
     let keys = core.shortcut.parse(w.shortcut)

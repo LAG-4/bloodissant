@@ -2,10 +2,10 @@
 
 A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS menu bar toolkit to the
 [Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: the app contains no Swift
-or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
+or Objective-C, and only [three small C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 61 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 62 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -43,7 +43,7 @@ first, or both apps will change the same events.
 
 The tools open under one shortcut:
 
-<img src="docs/images/tools.png" width="480" alt="A panel of twelve tools">
+<img src="docs/images/tools.png" width="480" alt="A panel of tools">
 
 Everything is set in one window:
 
@@ -72,6 +72,16 @@ Hold ⌘⇥, type to search, let go to switch.
 Rest the pointer on an app's icon. Click a window to go there, close or minimize it, drag it somewhere else, or pin the panel.
 
 ![An app's windows over its Dock icon](docs/images/previews.png)
+
+### Open a wheel of actions
+
+Press a shortcut, a mouse button or tap with four fingers, then point. Fill each wheel with apps, links, layouts, media keys and more wheels.
+
+| Dark | Light |
+|---|---|
+| ![A wheel of actions](docs/images/radial-dark.png) | ![The same wheel in light mode](docs/images/radial-light.png) |
+
+<img src="docs/images/radial-settings.png" width="600" alt="Arranging a wheel in settings">
 
 ## Build
 

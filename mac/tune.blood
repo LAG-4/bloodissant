@@ -90,7 +90,7 @@ pub fn TuneCard.show(mut c: TuneCard, target: Obj, p: core.playing.Playing, midd
         c.window = w
         c.glass = glass
     }
-    let dim = look ?? (dark() ?? true)
+    let dim = look ?? looks_dark()
     Rt.v_o(c.window, Rt.sel(c"setAppearance:"), Rt.o_o(Rt.cls(c"NSAppearance"), Rt.sel(c"appearanceNamed:"), ns(if dim { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })))
     Rt.v_o(Rt.o(c.glass, Rt.sel(c"layer")), Rt.sel(c"setBorderColor:"), paint(if dim { "#FFFFFF24" } else { "#00000024" }))
     let name = player_name(p)

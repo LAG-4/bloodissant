@@ -31,6 +31,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Window switcher: what is listed, its order, where the mark goes, keys, the panel's sizes | 200,000 cases | 0 |
 | Previews over the Dock: where the panel goes, its size, when it stays, drops, icons to processes | 200,000 cases | 0 |
 | Scratchpad: tabs, keeping times, marks, tick boxes, lists that go on, lines that move | 200,000 cases | 0 |
+| Radial menu: which action the pointer means, keys, saved wheels, what is playing and in which app | 200,000 cases | 0 |
 
 Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
 
