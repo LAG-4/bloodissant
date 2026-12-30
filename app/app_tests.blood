@@ -125,3 +125,14 @@ test "another page or filter doesn't lose a wallpaper on its way" { provide { ma
     assert !busy
     assert next == turn + 1
 } }
+test "what was typed is not kept with what was used" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.text(USAGE)
+    mac.save_text(USAGE, "{\"quick|go|ID2|old words\":{\"count\":1,\"lastUsed\":1}}")
+    count_use("quick|go|ID1|my words")
+    count_use("open|https://example.com/path")
+    count_use("open|emoji")
+    let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
+    if was is .Some(s) { mac.save_text(USAGE, s) } else { mac.drop_key(USAGE) }
+    assert used.len() == 2
+    assert used.contains("quick|go|ID1|") && used.contains("open|emoji")
+} }

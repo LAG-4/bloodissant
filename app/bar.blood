@@ -15,12 +15,26 @@ fn gather(mut a: App) needs { mac.Mac } {
     if a.pages.is_empty() { send(a, "pages") }
     if a.trusted || mac.trusted() { send(a, "menus|${mac.front_app()}") }
 }
-/// Counts things that are done, not answers, files or copied text.
+/// What a command is counted as: things that are done, not answers, files or copied text, and nothing that was typed. "" isn't counted.
+fn usage_key(command: str) -> str {
+    let f = command.split("|")
+    match f[0] {
+        "launch" | "layout" | "awake" | "mic" | "scan" | "color" | "shot" | "history" | "snippets" | "sound" | "dark" | "lock" | "display" | "settings" | "insert" => command.clone()
+        "open" => if command == "open|emoji" || command.starts_with("open|x-apple.systempreferences:") { command.clone() } else { "" }
+        // The link itself, without the text for it.
+        "quick" => if f.len() > 2 { "quick|${f[1]}|${f[2]}|" } else { "" }
+        _ => ""
+    }
+}
 fn count_use(command: str) needs { mac.Mac } {
-    let kind = command.split("|")[0]
-    if !(kind == "launch" || kind == "layout" || kind == "awake" || kind == "mic" || kind == "scan" || kind == "color" || kind == "shot" || kind == "history" || kind == "snippets" || kind == "sound" || kind == "dark" || kind == "lock" || kind == "display" || kind == "settings" || kind == "open" || kind == "quick" || kind == "insert") { return }
+    let key = usage_key(command)
+    if key == "" { return }
     let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
-    core.usage.add(mut used, command, mac.now())
+    // Earlier versions kept typed text here.
+    let old: Vec<str> = []
+    for (k, _) in used.entries() { if usage_key(k) != k { old.push(k.clone()) } }
+    for k in old { let _ = used.remove(k) }
+    core.usage.add(mut used, key, mac.now())
     mac.save_text(USAGE, core.usage.write(used))
 }
 
