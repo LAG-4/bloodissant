@@ -213,3 +213,21 @@ test "a new search takes away what went wrong with the last one" { provide { mac
     assert had && gone
     assert list
 } }
+test "what a search found follows what is installed" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 1
+    let seen: Vec<core.brew.Package> = [core.brew.Package { cask: false, name: "tool", title: "tool", count: 7, rank: 3 }]
+    let here: Vec<core.brew.Package> = [core.brew.Package { cask: false, name: "tool", title: "tool", here: "1.0" }]
+    let news: Vec<core.brew.Newer> = [core.brew.Newer { id: "formula:tool", next: "2.0", here: "1.0", pinned: false }]
+    let _ = brew_done(mut a, "brew|found|1|${std.json.encode(seen)}")
+    let _ = brew_done(mut a, "brew|listed|${std.json.encode(here)}")
+    let put = a.brew.found[0].clone()
+    let _ = brew_done(mut a, "brew|news|${std.json.encode(news)}")
+    let next = a.brew.found[0].next.clone()
+    let _ = brew_done(mut a, "brew|listed|[]")
+    let gone = a.brew.found[0].clone()
+    drop_bare(move a)
+    assert put.here == "1.0" && put.count == 7 && put.rank == 3
+    assert next == "2.0"
+    assert gone.here == "" && gone.next == "" && gone.count == 7
+} }

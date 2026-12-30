@@ -284,23 +284,19 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
         "listed" => {
             let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(rest)
             a.brew.all = read ?? []
+            core.brew.match_up(mut a.brew.found, a.brew.all)
             a.brew.loading = false
         }
         "news" => {
             let read: Option<Vec<core.brew.Newer>> = try std.json.decode<Vec<core.brew.Newer>>(rest)
             core.brew.mark(mut a.brew.all, read ?? [])
+            core.brew.match_up(mut a.brew.found, a.brew.all)
             a.brew.checking = false
         }
         "found" => if number(first).to_u64() == a.brew.turn {
             let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(after)
             let l = read ?? []
-            // What is here already says more about itself.
-            for i in 0..l.len() { for k in a.brew.all { if k.name == l[i].name && k.cask == l[i].cask {
-                let q = k.clone()
-                q.count = l[i].count
-                q.rank = l[i].rank
-                l[i] = q
-            } } }
+            core.brew.match_up(mut l, a.brew.all)
             a.brew.found = l
             a.brew.seeking = false
         }

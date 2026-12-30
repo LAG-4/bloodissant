@@ -282,6 +282,24 @@ pub fn mark(mut all: Vec<Package>, news: Vec<Newer>) {
         }
     }
 }
+/// Brings what a search found in line with what is installed, which says more about itself.
+pub fn match_up(mut found: Vec<Package>, all: Vec<Package>) {
+    let by: Map<str, u64> = Map.new()
+    for i in 0..all.len() { by.insert(all[i].id(), i) }
+    for i in 0..found.len() {
+        if by.get_cloned(found[i].id()) is .Some(n) {
+            let q = all[n].clone()
+            q.count = found[i].count
+            q.rank = found[i].rank
+            found[i] = q
+        } else {
+            found[i].here = ""
+            found[i].next = ""
+            found[i].pinned = false
+            found[i].asked = .None
+        }
+    }
+}
 /// The names a search printed, with what is already here filled in.
 pub fn found(output: str, cask: bool, all: Vec<Package>) -> Vec<Package> {
     let out: Vec<Package> = []
