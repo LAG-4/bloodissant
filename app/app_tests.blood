@@ -231,3 +231,18 @@ test "what a search found follows what is installed" { provide { mac.Mac, Hooks 
     assert next == "2.0"
     assert gone.here == "" && gone.next == "" && gone.count == 7
 } }
+test "looking at the last recording leaves the countdown alone" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    // Nothing is there, so nothing opens.
+    a.rec.last = "/nowhere/take.mov"
+    a.rec.pending = mac.ns("a chosen window")
+    act(mut a, "record|show")
+    let shown = a.rec.pending.ok()
+    act(mut a, "record|convert")
+    let converted = a.rec.pending.ok()
+    act(mut a, "record|toggle")
+    let left = a.rec.pending.ok()
+    drop_bare(move a)
+    assert shown && converted
+    assert !left
+} }
