@@ -1,0 +1,93 @@
+/// The radial menu, against Vorssaint's own answers. How macOS reads each link comes with the cases.
+namespace parity
+
+layer Read(urls: view Map<str, str>): core.radial.Web {
+    fn host(url: str) -> Option<str> { if urls.lookup(url) is .Some(s) { if s.starts_with("1h") { .Some(dial_text(s[2..s.len()])) } else { .None } } else { .None } }
+    fn opens(url: str) -> bool { if urls.lookup(url) is .Some(s) { s.starts_with("1") } else { false } }
+}
+/// Text in the cases is written as hex, "-" for nothing.
+fn dial_text(s: str) -> str { if s == "-" { "" } else { unhex("x$s") } }
+fn dial_hex(s: str) -> str { if s == "" { "-" } else { hexed(s)[1..].clone() } }
+fn id_name(id: str) -> str { if id.starts_with("F") { "new" } else { id[0..1].clone() } }
+fn item_name(i: core.radial.Item) -> str {
+    let kids = ""
+    for c in i.children { kids.push(item_name(c)) }
+    "(${id_name(i.id)} ${i.kind.id()} ${dial_hex(i.name)} ${dial_hex(i.symbol)} ${dial_hex(i.payload)} 0 $kids)"
+}
+fn wheel_name(w: core.radial.Wheel) -> str {
+    let items = ""
+    for i in w.items { items.push(item_name(i)) }
+    "{${id_name(w.id)} ${dial_hex(w.name)} ${w.color} ${if w.shortcut == "" { "-" } else { w.shortcut }} ${w.button} ${if w.preset == "" { "-" } else { w.preset }} ${w.tap} $items}"
+}
+/// The same slice, with its place equal to the fifteenth digit.
+fn slice_near(a: str, b: str) -> bool {
+    let (x, y) = (a.split(" "), b.split(" "))
+    x[0] == y[0] && std.f64.abs(fl(x[1]) - fl(y[1])) < 0.000000000000001 && std.f64.abs(fl(x[2]) - fl(y[2])) < 0.000000000000001
+}
+pub fn radial(all: str) -> u64 needs { std.sys.Stdio } {
+    let urls: Map<str, str> = Map.new()
+    for l in all.split("\n") { if l.starts_with("url\t") {
+        let f = l.split("\t")
+        urls.insert(dial_text(f[1]), "${f[2]}${f[3]}")
+    } }
+    let fresh: Vec<str> = []
+    for k in 0u64..600 { fresh.push("F0000000-0000-4000-8000-${100000000000 + k}") }
+    let bad: u64 = 0
+    let n: u64 = 0
+    for l in all.split("\n") {
+        if l == "" || l.starts_with("url\t") { continue }
+        let f = l.split("\t")
+        n += 1
+        let (mine, theirs) = provide { Read(urls) } { radial_case(f, fresh) }
+        if mine != theirs && !(f[0] == "slice" && slice_near(mine, theirs)) {
+            bad += 1
+            if bad < 6 { std.sys.Stdio.eprintln("$l\n   here $mine\n  there $theirs") }
+        }
+    }
+    std.sys.Stdio.eprintln("radial: $n cases, $bad differ")
+    bad
+}
+fn radial_case(f: Vec<str>, fresh: Vec<str>) -> (str, str) needs { core.radial.Web } {
+    match f[0] {
+        "wheels" => {
+            let old: Option<str> = if f[2] == "2d" { .None } else { .Some(dial_text(f[2])) }
+            let keys: Option<str> = if f[3] == "-" { .None } else { .Some(if f[3] == "~" { "" } else { f[3].clone() }) }
+            let button: Option<str> = if f[4] == "-" { .None } else { .Some(f[4].clone()) }
+            let list = core.radial.read(dial_text(f[1]), old, keys, button, fresh)
+            let (names, trust, opens, music) = ("", "", "", "")
+            for w in list {
+                names.push(wheel_name(w))
+                trust.push(bit(core.radial.needs_trust(w.items)))
+                opens.push(bit(w.opens()))
+                music.push(bit(core.radial.asks_music(w.items)))
+            }
+            // What was written reads back the same.
+            let (kept, again) = ("", "")
+            for w in core.radial.clean_all(list) { kept.push(wheel_name(w)) }
+            for w in core.radial.read(core.radial.write(list), .None, .None, .None, fresh) { again.push(wheel_name(w)) }
+            ("$names$trust$opens$music${if again == kept || f[5] != names { "" } else { " AGAIN $again" }}", "${f[5]}${f[6]}")
+        }
+        "link" => (if core.radial.link(dial_text(f[1])) is .Some(s) { dial_hex(s) } else { "none" }, f[2].clone())
+        "slice" => {
+            let n = number(f[3]).to_u64()
+            let (x, y) = core.radial.spot(number(f[4]).to_u64(), n)
+            ("${if core.radial.slice(fl(f[1]), fl(f[2]), n) is .Some(k) { "$k" } else { "none" }} $x $y", "${f[5]} ${f[6]} ${f[7]}")
+        }
+        "open" => {
+            let m = core.radial.mode(f[1])
+            let holds = core.radial.holds(m, f[2] == "true" && f[4] == "true", f[3] == "true")
+            let i = core.radial.Item { kind: .File, payload: "/x" }
+            let s = core.radial.session(core.radial.Wheel {}, [i.clone()], m, true, (0.0, 0.0), (0.0, 0.0))
+            if f[5] == "true" { s.at = .Some(0) }
+            ("$holds ${match s.release(0.0, 0.0) { .Run { .. } => "select", .Close => "dismiss", _ => "stayOpen" }}", "${f[6]} ${f[7]}")
+        }
+        "assign" => {
+            let list: Vec<core.radial.Wheel> = []
+            for b in f[1].split(",") { list.push(core.radial.Wheel { id: "${list.len()}", button: b.clone() }) }
+            let out: Vec<str> = []
+            for w in core.radial.assign(list, f[3], f[2]) { out.push(w.button.clone()) }
+            (std.text.join(out, ","), f[4].clone())
+        }
+        _ => ("?", "")
+    }
+}

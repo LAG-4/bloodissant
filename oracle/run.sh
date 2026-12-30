@@ -56,6 +56,8 @@ swiftc -O oracle/switcher/main.swift build/oracle/switcher.swift build/oracle/sw
 switcher=$!
 swiftc -O oracle/previews/main.swift "$src"/DockPreview/DockPreviewSupport.swift "$src"/DockClick/DockClickSupport.swift -o build/oracle/previews &
 previews=$!
+swiftc -O oracle/radial/main.swift build/oracle/radial.swift "$src"/RadialMenu/RadialMenuSupport.swift -o build/oracle/radial &
+radial=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -79,9 +81,10 @@ wait $media
 wait $notes
 wait $switcher
 wait $previews
+wait $radial
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes switcher previews; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes switcher previews radial; do
     # The update rules are worked out for a home folder called /Users/x.
     CFFIXED_USER_HOME=/Users/x build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1

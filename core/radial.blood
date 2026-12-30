@@ -1,0 +1,597 @@
+/// The radial menu: wheels of actions, what may be on them, which slice the pointer means, and what a session does.
+/// Wheels are stored the way Vorssaint stores its own, so either app can read the other's.
+namespace core.radial
+
+/// macOS's own reading of a link.
+pub service Web {
+    /// The host of a link that has one.
+    fn host(url: str) -> Option<str>;
+    fn opens(url: str) -> bool;
+}
+
+@derive(Copy, Eq)
+pub enum Kind { App, File, Url, Shortcut, Tool, Toggle, Layout, Media, Wheel }
+const KINDS: [(str, Kind); 9] = [("app", Kind.App), ("file", Kind.File), ("url", Kind.Url), ("shortcut", Kind.Shortcut), ("tool", Kind.Tool), ("quickToggle", Kind.Toggle), ("windowLayout", Kind.Layout), ("media", Kind.Media), ("submenu", Kind.Wheel)]
+pub fn kind_of(s: str) -> Option<Kind> {
+    for (name, k) in KINDS { if name == s { return .Some(k) } }
+    .None
+}
+pub fn Kind.id(k: Kind) -> str {
+    for (name, x) in KINDS { if x == k { return name.clone() } }
+    ""
+}
+
+/// One action. `payload` is a path, a link, a shortcut, or the name of a tool, toggle, layout or media key. `icon` is a small
+/// picture in Base64.
+@derive(Eq)
+pub struct Item { pub id: str = "", pub kind: Kind = .App, pub name: str = "", pub symbol: str = "", pub payload: str = "", pub icon: str = "", pub children: Vec<Item> = [] }
+@derive(Eq)
+pub struct Wheel { pub id: str = "", pub name: str = "", pub color: str = "accent", pub shortcut: str = "", pub button: str = "off", pub items: Vec<Item> = [], pub preset: str = "", pub tap: bool = false }
+
+/// Slices on one wheel, and wheels inside each other.
+pub const MOST: u64 = 12
+const DEEP: u64 = 2
+const NAME: u64 = 60
+/// The largest picture kept with an action, in bytes.
+pub const ICON: u64 = 65536
+pub const FIRST: str = "control+option+command:49"
+
+pub const COLORS: [(str, str); 12] = [("accent", "Accent"), ("blue", "Blue"), ("purple", "Purple"), ("pink", "Pink"), ("red", "Red"), ("orange", "Orange"), ("yellow", "Yellow"), ("green", "Green"), ("mint", "Mint"), ("cyan", "Cyan"), ("indigo", "Indigo"), ("graphite", "Graphite")]
+fn is_color(s: str) -> bool {
+    for (id, _) in COLORS { if id == s { return true } }
+    false
+}
+/// A deeper shade on a light screen, where the system's own would be too pale.
+pub fn shade(color: str, dark: bool) -> str {
+    if dark { return match color { "graphite" => "#A6A6A6", _ => color.clone() } }
+    match color { "blue" => "#007AFF", "purple" => "#9433D9", "pink" => "#E02973", "red" => "#D92E2E", "orange" => "#F27300", "yellow" => "#D9A600", "green" => "#2EA640", "mint" => "#00AD99", "cyan" => "#26A6D9", "indigo" => "#5959D9", "graphite" => "#666666", _ => color.clone() }
+}
+
+/// A tool of this app: its stored name, title, symbol, and the command that runs it. One without a command isn't here yet.
+pub const TOOLS: [(str, str, str, str); 15] = [
+    ("screenshot", "Picture of an area", "camera.viewfinder", "shot|-i|copy"), ("screenRecorder", "Screen recorder", "record.circle", ""), ("colorPicker", "Pick a color", "eyedropper", "color")
+    ("screenOCR", "Copy text from the screen", "text.viewfinder", "scan"), ("micMute", "Mute microphones", "mic.slash", "mic"), ("clipboardHistory", "Clipboard history", "doc.on.clipboard", "history")
+    ("quickLauncher", "Tools", "square.grid.2x2", "tools"), ("cameraPreview", "Camera", "web.camera", "camera"), ("scratchpad", "Scratchpad", "note.text", "pad"), ("shelf", "Shelf", "tray.full", "")
+    ("cleaner", "Clean up", "sparkles", "room|Clean up"), ("uninstaller", "Remove apps", "trash.square", "room|Remove apps"), ("appUpdates", "App updates", "arrow.down.app", "room|App updates"), ("cleaningMode", "Clean the keyboard", "keyboard", "wipe"), ("keepAwake", "Keep awake", "cup.and.saucer", "awake|toggle")
+]
+pub const TOGGLES: [(str, str, str, str); 9] = [
+    ("darkMode", "Dark mode", "moon.fill", "dark"), ("emptyTrash", "Empty the Trash", "trash", "trash"), ("quitAllApps", "Quit all apps", "xmark.app", "quitall|all"), ("ejectDisks", "Eject disks", "eject.fill", "eject")
+    ("hiddenFiles", "Hidden files", "eye", "flick|AppleShowAllFiles|0"), ("desktopIcons", "Desktop icons", "desktopcomputer", "flick|CreateDesktop|1"), ("lockScreen", "Lock the screen", "lock.fill", "lock"), ("displayOff", "Turn the display off", "display", "display"), ("screenSaver", "Screen saver", "sparkles.tv", "saver")
+]
+/// The media keys as a keyboard sends them; the last one shows what is playing.
+pub const KEYS: [(str, str, str, i64); 4] = [("playPause", "Play or pause", "playpause.fill", 16), ("previousTrack", "Previous track", "backward.fill", 20), ("nextTrack", "Next track", "forward.fill", 19), ("nowPlaying", "Now playing", "music.note", 0)]
+
+fn listed(list: [(str, str, str, str)], id: str) -> Option<(str, str, str)> {
+    for (name, title, symbol, command) in list { if name == id { return .Some((title.clone(), symbol.clone(), command.clone())) } }
+    .None
+}
+pub fn media(id: str) -> Option<(str, str, i64)> {
+    for (name, title, symbol, key) in KEYS { if name == id { return .Some((title.clone(), symbol.clone(), key)) } }
+    .None
+}
+fn layout(id: str) -> Option<str> {
+    for a in core.layout.actions() { if a.id == id { return .Some(a.title.clone()) } }
+    .None
+}
+/// What runs a tool or a toggle, "" when nothing here does.
+pub fn Item.command(i: Item) -> str {
+    match i.kind { .Tool => if listed(TOOLS, i.payload) is .Some((_, _, c)) { c } else { "" }, .Toggle => if listed(TOGGLES, i.payload) is .Some((_, _, c)) { c } else { "" }, _ => "" }
+}
+/// The name shown. Files and apps are named by macOS, so theirs is "" here.
+pub fn Item.title(i: Item) -> str needs { Web } {
+    if i.name != "" { return i.name.clone() }
+    match i.kind {
+        .App | .File => ""
+        .Url => Web.host(link(i.payload) ?? i.payload) ?? i.payload
+        .Shortcut => if core.shortcut.parse(i.payload) is .Some(s) { s.title() } else { "Shortcut" }
+        .Tool => if listed(TOOLS, i.payload) is .Some((t, _, _)) { t } else { "Tool" }
+        .Toggle => if listed(TOGGLES, i.payload) is .Some((t, _, _)) { t } else { "Quick toggle" }
+        .Layout => layout(i.payload) ?? "Window layout"
+        .Media => if media(i.payload) is .Some((t, _, _)) { t } else { "Media" }
+        .Wheel => "More"
+    }
+}
+/// The symbol shown when neither the person nor the target has a picture.
+pub fn Item.sign(i: Item) -> str {
+    if i.symbol != "" { return i.symbol.clone() }
+    match i.kind {
+        .App => "app", .File => "folder", .Url => "link", .Shortcut => "command", .Wheel => "ellipsis.circle", .Layout => layout_sign(i.payload)
+        .Tool => if listed(TOOLS, i.payload) is .Some((_, s, _)) { s } else { "wrench.and.screwdriver" }
+        .Toggle => if listed(TOGGLES, i.payload) is .Some((_, s, _)) { s } else { "togglepower" }
+        .Media => if media(i.payload) is .Some((_, s, _)) { s } else { "playpause.fill" }
+    }
+}
+fn layout_sign(id: str) -> str {
+    match id {
+        "leftHalf" => "rectangle.lefthalf.inset.filled"
+        "rightHalf" => "rectangle.righthalf.inset.filled"
+        "leftThird" => "rectangle.leftthird.inset.filled"
+        "rightThird" => "rectangle.rightthird.inset.filled"
+        "topHalf" => "rectangle.tophalf.filled"
+        "bottomHalf" => "rectangle.bottomhalf.filled"
+        "centerHalf" | "centerThird" => "rectangle.center.inset.filled"
+        "leftTwoThirds" => "rectangle.leadinghalf.filled"
+        "rightTwoThirds" => "rectangle.trailinghalf.filled"
+        "leftQuarter" => "rectangle.portrait.leftthird.inset.filled"
+        "leftMiddleQuarter" => "rectangle.portrait.lefthalf.inset.filled"
+        "rightMiddleQuarter" => "rectangle.portrait.righthalf.inset.filled"
+        "rightQuarter" => "rectangle.portrait.rightthird.inset.filled"
+        "centerTwoThirds" => "rectangle.center.inset.filled"
+        "topThird" => "rectangle.portrait.topthird.inset.filled"
+        "middleThird" => "rectangle.portrait.center.inset.filled"
+        "bottomThird" => "rectangle.portrait.bottomthird.inset.filled"
+        "topTwoThirds" => "rectangle.portrait.tophalf.inset.filled"
+        "bottomTwoThirds" => "rectangle.portrait.bottomhalf.inset.filled"
+        "topQuarter" => "rectangle.topthird.inset.filled"
+        "upperMiddleQuarter" => "rectangle.tophalf.inset.filled"
+        "lowerMiddleQuarter" => "rectangle.bottomhalf.inset.filled"
+        "bottomQuarter" => "rectangle.bottomthird.inset.filled"
+        "topLeftSixth" | "topLeft" => "arrow.up.left"
+        "topCenterSixth" => "arrow.up"
+        "topRightSixth" | "topRight" => "arrow.up.right"
+        "bottomLeftSixth" | "bottomLeft" => "arrow.down.left"
+        "bottomCenterSixth" => "arrow.down"
+        "bottomRightSixth" | "bottomRight" => "arrow.down.right"
+        "maximize" => "arrow.up.left.and.arrow.down.right"
+        "marginMaximize" => "rectangle.inset.filled"
+        "fullScreen" => "rectangle.fill"
+        "center" => "scope"
+        "previousDisplay" => "arrow.left.to.line"
+        "nextDisplay" => "arrow.right.to.line"
+        "restore" => "arrow.uturn.backward"
+        _ => "rectangle.split.2x1"
+    }
+}
+
+fn bare(s: str) -> str { core.scan.bare(s) }
+fn start(s: str, n: u64) -> str {
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < s.len() && k < n {
+        at = std.text.next_grapheme(s, at)
+        k += 1
+    }
+    s[0..at].clone()
+}
+
+/// A link that can be opened. "example.com/page" is taken to mean https; anything with a scheme of its own stays as typed.
+pub fn link(raw: str) -> Option<str> needs { Web } {
+    let s = bare(raw)
+    if s == "" || s.contains(" ") { return .None }
+    if has_scheme(s) {
+        if !Web.opens(s) { return .None }
+        let low = std.text.lower(s)
+        if (low.starts_with("http:") || low.starts_with("https:")) && Web.host(s).is_none() { return .None }
+        return .Some(s)
+    }
+    let whole = "https://$s"
+    if Web.opens(whole) && Web.host(whole).is_some() { .Some(whole) } else { .None }
+}
+/// "tel:5551234" has a scheme, "example.com:8080" a port.
+fn has_scheme(s: str) -> bool {
+    if s.contains("://") { return true }
+    let before = ""
+    let first = true
+    let after: Option<std.text.Char> = .None
+    let met = false
+    for c in s.chars() {
+        if met {
+            after = .Some(c)
+            break
+        }
+        if first && !std.text.is_alphabetic(c) { return false }
+        first = false
+        if c == ':' {
+            met = true
+            continue
+        }
+        if !(std.text.is_alphanumeric(c) || c == '+' || c == '-' || c == '.') { return false }
+        before.push_char(c)
+    }
+    if after is .Some(c) { !(std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c)) || !(before.contains(".") || std.text.lower(before) == "localhost") } else { false }
+}
+
+/// A mouse button's stored name, and back. 0 is none.
+pub fn button_of(s: str) -> i64 {
+    match s {
+        "back" => 3
+        "forward" => 4
+        _ => {
+            if !s.starts_with("button:") { return 0 }
+            let n: Option<i64> = try std.num.parse_i64(s[7..s.len()])
+            if n is .Some(v) { if v >= 3 && v <= 31 { return v } }
+            0
+        }
+    }
+}
+pub fn button_id(n: i64) -> str { match n { 3 => "back", 4 => "forward", _ => if n >= 5 && n <= 31 { "button:$n" } else { "off" } } }
+
+pub fn Item.valid(i: Item) -> bool needs { Web } {
+    match i.kind {
+        .App | .File => i.payload != ""
+        .Url => link(i.payload).is_some()
+        .Shortcut => core.shortcut.parse(i.payload).is_some()
+        .Tool => listed(TOOLS, i.payload).is_some()
+        .Toggle => listed(TOGGLES, i.payload).is_some()
+        .Layout => layout(i.payload).is_some()
+        .Media => media(i.payload).is_some()
+        .Wheel => true
+    }
+}
+/// Leaves out what can't run, and more than a wheel holds.
+pub fn clean(all: Vec<Item>, depth: u64) -> Vec<Item> needs { Web } {
+    let out: Vec<Item> = []
+    if depth >= DEEP { return out }
+    let seen: Set<str> = Set.new()
+    for x in all {
+        if out.len() >= MOST || seen.contains(x.id) { continue }
+        seen.insert(x.id.clone())
+        let i = x.clone()
+        i.name = start(bare(i.name), NAME)
+        i.payload = bare(i.payload)
+        if !i.valid() { continue }
+        if i.kind == .Url { i.payload = link(i.payload) ?? "" }
+        if i.icon.len() / 4 * 3 > ICON + 2 { i.icon = "" }
+        if i.kind == .Wheel {
+            if depth + 1 >= DEEP { continue }
+            i.children = clean(i.children, depth + 1)
+        } else { i.children = [] }
+        out.push(i)
+    }
+    out
+}
+pub fn clean_all(all: Vec<Wheel>) -> Vec<Wheel> needs { Web } {
+    let out: Vec<Wheel> = []
+    let seen: Set<str> = Set.new()
+    let buttons: Vec<i64> = []
+    for x in all {
+        if seen.contains(x.id) { continue }
+        seen.insert(x.id.clone())
+        let w = x.clone()
+        w.name = start(bare(w.name), NAME)
+        w.items = clean(w.items, 0)
+        w.shortcut = bare(w.shortcut)
+        if core.shortcut.parse(w.shortcut).is_none() { w.shortcut = "" }
+        // A button opens the first wheel that has it.
+        let b = button_of(w.button)
+        if b != 0 && buttons.contains(b) { b = 0 }
+        if b != 0 { buttons.push(b) }
+        w.button = button_id(b)
+        out.push(w)
+    }
+    out
+}
+
+const PLAY: str = "playPause"
+fn some(kind: Kind, names: Vec<str>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for n in names { out.push(Item { kind, payload: n.clone() }) }
+    out
+}
+/// Starter sets: stored name, title, color.
+pub const PRESETS: [(str, str, str); 6] = [("general", "General", "accent"), ("media", "Media", "purple"), ("tools", "Tools", "cyan"), ("windowLayout", "Window layout", "orange"), ("quickToggles", "Quick toggles", "mint"), ("blank", "Blank", "graphite")]
+pub fn preset(id: str) -> Vec<Item> {
+    match id {
+        "general" => [Item { kind: .Media, payload: PLAY }, Item { kind: .Media, payload: "nextTrack" }, Item { kind: .Tool, payload: "screenshot" }, Item { kind: .File, payload: "~/Downloads" }, Item { kind: .Tool, payload: "colorPicker" }, Item { kind: .Media, payload: "previousTrack" }]
+        "media" => some(.Media, [PLAY, "nextTrack", "nowPlaying", "previousTrack"])
+        "tools" => some(.Tool, ["screenshot", "colorPicker", "screenOCR", "screenRecorder", "micMute", "scratchpad"])
+        "windowLayout" => some(.Layout, ["maximize", "rightHalf", "bottomHalf", "leftHalf", "topHalf"])
+        "quickToggles" => some(.Toggle, ["darkMode", "desktopIcons", "hiddenFiles", "lockScreen", "emptyTrash"])
+        _ => []
+    }
+}
+pub fn Wheel.title(w: Wheel) -> str { if w.name == "" { "General" } else { w.name.clone() } }
+/// The set a wheel started from. Older wheels are known by their name.
+pub fn Wheel.origin(w: Wheel) -> Option<str> {
+    for (id, _, _) in PRESETS { if w.preset == id { return .Some(id.clone()) } }
+    for (id, title, _) in PRESETS { if std.text.eq_fold(title, w.name) || std.text.eq_fold(id, w.name) { return .Some(id.clone()) } }
+    .None
+}
+pub fn Wheel.opens(w: Wheel) -> bool { core.shortcut.parse(w.shortcut).is_some() || button_of(w.button) != 0 || w.tap }
+/// Gives a wheel a mouse button, and takes it from the others.
+pub fn assign(all: Vec<Wheel>, id: str, button: str) -> Vec<Wheel> {
+    let b = button_of(button)
+    let out: Vec<Wheel> = []
+    for x in all {
+        let w = x.clone()
+        if w.id == id { w.button = button.clone() } else if b != 0 && button_of(w.button) == b { w.button = "off" }
+        out.push(w)
+    }
+    out
+}
+/// Whether any of these presses keys or moves windows, which macOS has to allow.
+pub fn needs_trust(all: Vec<Item>) -> bool {
+    for i in all { match i.kind {
+        .Shortcut | .Layout => { return true }
+        .Media => if media(i.payload) is .Some((_, _, key)) { if key != 0 { return true } }
+        .Wheel => if needs_trust(i.children) { return true }
+        _ => {}
+    } }
+    false
+}
+pub fn asks_music(all: Vec<Item>) -> bool {
+    for i in all { if i.kind == .Media && i.payload == "nowPlaying" || i.kind == .Wheel && asks_music(i.children) { return true } }
+    false
+}
+/// What can run now. A wheel left empty goes too.
+pub fn runnable(all: Vec<Item>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for x in all {
+        let i = x.clone()
+        if (i.kind == .Tool || i.kind == .Toggle) && i.command() == "" { continue }
+        if i.kind == .Wheel {
+            i.children = runnable(i.children)
+            if i.children.is_empty() { continue }
+        }
+        out.push(i)
+    }
+    out
+}
+
+/// A field that may be missing or null. `.None` when it holds something else.
+fn text_at(v: std.json.Value, key: str, or: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { if x.is_null() { .Some(or.clone()) } else { x.as_str() } } else { .Some(or.clone()) }
+}
+fn is_uuid(s: str) -> bool {
+    if s.len() != 36 { return false }
+    for k in 0u64..36 {
+        let c = s.byte(k)
+        if k == 8 || k == 13 || k == 18 || k == 23 { if c != 45 { return false } } else if !(c >= 48 && c <= 57 || c >= 65 && c <= 70 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+fn id_at(v: std.json.Value) -> Option<str> {
+    let s = if text_at(v, "id", "") is .Some(s) { s } else { return .None }
+    if s == "" && v.get_view("id") is .Some(x) { if !x.is_null() { return .None } }
+    if s == "" { return .Some("") }
+    if is_uuid(s) { .Some(std.text.upper(s)) } else { .None }
+}
+fn is_base64(s: str) -> bool {
+    let d: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(s).view_of(), .Standard)
+    d.is_some()
+}
+/// One action, or none when anything about it is wrong. What this app doesn't know is ignored.
+fn item_at(v: std.json.Value) -> Option<Item> {
+    if !v.is_object() { return .None }
+    let id = if id_at(v) is .Some(s) { s } else { return .None }
+    let word: Option<str> = if v.get_view("kind") is .Some(x) { x.as_str() } else { .None }
+    let kind = if kind_of(word ?? "") is .Some(k) { k } else { return .None }
+    let name = if text_at(v, "name", "") is .Some(s) { s } else { return .None }
+    let symbol = if text_at(v, "symbolName", "") is .Some(s) { s } else { return .None }
+    let payload = if text_at(v, "payload", "") is .Some(s) { s } else { return .None }
+    let icon = if text_at(v, "customIconData", "") is .Some(s) { s } else { return .None }
+    if icon != "" && !is_base64(icon) { return .None }
+    let children = if items_at(v, "children") is .Some(l) { l } else { return .None }
+    .Some(Item { id, kind, name, symbol, payload, icon, children })
+}
+fn items_at(v: std.json.Value, key: str) -> Option<Vec<Item>> {
+    let out: Vec<Item> = []
+    if v.get_view(key) is .Some(x) {
+        if x.is_null() { return .Some(out) }
+        if !x.is_array() { return .None }
+        for k in 0..x.len() { if x.at_view(k) is .Some(y) { if item_at(y) is .Some(i) { out.push(i) } } }
+    }
+    .Some(out)
+}
+fn wheel_at(v: std.json.Value) -> Option<Wheel> {
+    if !v.is_object() { return .None }
+    let id = if id_at(v) is .Some(s) { s } else { return .None }
+    let name = if text_at(v, "name", "") is .Some(s) { s } else { return .None }
+    let color = if text_at(v, "color", "accent") is .Some(s) { s } else { return .None }
+    if !is_color(color) { return .None }
+    let shortcut = if text_at(v, "shortcut", "") is .Some(s) { s } else { return .None }
+    let button = if text_at(v, "mouseButton", "off") is .Some(s) { s } else { return .None }
+    let items = if items_at(v, "items") is .Some(l) { l } else { return .None }
+    let preset = if text_at(v, "preset", "") is .Some(s) { s } else { return .None }
+    let tap = false
+    if v.get_view("trackpadTap") is .Some(x) { if !x.is_null() { if x.as_bool() is .Some(b) { tap = b } else { return .None } } }
+    .Some(Wheel { id, name, color, shortcut, button, items, preset, tap })
+}
+/// Gives what has no name of its own a new one.
+fn named(mut all: Vec<Item>, fresh: Vec<str>, mut n: u64) {
+    for k in 0..all.len() {
+        if all[k].id == "" {
+            all[k].id = if n < fresh.len() { fresh[n].clone() } else { "" }
+            n += 1
+        }
+        named(mut all[k].children, fresh, mut n)
+    }
+}
+fn starter(fresh: Vec<str>) -> Vec<Item> {
+    let l = preset("general")
+    let n: u64 = 1
+    named(mut l, fresh, mut n)
+    l
+}
+/// How many names `read` may need.
+pub const FRESH: u64 = 200
+/// The stored wheels. `old_items`, `old_keys` and `old_button` are the single wheel's settings from before there were several.
+pub fn read(s: str, old_items: Option<str>, old_keys: Option<str>, old_button: Option<str>, fresh: Vec<str>) -> Vec<Wheel> needs { Web } {
+    let n: u64 = 0
+    let v: Option<std.json.Value> = if s == "" { .None } else { try std.json.Value.parse(s) }
+    if v is .Some(v) { if v.is_array() {
+        let all: Vec<Wheel> = []
+        for k in 0..v.len() { if v.at_view(k) is .Some(x) { if wheel_at(x) is .Some(w) {
+            let w = w.clone()
+            if w.id == "" {
+                w.id = if n < fresh.len() { fresh[n].clone() } else { "" }
+                n += 1
+            }
+            named(mut w.items, fresh, mut n)
+            all.push(w)
+        } } }
+        let good = clean_all(all)
+        if !good.is_empty() { return good }
+        // A stored list with nothing usable in it starts over. The older settings are only for when there is no list.
+        return [Wheel { id: if fresh.is_empty() { "" } else { fresh[0].clone() }, shortcut: FIRST.clone(), items: starter(fresh), preset: "general" }]
+    } }
+    let items = preset("general")
+    if old_items is .Some(o) {
+        items = []
+        let l: Option<std.json.Value> = try std.json.Value.parse(o)
+        if l is .Some(l) { if l.is_array() { for k in 0..l.len() { if l.at_view(k) is .Some(x) { if item_at(x) is .Some(i) { items.push(i) } } } } }
+    }
+    named(mut items, fresh, mut n)
+    if old_items.is_some() { items = clean(items, 0) }
+    [Wheel { id: if n < fresh.len() { fresh[n].clone() } else { "" }, shortcut: (old_keys ?? FIRST).clone(), button: (old_button ?? "off").clone(), items, preset: "general" }]
+}
+fn quoted(s: str) -> str { std.json.encode(s) }
+fn item_text(i: Item) -> str {
+    let kids: Vec<str> = []
+    for c in i.children { kids.push(item_text(c)) }
+    let icon = if i.icon == "" { "" } else { ",\"customIconData\":${quoted(i.icon)}" }
+    "{\"id\":${quoted(i.id)},\"kind\":${quoted(i.kind.id())},\"name\":${quoted(i.name)},\"symbolName\":${quoted(i.symbol)},\"payload\":${quoted(i.payload)}$icon,\"children\":[${std.text.join(kids, ",")}]}"
+}
+pub fn write(all: Vec<Wheel>) -> str needs { Web } {
+    let out: Vec<str> = []
+    for w in clean_all(all) {
+        let items: Vec<str> = []
+        for i in w.items { items.push(item_text(i)) }
+        let from = if w.preset == "" { "" } else { ",\"preset\":${quoted(w.preset)}" }
+        out.push("{\"id\":${quoted(w.id)},\"name\":${quoted(w.name)},\"color\":${quoted(w.color)},\"shortcut\":${quoted(w.shortcut)},\"mouseButton\":${quoted(w.button)},\"items\":[${std.text.join(items, ",")}]$from,\"trackpadTap\":${w.tap}}")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// Measures of the wheel in points: its window, the disc, where the buttons sit, their size, and the middle that means "back".
+pub const PANEL: f64 = 400.0
+pub const DISC: f64 = 300.0
+pub const RING: f64 = 112.0
+pub const CHIP: f64 = 52.0
+pub const HUB: f64 = 76.0
+pub const DEAD: f64 = 40.0
+/// How far the pointer goes before it means a slice, so an opening wheel doesn't take the direction it happened to be in.
+const ARM: f64 = 8.0
+const TURN: f64 = 6.283185307179586
+
+/// The slice a direction means, counted clockwise from the top; none in the middle.
+pub fn slice(dx: f64, dy: f64, n: u64) -> Option<u64> {
+    if n == 0 || std.f64.sqrt(dx * dx + dy * dy) < DEAD { return .None }
+    let raw = std.f64.atan2(dx, dy)
+    let angle = if raw < 0.0 { raw + TURN } else { raw }
+    let step = TURN / n.to_f64()
+    let from = angle + step / 2.0
+    let k = std.f64.trunc((from - std.f64.trunc(from / TURN) * TURN) / step).to_u64()
+    .Some(std.num.min(k, n - 1))
+}
+/// Where a slice's button sits, as a direction of length 1.
+pub fn spot(k: u64, n: u64) -> (f64, f64) {
+    if n == 0 { return (0.0, 1.0) }
+    let a = TURN * k.to_f64() / n.to_f64()
+    (std.f64.sin(a), std.f64.cos(a))
+}
+/// The middle of the wheel, kept so that all of it is on the screen.
+pub fn middle(x: f64, y: f64, screen: core.layout.Rect) -> (f64, f64) {
+    if screen.w <= PANEL || screen.h <= PANEL { return (x, y) }
+    let half = PANEL / 2.0
+    (std.f64.min(std.f64.max(x, screen.x + half), screen.x + screen.w - half), std.f64.min(std.f64.max(y, screen.y + half), screen.y + screen.h - half))
+}
+
+/// How a wheel is held open: until something is chosen, only while the keys are down, or whichever the person does.
+@derive(Copy, Eq)
+pub enum Mode { Either, Press, Hold }
+pub fn mode(s: str) -> Mode { match s { "press" => .Press, "hold" => .Hold, _ => .Either } }
+/// Whether a wheel opens held. `keys` when it opened by a shortcut that has modifiers.
+pub fn holds(m: Mode, keys: bool, button: bool) -> bool { m != .Press && (button || keys) }
+
+pub enum Act { Nothing, Look, Fill, Close, Run { item: Item } }
+/// An open wheel. Places are the screen's, growing upwards.
+pub struct Session {
+    pub wheel: Wheel
+    /// The wheels gone into, the last one on show, and the names of the slices that led there.
+    pub stack: Vec<Vec<Item>>
+    pub trail: Vec<str> = []
+    pub at: Option<u64> = .None
+    pub mode: Mode
+    pub held: bool
+    pub x: f64
+    pub y: f64
+    from: (f64, f64)
+    armed: bool = false
+}
+pub fn session(w: Wheel, items: Vec<Item>, m: Mode, held: bool, middle: (f64, f64), pointer: (f64, f64)) -> Session {
+    Session { wheel: w.clone(), stack: [items.clone()], mode: m, held, x: middle.0, y: middle.1, from: pointer }
+}
+pub fn Session.items(s: Session) -> Vec<Item> { if s.stack.is_empty() { [] } else { s.stack[s.stack.len() - 1].clone() } }
+pub fn Session.now(s: Session) -> Option<Item> {
+    let all = s.items()
+    if s.at is .Some(k) { if k < all.len() { return .Some(all[k].clone()) } }
+    .None
+}
+pub fn Session.point(mut s: Session, x: f64, y: f64) -> Act {
+    if !s.armed {
+        let dx = x - s.from.0
+        let dy = y - s.from.1
+        if std.f64.sqrt(dx * dx + dy * dy) < ARM { return .Nothing }
+        s.armed = true
+    }
+    let k = slice(x - s.x, y - s.y, s.items().len())
+    if k == s.at { return .Nothing }
+    s.at = k
+    .Look
+}
+/// A click: outside closes, the middle goes back, a slice runs.
+pub fn Session.click(mut s: Session, x: f64, y: f64) -> Act {
+    let dx = x - s.x
+    let dy = y - s.y
+    let far = std.f64.sqrt(dx * dx + dy * dy)
+    if far > DISC / 2.0 { return .Close }
+    if far < DEAD { return s.back(x, y) }
+    if s.at is .Some(k) { s.choose(k, x, y) } else { .Nothing }
+}
+/// Goes into a wheel, or runs an action. The pointer has to move again before it means one of the new slices.
+pub fn Session.choose(mut s: Session, k: u64, x: f64, y: f64) -> Act {
+    let all = s.items()
+    if k >= all.len() { return .Nothing }
+    let i = all[k].clone()
+    if i.kind != .Wheel { return .Run { item: i } }
+    s.stack.push(i.children.clone())
+    s.trail.push(i.name.clone())
+    s.at = .None
+    s.held = false
+    s.armed = false
+    s.from = (x, y)
+    .Fill
+}
+pub fn Session.back(mut s: Session, x: f64, y: f64) -> Act {
+    if s.stack.len() < 2 { return .Close }
+    let _ = try s.stack.pop()
+    let _ = try s.trail.pop()
+    s.at = .None
+    let _ = s.point(x, y)
+    .Fill
+}
+/// The keys or the button that opened it were let go.
+pub fn Session.release(mut s: Session, x: f64, y: f64) -> Act {
+    if !s.held { return .Nothing }
+    if s.at is .Some(k) { return s.choose(k, x, y) }
+    if s.mode == .Hold { return .Close }
+    s.held = false
+    .Nothing
+}
+/// A key: Esc, Return, an arrow, or 1 to 9 for a slice.
+pub fn Session.key(mut s: Session, code: i64, digit: u64, x: f64, y: f64) -> Act {
+    let n = s.items().len()
+    match code {
+        53 => s.back(x, y)
+        36 | 76 => if s.at is .Some(k) { s.choose(k, x, y) } else { .Nothing }
+        123 | 126 | 124 | 125 => {
+            // Reaching for the arrows keeps the wheel open, unless it only lives while held.
+            if s.mode != .Hold { s.held = false }
+            if n == 0 { return .Nothing }
+            let on = code == 124 || code == 125
+            let now: i64 = if s.at is .Some(k) { k.to_i64() } else if on { -1 } else { 0 }
+            s.at = .Some(((now + (if on { 1 } else { -1 }) + n.to_i64()) % n.to_i64()).to_u64())
+            .Look
+        }
+        _ => if digit >= 1 && digit <= n { s.choose(digit - 1, x, y) } else { .Nothing }
+    }
+}
+/// How far the mark turns to reach another slice the short way round, in radians.
+pub fn sweep(from: f64, to: f64) -> f64 {
+    let d = to - from
+    from + d - std.f64.round(d / TURN) * TURN
+}
+
+/// Symbols to choose from.
+pub const SIGNS: [str; 92] = ["star.fill", "heart.fill", "bolt.fill", "flame.fill", "sparkles", "folder.fill", "doc.fill", "tray.full.fill", "terminal.fill", "globe", "envelope.fill", "message.fill", "music.note", "headphones", "camera.fill", "photo.fill", "video.fill", "gamecontroller.fill", "calendar", "clock.fill", "house.fill", "cart.fill", "hammer.fill", "paintbrush.fill", "book.fill", "keyboard", "magnifyingglass", "airplane", "checkmark.circle.fill", "xmark.circle.fill", "plus.circle.fill", "minus.circle.fill", "exclamationmark.triangle.fill", "questionmark.circle.fill", "info.circle.fill", "lock.fill", "lock.open.fill", "key.fill", "person.fill", "person.2.fill", "bell.fill", "flag.fill", "bookmark.fill", "tag.fill", "paperclip", "link", "scissors", "doc.on.clipboard", "square.and.arrow.up", "square.and.arrow.down", "trash.fill", "archivebox.fill", "externaldrive.fill", "internaldrive.fill", "display", "desktopcomputer", "laptopcomputer", "iphone", "ipad", "applewatch", "wifi", "network", "antenna.radiowaves.left.and.right", "speaker.wave.2.fill", "mic.fill", "waveform", "play.fill", "pause.fill", "stop.fill", "backward.fill", "forward.fill", "shuffle", "repeat", "sun.max.fill", "moon.fill", "lightbulb.fill", "battery.100", "power", "eye.fill", "eye.slash.fill", "location.fill", "map.fill", "paperplane.fill", "bubble.left.fill", "phone.fill", "gearshape.fill", "slider.horizontal.3", "switch.2", "command", "printer.fill", "textformat", "number"]

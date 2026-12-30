@@ -1,0 +1,122 @@
+namespace core.radial
+
+/// Reads links simply: a host is what follows "://".
+layer Plain: Web {
+    fn host(url: str) -> Option<str> { if url.split("://").len() == 2 { .Some(url.split("://")[1].split("/")[0].clone()) } else { .None } }
+    fn opens(url: str) -> bool { !url.contains("%zz") }
+}
+fn four() -> Vec<Item> {
+    [Item { id: "a", kind: .File, name: "One", payload: "/1" }, Item { id: "b", kind: .Wheel, name: "Two", children: [Item { id: "c", kind: .File, payload: "/3" }] }, Item { id: "d", kind: .File, payload: "/4" }, Item { id: "e", kind: .File, payload: "/5" }]
+}
+fn opened(m: Mode, held: bool) -> Session { session(Wheel {}, four(), m, held, (500.0, 500.0), (500.0, 500.0)) }
+fn told(a: Act) -> str { match a { .Nothing => "nothing", .Look => "look", .Fill => "fill", .Close => "close", .Run { item } => "run ${item.payload}" } }
+
+test "a small move doesn't choose yet" {
+    let s = opened(.Either, true)
+    assert told(s.point(505.0, 505.0)) == "nothing"
+    assert s.at.is_none()
+    assert told(s.point(500.0, 600.0)) == "look"
+    assert s.at == .Some(0)
+    assert told(s.point(500.0, 610.0)) == "nothing"
+    // Once it moved, coming back to the middle means nothing is chosen.
+    assert told(s.point(500.0, 501.0)) == "look"
+    assert s.at.is_none()
+}
+test "letting go runs the slice under the pointer" {
+    let s = opened(.Either, true)
+    let _ = s.point(500.0, 400.0)
+    assert told(s.release(500.0, 400.0)) == "run /4"
+}
+test "letting go without a slice keeps it open, or closes a wheel that lives while held" {
+    let s = opened(.Either, true)
+    assert told(s.release(500.0, 500.0)) == "nothing"
+    let _ = s.point(500.0, 400.0)
+    // Not held any more, so a second release says nothing.
+    assert told(s.release(500.0, 400.0)) == "nothing"
+    let h = opened(.Hold, true)
+    assert told(h.release(500.0, 500.0)) == "close"
+}
+test "a click runs, goes back from the middle and closes outside" {
+    let s = opened(.Press, false)
+    let _ = s.point(600.0, 500.0)
+    assert told(s.click(600.0, 500.0)) == "fill"
+    assert s.items().len() == 1
+    assert s.trail == ["Two"]
+    // The pointer still points right, which must not mean the only new slice yet.
+    assert told(s.point(603.0, 500.0)) == "nothing"
+    assert told(s.click(500.0, 500.0)) == "fill"
+    assert s.items().len() == 4
+    assert s.trail.is_empty()
+    assert told(s.click(500.0, 500.0)) == "close"
+    assert told(s.click(500.0, 651.0)) == "close"
+}
+test "a click between the middle and a slice that isn't chosen does nothing" {
+    let s = opened(.Press, false)
+    assert told(s.click(500.0, 600.0)) == "nothing"
+}
+test "arrows go round and digits pick" {
+    let s = opened(.Either, true)
+    assert told(s.key(124, 0, 500.0, 500.0)) == "look"
+    assert s.at == .Some(0)
+    let _ = s.key(123, 0, 500.0, 500.0)
+    assert s.at == .Some(3)
+    let _ = s.key(125, 0, 500.0, 500.0)
+    assert s.at == .Some(0)
+    // The arrows let go of the keys that opened it.
+    assert told(s.release(500.0, 500.0)) == "nothing"
+    assert told(s.key(36, 0, 500.0, 500.0)) == "run /1"
+    assert told(s.key(20, 3, 500.0, 500.0)) == "run /4"
+    assert told(s.key(23, 5, 500.0, 500.0)) == "nothing"
+    assert told(s.key(19, 2, 500.0, 500.0)) == "fill"
+    assert told(s.key(53, 0, 500.0, 500.0)) == "fill"
+    assert told(s.key(53, 0, 500.0, 500.0)) == "close"
+}
+test "arrows from nothing start at the ends" {
+    let s = opened(.Hold, true)
+    let _ = s.key(126, 0, 500.0, 500.0)
+    assert s.at == .Some(3)
+    assert s.held
+    let e = session(Wheel {}, [], .Press, false, (0.0, 0.0), (0.0, 0.0))
+    assert told(e.key(124, 0, 0.0, 0.0)) == "nothing"
+    assert told(e.key(36, 0, 0.0, 0.0)) == "nothing"
+}
+test "the wheel stays on the screen" {
+    let r = core.layout.Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 }
+    assert middle(10.0, 790.0, r) == (200.0, 600.0)
+    assert middle(990.0, 5.0, r) == (800.0, 200.0)
+    assert middle(500.0, 400.0, r) == (500.0, 400.0)
+}
+test "the mark turns the short way" {
+    assert std.f64.abs(sweep(0.1, 6.2) - (6.2 - 6.283185307179586)) < 0.000001
+    assert std.f64.abs(sweep(6.2, 0.1) - (0.1 + 6.283185307179586)) < 0.000001
+    assert std.f64.abs(sweep(1.0, 2.0) - 2.0) < 0.000001
+}
+test "names and signs come from what an action does" {
+    provide { Plain } {
+        assert Item { kind: .Url, payload: "example.com/a" }.title() == "example.com"
+        assert Item { kind: .Media, payload: "nextTrack" }.title() == "Next track"
+        assert Item { kind: .Layout, payload: "leftHalf" }.title() == "Left half"
+        assert Item { kind: .Tool, payload: "screenshot", name: "Snap" }.title() == "Snap"
+        assert Item { kind: .Wheel }.title() == "More"
+        assert Item { kind: .File, payload: "/x" }.title() == ""
+        assert Item { kind: .Layout, payload: "leftHalf" }.sign() == "rectangle.lefthalf.inset.filled"
+        assert Item { kind: .Media, payload: "nextTrack", symbol: "star.fill" }.sign() == "star.fill"
+    }
+}
+test "what this app can't do yet isn't offered on the wheel" {
+    let l = runnable([Item { kind: .Tool, payload: "shelf" }, Item { kind: .Tool, payload: "screenshot" }, Item { kind: .Wheel, children: [Item { kind: .Tool, payload: "shelf" }] }])
+    assert l.len() == 1
+    assert l[0].payload == "screenshot"
+}
+test "a wheel knows the set it came from" {
+    assert Wheel { preset: "media", name: "x" }.origin() == .Some("media")
+    assert Wheel { name: "quick toggles" }.origin() == .Some("quickToggles")
+    assert Wheel { name: "Mine" }.origin().is_none()
+    assert Wheel {}.title() == "General"
+}
+test "a shade is deeper on a light screen" {
+    assert shade("mint", true) == "mint"
+    assert shade("mint", false) == "#00AD99"
+    assert shade("graphite", true) == "#A6A6A6"
+    assert shade("accent", false) == "accent"
+}

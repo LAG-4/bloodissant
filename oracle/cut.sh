@@ -58,3 +58,16 @@ mkdir -p build/oracle
 } > build/oracle/switcher.swift
 # Without the four rules that need other parts of the app.
 sed '/    static func screenIsInView(/,/^    }/d;/    static func shouldPausePreviewCapture(/,/^    }/d;/    static func nativeHotkeyIDs(/,/^    }/d;/    static func frontmostAppRaisesFullscreen(/,/^    }/d' "$src"/Switcher/SwitcherSupport.swift > build/oracle/switcher-rules.swift
+{
+    echo "import AppKit\nimport Carbon.HIToolbox"
+    sed -n '/^struct GlobalShortcutModifiers/,/^}/p;/^struct GlobalShortcut:/,/^}/p' "$src"/../Core/GlobalShortcut.swift
+    sed -n '/^enum WindowLayoutAction/,/var id/p' "$src"/WindowLayout/WindowLayoutSupport.swift
+    sed -n '/    var symbolName: String {/,/^    }/p' "$src"/WindowLayout/WindowLayoutSupport.swift
+    echo "}\nenum MouseButtonShortcutSupport {"
+    grep -hE "static let (buttonRange|backButtonNumber|forwardButtonNumber)" "$src"/MouseButtons/MouseButtonShortcutSupport.swift
+    echo "}\nstruct RadialMenuFeatureStrings {"
+    sed -n '/^struct RadialMenuFeatureStrings/,/^}/p' "$src"/../Core/RadialMenuStrings.swift | grep -E "let (preset|color)"
+    echo "}"
+    echo 'enum DefaultsKey { static let radialMenuEnabled = "a", radialMenuProfiles = "b", radialMenuItems = "items", radialMenuShortcut = "keys", radialMenuMouseButton = "button", shelfEnabled = "f" }'
+    echo 'enum AppFeature { case screenshot, screenRecorder, colorPicker, screenOCR, micMute, clipboardHistory, quickLauncher, cameraPreview, scratchpad, shelf, cleaner, uninstaller, appUpdates, cleaningMode, keepAwake, quitApps, quickToggles, windowLayout, radialMenu; var isAvailable: Bool { true }; var symbolName: String { "x" }; var availabilityKey: String { "g" } }'
+} > build/oracle/radial.swift
