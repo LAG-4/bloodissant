@@ -170,3 +170,4 @@ test "any blank parts a link's name from what follows" { provide { Lower } {
     for gap in [" ", "\t", "\u{3000}", "\u{A0}"] { assert core.quick.rest("wiki${gap}blood  type", "Wiki") == .Some("blood type") }
     assert core.quick.rest("wiki\u{3000}", "Wiki") == .None
 } }
+test "any blank parts the words of a file search" { assert core.files.query("foo\u{3000}bar") == core.files.query("foo bar") }

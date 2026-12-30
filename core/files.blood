@@ -5,9 +5,7 @@ namespace core.files
 pub fn query(typed: str) -> str {
     if std.text.char_count(std.text.trim(typed)) < 2 { return "" }
     let out = ""
-    for w in typed.split(" ") {
-        let t = std.text.trim(w)
-        if t == "" { continue }
+    for t in core.search.words(typed) {
         if out != "" { out.push(" && ") }
         out.push("kMDItemFSName == \"*")
         for c in t.chars() {
