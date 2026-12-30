@@ -4,6 +4,12 @@ namespace app
 /// Sends a job to another thread. Its result comes back through `done`.
 fn send(a: App, job: str) needs { mac.Mac } { mac.in_background(a.target, c"work:", mac.ns(job)) }
 
+/// Paths and names may hold any mark, so a list of them travels as JSON.
+fn packed(list: Vec<str>) -> str { std.json.encode(list) }
+fn unpacked(s: str) -> Vec<str> { std.json.decode<Vec<str>>(s) ?? [] }
+/// Everything from the part at `from` on, with the bars it was split at.
+fn joined_from(f: Vec<str>, from: u64) -> str { if from < f.len() { std.text.join(f[from..f.len()].to_vec(), "|") } else { "" } }
+
 fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
     let f = command.split("|")
     match f[0] {

@@ -62,21 +62,16 @@ fn finder_work(f: Vec<str>) -> Option<str> needs { mac.Mac } {
                     .Some("")
                 }
                 "cut" => {
-                    let out = "cut"
-                    for p in mac.finder_selection() { out.push("|$p") }
-                    .Some(out)
+                    .Some("cut|${packed(mac.finder_selection())}")
                 }
                 _ => .Some("paste-files|$pid|${f[3]}|${f[4]}")
             }
         }
         "move" => {
-            let paths: Vec<str> = []
-            for i in 1..f.len() { paths.push(f[i].clone()) }
-            let to = if mac.finder_folder() is .Some(t) { t } else { return .Some("moved|0|${paths.len()}") }
+            let paths = unpacked(joined_from(f, 1))
+            let to = if mac.finder_folder() is .Some(t) { t } else { return .Some("moved|0|${paths.len()}|[]") }
             let m = mac.move_files(paths, to)
-            let out = "moved|${m.done}|${m.failed}"
-            for p in m.left { out.push("|$p") }
-            .Some(out)
+            .Some("moved|${m.done}|${m.failed}|${packed(m.left)}")
         }
         "picture" => {
             let saved = mac.paste_picture()
@@ -133,8 +128,7 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
     let f = result.split("|")
     match f[0] {
         "cut" => {
-            a.cut = []
-            for i in 1..f.len() { a.cut.push(f[i].clone()) }
+            a.cut = unpacked(joined_from(f, 1))
             if a.cut.is_empty() { return true }
             a.cut_count = mac.copy_files(a.cut)
             tell(mut a, "${items(a.cut.len().to_i64())} ready to move")
@@ -143,9 +137,7 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
             if !a.cut.is_empty() && mac.copies(mac.clipboard()) == a.cut_count {
                 if a.moving { return true }
                 a.moving = true
-                let job = "move"
-                for p in a.cut { job.push("|$p") }
-                send(a, job)
+                send(a, "move|${packed(a.cut)}")
                 return true
             }
             // Something else was copied since.
@@ -154,8 +146,7 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
         }
         "moved" => {
             a.moving = false
-            a.cut = []
-            for i in 3..f.len() { a.cut.push(f[i].clone()) }
+            a.cut = unpacked(joined_from(f, 3))
             let bad = number(f[2])
             if number(f[1]) + bad > 0 { tell(mut a, if bad == 0 { "${items(number(f[1]))} moved" } else { "${items(number(f[1]))} moved, $bad could not be" }) }
         }

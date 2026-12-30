@@ -71,3 +71,12 @@ test "a new file's name may have bars in it" { provide { mac.Mac, Hooks } {
     drop_bare(move a)
     assert got == "A | B | C"
 } }
+test "files with bars in their names stay whole on their way" { provide { mac.Mac, Hooks } {
+    let paths: Vec<str> = ["/x/Report | 2026.pdf", "/x/b \"c\".txt"]
+    assert unpacked(joined_from("move|${packed(paths)}".split("|"), 1)) == paths
+    let a = bare()
+    let _ = finder_done(mut a, "moved|0|0|${packed(paths)}")
+    let left = a.cut.clone()
+    drop_bare(move a)
+    assert left == paths
+} }
