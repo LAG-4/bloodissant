@@ -476,7 +476,8 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 act(mut a, command)
                 // Once the switch has finished moving.
                 if a.settings.shown() && !mac.is_typing(arg) { mac.later(this, c"refill:", 0.25) }
-                if a.tools.shown() && !mac.is_typing(arg) { mac.later(this, c"retool:", if command.starts_with("toggle") { 0.25 } else { 0.0 }) }
+                // After Return in one of Media's fields the page shows what was made of the number.
+                if a.tools.shown() && (!mac.is_typing(arg) || command.starts_with("reel|") && mac.on_return()) { mac.later(this, c"retool:", if command.starts_with("toggle") { 0.25 } else { 0.0 }) }
             }
             "textDidChange:" => {
                 let t = mac.notification_object(arg)
