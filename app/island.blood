@@ -6,7 +6,7 @@ struct Island {
     panel: mac.Island = mac.Island {}
     open: bool = false
     pinned: bool = false
-    section: str = "music"
+    section: str = "agents"
     agenda: mac.Agenda = mac.Agenda {}
     generation: i64 = 0
     reload: f64 = 0.0
@@ -75,7 +75,7 @@ fn paint_island(mut a: App) needs { mac.Mac } {
     let v = mac.IslandView { open: a.isle.open, glass: core.settings.on("notchLiquidGlassEnabled"),
         section: a.isle.section.clone(), pinned: a.isle.pinned, sections: sections(), agenda: a.isle.agenda.clone(), countdown: a.isle.countdown.clone(),
         mode: timer_mode(), reading, phase, action, active: c.state != .Idle, done, track: a.isle.track.clone(),
-        agents: agents(a), used: shows_used(), rest: rests_on_limits(), live: live(a), recent: recent(a), notice: a.isle.notice.clone() }
+        agents: agents(a), used: shows_used(), rest: core.settings.Store.text("notchIdleContent") ?? "", live: live(a), recent: recent(a), notice: a.isle.notice.clone() }
     a.isle.working = working(a)
     a.isle.drawn = mac.elapsed_clock()
     a.isle.panel.show(a.target,v)
@@ -198,8 +198,8 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
         for (key,title) in [("notchAgentsClaude","Claude Code"),("notchAgentsCodex","Codex")] { add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() }) }
         let used = shows_used()
         p.row("Show",[mac.popup(t,[("What is left","set|notchAgentsLimitDisplay|remaining",!used),("What is used","set|notchAgentsLimitDisplay|used",used)],150.0)],false)
-        let rest = rests_on_limits()
-        p.row("Beside the camera",[mac.popup(t,[("Tightest limit","set|notchIdleContent|agents",rest),("Music note","set|notchIdleContent|music",!rest)],150.0)],false)
+        let rest = core.settings.Store.text("notchIdleContent") ?? ""
+        p.row("When nothing is running",[mac.popup(t,[("Show nothing","set|notchIdleContent|none",rest != "agents" && rest != "music"),("Tightest limit","set|notchIdleContent|agents",rest == "agents"),("Music note","set|notchIdleContent|music",rest == "music")],150.0)],false)
         p.note("Asks the Claude Code and Codex tools on this Mac, which use their own sign-in. No messages are sent.")
         add_row(mut p,a,core.settings.Toggle { key: LIVE, title: "Show what is running" })
         if core.settings.on(LIVE) {
@@ -305,7 +305,7 @@ fn agenda_tick(mut a: App, now: f64) -> bool needs { mac.Mac } {
 
 const AGENTS: str = "notchAgentsEnabled"
 fn shows_used() -> bool needs { mac.Mac } { (core.settings.Store.text("notchAgentsLimitDisplay") ?? "") == "used" }
-fn rests_on_limits() -> bool needs { mac.Mac } { core.settings.on(AGENTS) && (core.settings.Store.text("notchIdleContent") ?? "agents") == "agents" }
+fn rests_on_limits() -> bool needs { mac.Mac } { core.settings.on(AGENTS) && (core.settings.Store.text("notchIdleContent") ?? "") == "agents" }
 fn agents(a: App) -> Vec<(str,core.limits.Reading,bool)> needs { mac.Mac } {
     let out: Vec<(str,core.limits.Reading,bool)> = []
     if core.settings.on("notchAgentsClaude") { out.push(("claude",a.isle.claude.r.clone(),a.isle.claude.busy)) }

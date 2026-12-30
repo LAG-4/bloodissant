@@ -110,7 +110,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `notchQueue` | Not started |
 | `notchLiveEqualizer` | Not started |
 | `notchDownloads` | Not started |
-| `notchAgents` | Working. Claude Code and Codex session and weekly limits, on a page and beside the camera. Running tasks with their clock and cost, and a notice when one finishes. Prices come with the app and are not refreshed. No spending history, token counts, limit alerts, extra accounts, OpenCode, Copilot or Cursor |
+| `notchAgents` | Working. Claude Code and Codex session and weekly limits, on a page and, if chosen, beside the camera. Running tasks with their clock and cost, and a notice when one finishes. Prices come with the app and are not refreshed. No spending history, token counts, limit alerts, extra accounts, OpenCode, Copilot or Cursor |
 | `notchWatch` | Not started |
 | `notchMascot` | Not started |
 

@@ -83,7 +83,7 @@ fn limits_card(p: Page, who: str, r: core.limits.Reading, busy: bool, used: bool
     block(p, "#FFFFFF14", 14.0, x, y, w, LIMITS_CARD)
     let left = x + 13.0
     let wide = w - 26.0
-    place(p, sign_view(if who == "claude" { "sparkle" } else { "chevron.left.forwardslash.chevron.right" }, 10.0, own), left - 1.0, y + 11.0, 16.0, 16.0)
+    place(p, agent_sign(who, 10.0, own), left - 1.0, y + 11.0, 16.0, 16.0)
     place(p, label(agent_name(who), 13.0, true, "white"), left + 18.0, y + 10.0, wide - 40.0, 18.0)
     let list = core.limits.shown(r, now)
     if list.is_empty() {

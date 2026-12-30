@@ -19,8 +19,9 @@ pub struct IslandView {
     pub open: bool, pub glass: bool, pub section: str, pub pinned: bool, pub sections: Vec<str>, pub agenda: Agenda, pub countdown: str
     pub mode: str, pub reading: str, pub phase: str, pub action: str, pub active: bool, pub done: bool
     pub track: Option<core.playing.Playing>
-    /// Each account with its limits and whether it is being asked. `rest` shows the tightest one beside the camera.
-    pub agents: Vec<(str, core.limits.Reading, bool)>, pub used: bool, pub rest: bool
+    /// Each account with its limits and whether it is being asked. `rest` is what a closed island shows when nothing goes on: "agents" the tightest
+    /// of them, "music" a note, or nothing.
+    pub agents: Vec<(str, core.limits.Reading, bool)>, pub used: bool, pub rest: str
     /// What the agents work on, what they finished, and what was just finished.
     pub live: Vec<core.turns.Turn>, pub recent: Vec<core.turns.Done>, pub notice: Option<core.turns.Done>
 }
@@ -119,14 +120,18 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     let upcoming = !timed && v.countdown != ""
     let working = !timed && !upcoming && !v.live.is_empty()
     let tight: Option<(str,core.limits.Window)> = .None
-    if !timed && !upcoming && !working && v.rest {
+    if !timed && !upcoming && !working && v.rest == "agents" {
         let known: Vec<(str,core.limits.Reading)> = []
         for a in v.agents { known.push((a.0.clone(),a.1.clone())) }
         tight = core.limits.tightest(known,unix_clock())
     }
+    // With nothing to show it is as large as the camera, which hides it; only the pointer finds it there.
+    let bare = camera > 0.0 && !timed && !upcoming && !working && tight.is_none() && v.rest != "music"
     // Closed, each ear beside the camera is only as wide as what it shows.
     let clock = if upcoming { v.countdown.clone() } else if timed { v.reading.clone() } else if working { core.turns.clock(unix_clock() - v.live[0].began) } else { "" }
-    let ear = if clock != "" { 14.0 + 7.6 * clock.len().to_f64() } else if tight.is_some() { 36.0 } else if camera > 0.0 { 28.0 } else { 44.0 }
+    let marks = if working { agents_at(v) } else { [] }
+    let extra = v.live.len() > marks.len()
+    let ear = if clock != "" { std.f64.max(14.0 + 7.6 * clock.len().to_f64(), if working { 12.0 + 20.0 * marks.len().to_f64() + (if extra { 10.0 } else { 0.0 }) } else { 0.0 }) } else if bare { 0.0 } else if tight.is_some() { 36.0 } else if camera > 0.0 { 28.0 } else { 44.0 }
     let w = if v.open { if v.section == "calendar" { 440.0 } else { ISLE_OPEN } } else if v.notice.is_some() { std.f64.max(262.0,camera + ear * 2.0) } else { camera + ear * 2.0 }
     let note = if !v.open && v.notice.is_some() { 27.0 } else { 0.0 }
     // Open, the buttons sit beside the camera and the page starts under it.
@@ -163,6 +168,8 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     let outer = Rt.o(b.window,Rt.sel(c"contentView"))
     if outer != b.body { Rt.v_f(outer,Rt.sel(c"setCornerRadius:"),radius) }
     else { Rt.v_f(Rt.o(outer,Rt.sel(c"layer")),Rt.sel(c"setCornerRadius:"),radius) }
+    // A shadow would draw an edge around the camera.
+    Rt.v_b(b.window,Rt.sel(c"setHasShadow:"),v.open || camera == 0.0)
     let p = island_page(w,target)
     Draw.frame(p.view,Rt.sel(c"setFrame:"),0.0,0.0,w,h)
     b.digits = NIL
@@ -187,10 +194,11 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
             let n = middled(core.limits.percent(share),11.0,false,if t.1.used >= 80.0 { agent_tint(t.0,t.1.used) } else { "white" })
             Rt.v_o(n,Rt.sel(c"setFont:"),Rt.o_ff(Rt.cls(c"NSFont"),Rt.sel(c"monospacedDigitSystemFontOfSize:weight:"),11.0,0.23))
             place(p,n,w-ear-1.0,(strip-15.0)/2.0,ear-1.0,15.0)
-        } else {
+        } else if !bare {
             if working {
-                place(p,agent_sign(v.live[0].agent,11.0,agent_tint(v.live[0].agent,0.0)),8.0,(strip-18.0)/2.0,20.0,18.0)
-                if v.live.len() > 1 { place(p,label("${v.live.len()}",11.0,true,"white"),28.0,(strip-15.0)/2.0,16.0,15.0) }
+                let x = 9.0
+                for who in marks { place(p,agent_sign(who,11.0,agent_tint(who,0.0)),x,(strip-18.0)/2.0,18.0,18.0); x += 20.0 }
+                if extra { place(p,label("${v.live.len()}",11.0,true,"white"),x,(strip-15.0)/2.0,16.0,15.0) }
             } else { place(p,sign_view(if upcoming { "calendar" } else if timed { "timer" } else { "music.note" },12.0,if timed { "orange" } else { "white" }),if clock == "" { (ear-20.0)/2.0 } else { 8.0 },(strip-18.0)/2.0,20.0,18.0) }
             if clock != "" { b.clock(p,clock,w-ear,(strip-17.0)/2.0,ear-4.0,12.0,if working { agent_tint(v.live[0].agent,0.0) } else if upcoming { "white" } else if v.done { "green" } else { "orange" }) }
         }

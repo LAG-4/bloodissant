@@ -63,12 +63,12 @@ The music note opens playback controls. The timer supports countdowns, a stopwat
 A break starts only when you choose it. Pin the panel to keep it open.
 
 The gauge shows how much of your Claude and Codex plans is left and when each limit renews. The mark on a bar is where
-even use would be by now. The tightest limit also rests beside the camera. The numbers come from the `claude` and `codex`
+even use would be by now. With nothing running, the closed island hides behind the camera; it can show the tightest limit there instead. The numbers come from the `claude` and `codex`
 tools on your Mac, which use their own sign-in; no message is sent. Turn it off in Settings → Dynamic Island.
 
 While Claude Code or Codex works on something, a clock beside the camera counts how long. When it finishes, the island says
 how long it took and what the same work would cost through the API; a plan pays its own price. The gauge's page lists what is
-running and what finished last. This is read from the logs both tools keep on your Mac. A model without a known price
+running and what finished last. Each tool shows its own logo when its maker's app is on your Mac. This is read from the logs both tools keep on your Mac. A model without a known price
 shows no cost.
 
 | Pomodoro | Completed timer |
