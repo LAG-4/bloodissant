@@ -118,9 +118,9 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `monitorCPU` | Working. Live graph and per-core load. No top processes or alerts |
+| `monitorCPU` | Working. Live graph, per-core load and top five processes. No app grouping, reconciliation or alerts |
 | `monitorGPU` | Working. Live graph. No alerts |
-| `monitorMemory` | Working. Live graph, app and compressed memory. No top processes or alerts |
+| `monitorMemory` | Working. Live graph, app and compressed memory, top five processes by footprint. No app grouping or alerts |
 | `monitorNetwork` | Working. Download and upload graph. No per-app traffic or alerts |
 | `monitorDisk` | Working. Read and write graph. No separate volumes or drive health |
 | `monitorPower` | Working. Battery and power graphs. No accessory batteries or alerts |

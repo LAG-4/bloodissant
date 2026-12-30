@@ -2,6 +2,8 @@
 namespace mac
 
 pub extern service Proc {
+    fn path(pid: i32, @ptr mut out: [u8], capacity: u32) -> i32 = "proc_pidpath";
+    fn usage(pid: i32, flavor: i32, @ptr mut out: [u64]) -> i32 = "proc_pid_rusage";
     fn list(kind: u32, info: u32, @ptr mut out: [i32], bytes: i32) -> i32 = "proc_listpids";
     fn list_size(kind: u32, info: u32, out: u64, bytes: i32) -> i32 = "proc_listpids";
     fn info(pid: i32, flavor: i32, arg: u64, @ptr mut out: [u8], bytes: i32) -> i32 = "proc_pidinfo";

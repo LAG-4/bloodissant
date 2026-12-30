@@ -13,6 +13,7 @@ fn option_value(v: core.settings.Values, i: u64) -> str {
 
 /// Titles of the submenus filled on demand.
 const AWAKE: str = "Keep awake"
+const RANKS: str = "Top Processes"
 const SYSTEM: str = "System"
 const DEVICES: str = "USB devices"
 const CLIPBOARD: str = "Clipboard"
@@ -68,7 +69,10 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
         x if x == SYSTEM => {
             for s in readings(a.latest) { mac.menu_reading(m, s) }
             a.trends.draw(m,a.latest.loads)
+            mac.menu_line(m)
+            add_sub(m,RANKS,t)
         }
+        x if x == RANKS => mac.rank_menu(m)
         x if x == DEVICES => {
             let list = mac.usb()
             if list.is_empty() { mac.menu_note(m, "Nothing connected") }

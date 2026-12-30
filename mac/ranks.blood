@@ -1,0 +1,76 @@
+namespace mac
+
+pub struct Ranks {
+    last: u64 = 0
+    cpu: Map<i32,(u64,u64)> = Map.new()
+}
+struct Rank { pid: i32, cost: f64 }
+/// Keep five winners. Reading names for every process costs a second syscall per PID.
+fn offer(mut rows: Vec<Rank>, pid: i32, cost: f64) {
+    if cost <= 0.0 || (rows.len() == 5 && rows[4].cost >= cost) { return }
+    let row = Rank { pid,cost }
+    if rows.len() < 5 { rows.push(row) } else { rows[4] = row }
+    let i = rows.len()-1
+    while i > 0 && rows[i-1].cost < cost {
+        rows[i] = rows[i-1].clone()
+        rows[i-1] = Rank { pid,cost }
+        i -= 1
+    }
+}
+pub fn rank_menu(m: Obj) needs { Rt } {
+    for title in ["CPU share","Memory footprint"] {
+        if count_items(m) > 0 { menu_line(m) }
+        menu_note(m,title)
+        for i in 0..5 { let _ = menu_item(m,if i == 0 { "Measuring…" } else { " " },NIL,"",false) }
+    }
+}
+fn show_ranks(m: Obj, start: i64, rows: Vec<Rank>, waiting: bool) needs { Rt, Proc } {
+    let b: Vec<u8> = Vec.filled(136,0)
+    let path: [u8;4096] = [0;4096]
+    for i in 0..5 {
+        let title = " "
+        if i < rows.len() {
+            let r = rows[i]
+            let n = Proc.path(r.pid,mut path,4096)
+            let name = if n > 0 && n <= 4096 { leaf(ascii(path[0..n.to_u64()])) } else if Proc.info(r.pid,3,0,mut b,136) == 136 { proc_name(b) } else { "" }
+            let value = if start == 1 { "${std.text.fmt_f64_fixed_ties_even(r.cost*100.0,2)}%" } else { core.monitor.bytes(r.cost,".") }
+            title = "$value   ${if name == "" { "PID" } else { name }}  ·  ${r.pid}"
+        } else if i == 0 { title = if waiting { "Measuring…" } else { "No readings" } }
+        Rt.v_o(Rt.o_i(m,Rt.sel(c"itemAtIndex:"),start+i.to_i64()),Rt.sel(c"setTitle:"),ns(title))
+    }
+}
+pub fn Ranks.refresh(mut r: Ranks, m: Obj) needs { Rt, Proc, Ev } {
+    if !m.ok() || count_items(m) != 13 { return }
+    let now = Ev.ticks()
+    let elapsed = if now > r.last { now-r.last } else { 0 }
+    let cores = Rt.i(Rt.o(Rt.cls(c"NSProcessInfo"),Rt.sel(c"processInfo")),Rt.sel(c"activeProcessorCount"))
+    let next: Map<i32,(u64,u64)> = Map.new()
+    let cpu: Vec<Rank> = []
+    let memory: Vec<Rank> = []
+    // rusage_info_v0 has a 16-byte UUID followed by ten 64-bit counters.
+    let info: [u64;12] = [0;12]
+    let base = timebase()
+    let interval = core.stamp.from_ticks(elapsed,base)
+    for pid in pids() {
+        if pid <= 0 || Proc.usage(pid,0,mut info) != 0 { continue }
+        offer(mut memory,pid,info[9].to_f64())
+        if info[2] > std.u64.MAX-info[3] { continue }
+        let sample = (info[10],core.stamp.from_ticks(info[2]+info[3],base))
+        next.insert(pid,sample)
+        if r.cpu.lookup(pid) is .Some(old) {
+            let share = core.monitor.process_share(old,sample,interval,cores)
+            if share >= 0.0001 { offer(mut cpu,pid,share) }
+        }
+    }
+    show_ranks(m,1,cpu,r.last == 0)
+    show_ranks(m,8,memory,false)
+    r.cpu = move next
+    r.last = now
+}
+
+test "top five stay ordered as later readings displace old ones" {
+    let rows: Vec<Rank> = []
+    for value in [1.0f64,8.0,4.0,0.0,7.0,2.0,3.0,6.0,5.0,9.0] { offer(mut rows,value.to_i32(),value) }
+    assert rows.len() == 5
+    for i in 0..5 { assert rows[i].cost == 9.0-i.to_f64() }
+}

@@ -54,6 +54,8 @@ Everything is set in one window:
 | ![Window and Dock settings](docs/images/windows.png) | ![Window layout shortcuts](docs/images/layouts.png) |
 | ![Text snippet settings](docs/images/snippets.png) | ![Per-app volume and output](docs/images/mixer.png) |
 
+Open **System → Top Processes** to see the five busiest processes and the five largest memory footprints. CPU shares use the capacity of all cores combined. Sampling stops when this submenu closes.
+
 ### Dynamic Island
 
 Turn on **Dynamic Island** in Settings. Hover over the centre of the menu bar or click the capsule.
