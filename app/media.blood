@@ -359,6 +359,7 @@ fn why_not(bad: str) -> str {
     if bad.starts_with("!") { return bad[1..bad.len()].clone() }
     match bad.split("|")[0] {
         "kind" => "This tool can't read that"
+        "times" => "There is nothing between From and To. To has to be the later one."
         "film" => "There is no video in this file"
         "large" => "That picture is too large to convert"
         "logo" => "The logo isn't there any more"
