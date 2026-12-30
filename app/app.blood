@@ -325,7 +325,7 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
 fn redraw(mut a: App) needs { mac.Mac } {
     let symbol = if a.rec.active() { "stop.circle.fill" } else if core.settings.on("micMuteActive") { "mic.slash.fill" } else if a.awake.session.awake() { "drop.circle.fill" } else { "drop.fill" }
-    let words = bar_text(a.latest)
+    let words = bar_text(a.latest, mark_of(a))
     let now = "$symbol $words"
     if now == a.shown { return }
     a.shown = now
@@ -559,10 +559,10 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 fill_menu(a)
                 a.note = ""
             } else { fill_sub(mut a, arg) }
-            "ranks:" => a.ranks.refresh(a.ranked)
+            "ranks:" => a.ranks.refresh(a.ranked, mark_of(a))
             "menuWillOpen:" => if mac.menu_title(arg) == RANKS {
                 a.ranked = arg
-                a.ranks.refresh(arg)
+                a.ranks.refresh(arg, mark_of(a))
                 a.ranking.set(core.settings.monitor_seconds().to_f64(),0.1,a.target,c"ranks:")
             } else if mac.menu_title(arg) == SYSTEM {
                 a.open = arg

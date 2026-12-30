@@ -183,3 +183,9 @@ test "stopping tells how many pictures were saved" { provide { mac.Mac, Hooks } 
     assert some == "Stopped. 1 of 3 pictures were saved." && n == 1
     assert none == "Stopped. Nothing was saved."
 } }
+test "readings use the mark this Mac writes" { provide { mac.Mac, Hooks } {
+    let r = mac.Reading { swap: 1288490189, disk_free: 1500000000, disk_total: 2500000000 }
+    let all = std.text.join(readings(r, ","), "\n")
+    assert all.contains("Swap  1,2 GB")
+    assert !all.contains("1.")
+} }
