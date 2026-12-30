@@ -65,9 +65,9 @@ fn from_top(all: Vec<core.layout.Rect>) -> Vec<core.layout.Rect> {
     out
 }
 
-/// Starts or stops keeping track of windows. Called after the input thread is up to date.
+/// Starts or stops keeping track of windows, which the previews over the Dock are ordered by too. Called after the input thread is up to date.
 fn sync_switch(mut a: App) needs { mac.Mac } {
-    let on = (switch_prefs().on && a.input.is_some()) || mac.argument(1) == TRIAL
+    let on = ((switch_prefs().on || core.settings.on(PEEK)) && a.input.is_some()) || mac.argument(1) == TRIAL || mac.argument(1) == PEEK_TRIAL
     if on == a.turn.on { return }
     a.turn.on = on
     if !on {
@@ -199,7 +199,7 @@ fn came_forward(mut a: App, pid: i64) needs { mac.Mac } {
     a.turn.front = pid
     if a.turn.uses.activated(pid, false) is .Some(t) { if pid != mac.own_pid() { send(a, "switch|focus|$pid|${t.n}|0") } }
     a.turn.warm += 1
-    if mac.may_look() && !core.settings.on("switcherSimpleMode") { mac.later_with(a.target, c"command:", mac.ns("switch|warm|${a.turn.warm}"), 0.9) }
+    if switch_prefs().on && mac.may_look() && !core.settings.on("switcherSimpleMode") { mac.later_with(a.target, c"command:", mac.ns("switch|warm|${a.turn.warm}"), 0.9) }
 }
 /// Apps launching, quitting, hiding, showing and coming forward.
 fn app_changed(mut a: App, name: str, pid: i64) needs { mac.Mac } {

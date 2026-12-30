@@ -389,6 +389,12 @@ fn peek_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
             cards_hovered(mut a)
         }
         "icon" => a.peek.fakes.push(Icon { pid: n, r: core.layout.Rect { x: real(f[3]), y: real(f[4]), w: real(f[5]), h: real(f[5]) } })
+        // For trying things out: the same for the window at a place.
+        "nth" => {
+            let l = items_in(a, n)
+            let k = number(f[3]).to_u64()
+            if k < l.len() { peek_do(mut a, n, l[k].id, f[4]) }
+        }
         "tell" => tell_peek(a)
         _ => {}
     }
@@ -654,6 +660,20 @@ fn peek_work(this: mac.Obj, job: str) -> str needs { mac.Mac } {
             let s = mac.icon_at(real(f[2]), real(f[3]), mac.pid_of(mac.DOCK_ID), mut t)
             std.hot.box_put<mac.Tiles>(id, move t)
             "peek|icon|$s"
+        }
+        // Every icon met while going along a line, for people chasing a fault.
+        "sweep" => {
+            let t = mac.Tiles {}
+            let last = ""
+            let out: Vec<str> = []
+            for k in 0..200 {
+                let x = real(f[2]) + (real(f[4]) - real(f[2])) * k.to_f64() / 200.0
+                let y = real(f[3]) + (real(f[5]) - real(f[3])) * k.to_f64() / 200.0
+                let s = mac.icon_at(x, y, mac.pid_of(mac.DOCK_ID), mut t)
+                if s != last && s != "" { out.push(s.clone()) }
+                last = s
+            }
+            std.text.join(out, "\n")
         }
         "windows" => "peek|windows|${f[3]}|${std.hot.box_new_shared<Vec<core.switcher.Item>>(mac.windows_of_app(number(f[2]), whole_displays()))}"
         "pin" => {

@@ -29,6 +29,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | App updates: versions, the App Store's answers, the public catalog, apps' own lists | 199,740 cases | 0 |
 | Media tools: sizes, crops, watermark places, names, trims, bit rates, GIF plans | 200,000 cases | 0 |
 | Window switcher: what is listed, its order, where the mark goes, keys, the panel's sizes | 200,000 cases | 0 |
+| Previews over the Dock: where the panel goes, its size, when it stays, drops, icons to processes | 200,000 cases | 0 |
 | Scratchpad: tabs, keeping times, marks, tick boxes, lists that go on, lines that move | 200,000 cases | 0 |
 
 Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
@@ -93,6 +94,12 @@ to 2.2 s here. An update was only carried through with the stand-in.
 `oracle/winlist.sh` lists the open windows with Vorssaint's own code and with this app, one after the other, and compares them. With a test app of 19 odd windows (minimized, hidden, dialogs, floating, borderless, tiny, see-through, closed) all 31 entries were the same in every round. The first pass is slower here: 0.31 s against 0.09 s. After that only apps that changed are asked, and it takes 0.02 s.
 
 Tried on the test app's windows: choosing, going back, windows of one app, every window, bringing back a minimized window, typing, scrolling, closing with W, quitting with Q, Esc and a click outside. The key tap was given made-up key events directly. Titles are read again when the panel opens, so nothing listens to other apps in between.
+
+### Previews over the Dock
+
+Tried on a test app's windows with a made-up icon and pointer: waiting, passing by without opening, crossing to the panel, leaving, going to a window, closing (button and middle click), minimizing, bringing back, dragging a window out, and pinned panels that follow what changes. Asked which icon is where along the whole Dock, the port and the Dock's own list agree on every running app. Nobody has rested a real pointer on it yet. The right-click menu and keeping a hiding Dock on show are untried.
+
+Two things differ on purpose. It works without the screen recording permission, with icons in place of pictures. And one question at a time goes to the Dock, on a thread of its own, so a busy Dock can't hold up the pointer or the menus.
 
 ## Faults left behind
 

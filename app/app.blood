@@ -682,7 +682,7 @@ pub fn main() {
             return
         }
         if mac.argument(1) == "--work" {
-            mac.print(work(mac.argument(2)))
+            mac.print(if mac.argument(2).starts_with("peek|") { peek_work(mac.NIL, mac.argument(2)) } else { work(mac.argument(2)) })
             return
         }
         let menu = mac.menu("Bloodissant")

@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **60 of 81 work.**
+**Working** means you can use it, with the gaps listed. **61 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -11,7 +11,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | Feature | Status |
 |---|---|
 | `switcher` | Working. Not here: shortcuts while a password is typed, taking over ⌘⇥ from the Dock for good, straightening slanted pictures. Untried: real ⌘⇥ presses, a second display, trips to other Spaces by shortcut |
-| `dockPreview` | Not started |
+| `dockPreview` | Working. **Untried**: a real pointer on the real Dock, the right-click menu, keeping a hiding Dock on show, a second display |
 | `dockClick` | Working. Minimize, hide or go through windows. Minimized windows come back in the order the app lists them |
 | `windowMaximizer` | Working. A second click puts the window back. No margins of its own |
 | `windowLayout` | Working. All 41 layouts, from the menu or by shortcut, on one or more displays. No snapping by dragging, pointer gestures or Stage Manager allowance. Untried with a second display |

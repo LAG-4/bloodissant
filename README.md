@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only one [small C file](mac/call.c). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 60 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 61 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -66,6 +66,12 @@ Hold ⌘⇥, type to search, let go to switch.
 | One entry per app | Settings |
 |---|---|
 | ![A row of apps with the chosen one's windows above](docs/images/switcher-apps.png) | ![Window switcher settings](docs/images/switcher-settings.png) |
+
+### See windows from the Dock
+
+Rest the pointer on an app's icon. Click a window to go there, close or minimize it, drag it somewhere else, or pin the panel.
+
+![An app's windows over its Dock icon](docs/images/previews.png)
 
 ## Build
 
