@@ -118,6 +118,7 @@ linear struct App {
     dock_ours: i64 = 0
     /// Copied text, newest first.
     history: Vec<str> = []
+    saved: Copies = Copies {}
     /// Processes that focus-under-the-pointer leaves alone.
     hover_skip: Vec<i64> = []
 }
@@ -300,7 +301,7 @@ fn say(mut a: App, words: str) needs { mac.Mac } {
 /// Watches the clipboard only while links are to be cleaned or copies kept.
 fn sync_clip(mut a: App) needs { mac.Mac } {
     let on = core.settings.on("urlCleanerEnabled") || core.settings.on(HISTORY_ON)
-    if !core.settings.on(HISTORY_ON) { a.history = [] }
+    history_settings(mut a, core.settings.on(HISTORY_ON), core.settings.on("clipboardHistorySave"), core.settings.history_limit())
     // What was copied before the feature was turned on stays as it is.
     if on && a.clip.seconds == 0.0 { a.copies = mac.copies(mac.clipboard()) }
     a.clip.set(if on { 0.8 } else { 0.0 }, 0.25, a.target, c"clip:")
@@ -613,6 +614,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "meter:" => measure(mut a)
             "clip:" => if !a.cleaning && mac.copies(mac.clipboard()) != a.copies {
                 a.cleaning = true
+                a.saved.discard = false
                 mac.in_background(this, c"work:", mac.ns("copied|${a.copies}"))
             }
             "devices:" => mac.later(this, c"settle:", 0.25)
@@ -674,6 +676,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
             stop_mixer(mut a)
             save_notes(mut a)
             save_shelf(mut a)
+            finish_history(mut a)
             peek_end(mut a)
             return
         }
@@ -810,6 +813,7 @@ pub fn main() {
         b.target = t
         b.awake.locked = mac.screen_locked()
         bluetooth_back()
+        b.saved.folder = "${mac.home()}/Library/Application Support/Bloodissant"
         sync(mut b)
         b.sound.mix.saved = core.mixer.read(core.settings.Store.text(MIX_PREFS) ?? "")
         refresh_mix(mut b)

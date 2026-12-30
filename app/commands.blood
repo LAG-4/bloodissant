@@ -160,7 +160,8 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             mac.copy_text(a.history[i])
             if f[2] == "paste" { send(a, "put|${mac.key_code(118) ?? 9}") }
         }
-        "forget" => { a.history = [] }
+        "forget" => forget_history(mut a)
+        "save-clips" => if number(f[1]) == a.saved.edits { save_history(mut a) }
         "light" => { let _ = mac.light((std.num.parse_i64(f[1]) ?? 0).to_u32(), (std.num.parse_i64(f[2]) ?? 100).to_f64() / 100.0) }
         "isle" => island_command(mut a, f)
         "record" => record_command(mut a, f[1])
@@ -300,6 +301,6 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
         let n = result.split("|")[1].clone()
         a.copies = std.num.parse_i64(n) ?? a.copies
         a.cleaning = false
-        if core.settings.on(HISTORY_ON) { remember(mut a, result[8 + n.len()..result.len()].clone(), a.picker.shown() && a.picking == "clips") }
+        if !a.saved.discard && core.settings.on(HISTORY_ON) { remember(mut a, result[8 + n.len()..result.len()].clone(), a.picker.shown() && a.picking == "clips") }
     }
 }

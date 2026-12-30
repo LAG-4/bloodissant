@@ -143,7 +143,7 @@ fn all_tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
 /// Adds a copy to the history. An open list of copies shows it, and what was selected there stays selected.
 fn remember(mut a: App, s: str, open: bool) needs { mac.Mac } {
     let chosen = if open && a.picked < a.offers.len() { a.history.get_cloned(clip_at(a.offers[a.picked])) ?? "" } else { "" }
-    core.history.add(mut a.history, s, core.settings.history_limit())
+    if core.history.add(mut a.history, s, core.settings.history_limit()) { history_changed(mut a) }
     if !open { return }
     let rows = clips(a, a.picker.typed())
     a.picked = 0

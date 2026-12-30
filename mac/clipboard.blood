@@ -180,3 +180,15 @@ pub fn preview_link(b: Obj) -> str needs { Rt } {
 }
 pub fn board_text(b: Obj) -> str needs { Rt } { text(read_text(b, TEXT)) }
 pub fn plain_text(b: Obj) -> Option<str> needs { Rt } { plain(b) }
+
+pub fn saved_clips(folder: str) -> str needs { Rt, Beside } {
+    let p = Beside.read_clips(c_words(folder), core.history.BYTES)
+    if !p.ok() { return "" }
+    let s = Beside.as_text(p).to_str() ?? ""
+    Beside.free(Beside.as_text(p))
+    s
+}
+pub fn save_clips(folder: str, words: str) needs { Rt, Beside } {
+    Beside.save_clips(c_words(folder), c_words(words))
+    if words == "" { Beside.finish_clips() }
+}

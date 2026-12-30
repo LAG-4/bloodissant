@@ -9,7 +9,7 @@ layer Fixed(m: view Map<str, str>): Store {
 
 test "nothing runs until it is turned on" {
     let m: Map<str, str> = Map.new()
-    provide { Fixed(m) } { assert !wheel().wanted() }
+    provide { Fixed(m) } { assert !wheel().wanted() && !on("clipboardHistorySave") }
 }
 
 test "an app list holds only while its feature is on" {

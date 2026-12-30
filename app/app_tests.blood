@@ -290,3 +290,73 @@ test "times that leave nothing of a film are named as such" {
     assert why_not(core.media.empty(6.0)) == "There is nothing between From and To. To has to be the later one."
     assert why_not(core.media.empty(0.0)) == "This tool can't read that"
 }
+
+test "copies save together, survive quitting and obey a smaller limit on launch" { provide { mac.Mac, Hooks } {
+    let dir = "${mac.temp_folder()}/${mac.new_id()}"
+    let file = "$dir/ClipboardHistory"
+    let a = bare()
+    a.saved.folder = dir.clone()
+    history_settings(mut a, true, true, 50)
+    let empty = a.history.is_empty()
+    remember(mut a, "old", false)
+    remember(mut a, "中|\n😺", false)
+    act(mut a, "save-clips|1")
+    let waiting = a.saved.dirty && !mac.is_file(file)
+    act(mut a, "save-clips|2")
+    remember(mut a, "new", false)
+    finish_history(mut a)
+    drop_bare(move a)
+    let (_, modes) = mac.run_text("/usr/bin/stat", ["-f", "%Lp", dir.clone(), file.clone()])
+    let b = bare()
+    b.saved.folder = dir.clone()
+    history_settings(mut b, true, true, 2)
+    let restored = b.history.clone()
+    finish_history(mut b)
+    let trimmed = core.history.read(mac.saved_clips(dir), 50)
+    drop_bare(move b)
+    mac.save_clips(dir, "")
+    let _ = mac.run("/bin/rmdir", [dir])
+    assert empty && waiting
+    assert modes == "700\n600\n"
+    assert restored == ["new", "中|\n😺"] && trimmed == restored
+} }
+
+test "clearing or switching off wins over queued and delayed saves" { provide { mac.Mac, Hooks } {
+    let dir = "${mac.temp_folder()}/${mac.new_id()}"
+    let file = "$dir/ClipboardHistory"
+    let a = bare()
+    a.saved.folder = dir.clone()
+    history_settings(mut a, true, false, 50)
+    remember(mut a, "once", false)
+    finish_history(mut a)
+    let memory = !mac.is_file(file)
+    history_settings(mut a, true, true, 50)
+    save_history(mut a)
+    remember(mut a, "twice", false)
+    act(mut a, "forget")
+    act(mut a, "save-clips|2")
+    finish_history(mut a)
+    let cleared = !mac.is_file(file) && a.history.is_empty() && a.saved.discard
+    remember(mut a, "again", false)
+    save_history(mut a)
+    history_settings(mut a, true, false, 50)
+    let unsaved = !mac.is_file(file) && a.history == ["again"]
+    history_settings(mut a, true, true, 50)
+    save_history(mut a)
+    history_settings(mut a, false, true, 50)
+    finish_history(mut a)
+    let off = !mac.is_file(file) && a.history.is_empty()
+    drop_bare(move a)
+    let _ = mac.run("/bin/rmdir", [dir])
+    assert memory && cleared && unsaved && off
+} }
+
+test "the history refuses a file over its budget before reading it" { provide { mac.Mac, Hooks } {
+    let dir = "${mac.temp_folder()}/${mac.new_id()}"
+    let file = "$dir/ClipboardHistory"
+    let made = mac.make_folder(dir) && mac.write_words(std.text.repeat("x", core.history.BYTES + 1), file)
+    let refused = mac.saved_clips(dir) == ""
+    mac.save_clips(dir, "")
+    let _ = mac.run("/bin/rmdir", [dir])
+    assert made && refused
+} }

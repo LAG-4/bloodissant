@@ -1,0 +1,61 @@
+/// Saving copied text is a separate choice from remembering it.
+namespace app
+
+struct Copies {
+    folder: str = ""
+    started: bool = false
+    saving: bool = false
+    dirty: bool = false
+    edits: i64 = 0
+    /// Ignore a clipboard read still running when the list was cleared.
+    discard: bool = false
+}
+
+fn history_settings(mut a: App, on: bool, save: bool, limit: u64) needs { mac.Mac } {
+    let first = !a.saved.started
+    a.saved.started = true
+    let was = a.saved.saving
+    a.saved.saving = on && save
+    if !on {
+        a.history = []
+        a.saved.discard = true
+    }
+    if !a.saved.saving {
+        if first || was { erase_history(mut a) }
+        return
+    }
+    if first {
+        let s = mac.saved_clips(a.saved.folder)
+        a.history = core.history.read(s, limit)
+        if s != core.history.write(a.history) { history_changed(mut a) }
+    } else if a.history.len() > limit {
+        a.history = a.history[0..limit].to_vec()
+        history_changed(mut a)
+    } else if !was && !a.history.is_empty() { history_changed(mut a) }
+}
+
+fn erase_history(mut a: App) needs { mac.Mac } {
+    a.saved.dirty = false
+    if a.saved.folder != "" { mac.save_clips(a.saved.folder, "") }
+}
+fn forget_history(mut a: App) needs { mac.Mac } {
+    a.history = []
+    a.saved.discard = true
+    erase_history(mut a)
+}
+/// The last of a run of copies saves them all.
+fn history_changed(mut a: App) needs { mac.Mac } {
+    if !a.saved.saving { return }
+    a.saved.dirty = true
+    a.saved.edits += 1
+    if a.target.ok() { mac.later_with(a.target, c"command:", mac.ns("save-clips|${a.saved.edits}"), 1.0) }
+}
+fn save_history(mut a: App) needs { mac.Mac } {
+    if !a.saved.dirty { return }
+    a.saved.dirty = false
+    mac.save_clips(a.saved.folder, core.history.write(a.history))
+}
+fn finish_history(mut a: App) needs { mac.Mac } {
+    save_history(mut a)
+    mac.Beside.finish_clips()
+}

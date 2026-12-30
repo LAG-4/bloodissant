@@ -75,6 +75,7 @@ pub fn clipboard_toggles() -> Vec<Toggle> {
         Toggle { key: "urlCleanerEnabled", title: "Remove trackers from copied links" }
         Toggle { key: "clipboardHistoryEnabled", title: "Remember copied text", skip: "clipboardHistoryIgnoredApps", skip_title: "Except from these apps" }
         Toggle { key: "clipboardHistoryFilterSensitiveText", title: "Except what looks like a password" }
+        Toggle { key: "clipboardHistorySave", title: "Save copied text on disk between launches" }
         Toggle { key: "screenOCRRemoveLineBreaks", title: "Put text from the screen on one line" }
     ]
 }

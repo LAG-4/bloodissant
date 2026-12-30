@@ -108,7 +108,7 @@ test "recognised text reads in order" {
 
 test "the clipboard history keeps each copy once, newest first" {
     let h: Vec<str> = []
-    for s in ["a", "b", " ", "a", "c", "d"] { core.history.add(mut h, s, 3) }
+    for s in ["a", "b", " ", "a", "c", "d"] { let _ = core.history.add(mut h, s, 3) }
     assert h == ["d", "c", "a"]
     assert core.history.brief("  one\n\n two ") == "one two" && core.history.private("org.nspasteboard.ConcealedType")
 }
@@ -192,4 +192,28 @@ test "a pinned package can't be updated" {
     assert p.can_update()
     p.pinned = true
     assert !p.can_update()
+}
+
+test "saved copies keep their order and all their text up to the new limit" {
+    let list: Vec<str> = ["|\n😺:a\r\n", " e\u{301} ", "last"]
+    let s = core.history.write(list)
+    assert core.history.read(s, 50) == list
+    assert core.history.read(s, 2) == ["|\n😺:a\r\n", " e\u{301} "]
+    assert core.history.read("1:a\n1: \n1:a\n1:b\n", 2) == ["a", "b"]
+}
+test "a broken copy stops the reading before it" {
+    for bad in ["?", "1", "1:", "1:é\n", "3:abc", "0:\n", "999999999999999999999:x\n"] {
+        assert core.history.read("1:x\n$bad", 50) == ["x"]
+    }
+    let h: Vec<str> = []
+    assert !core.history.add(mut h, "x\0y", 20)
+    assert h.is_empty() && core.history.read("3:x\0y\n", 20).is_empty()
+}
+test "only whole copies fit in the saved history" {
+    let big = std.text.repeat("x", 1000000)
+    let list: Vec<str> = []
+    for _ in 0..9 { list.push(big.clone()) }
+    let s = core.history.write(list)
+    assert s.len() == 8000072
+    assert core.history.read("$s$big", 20).is_empty()
 }
