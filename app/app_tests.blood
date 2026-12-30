@@ -25,3 +25,13 @@ test "a copy made while the list of copies is open doesn't change what is chosen
     assert after_old == ("third", "second")
     assert itself == "second"
 } }
+test "files found for a longer text don't stay under one letter" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.files = [mac.Offer { title: "report.pdf", section: "Files", command: "file|/x/report.pdf" }]
+    a.files_for = "report"
+    let there = false
+    for o in bar(mut a, "x") { if o.title == "report.pdf" { there = true } }
+    let sought = a.files_for.clone()
+    drop_bare(move a)
+    assert !there && sought == ""
+} }
