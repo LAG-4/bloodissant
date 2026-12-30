@@ -160,3 +160,8 @@ test "Spaces go back to how they were" {
     assert core.order.step(false, .Off, "absent", .None) == .Release { remove: true } && core.order.step(true, .On, "absent", .None) == .LetGo
     assert core.order.step(true, .Off, "on", .Some(false)) == .Restart
 }
+test "function keys and the keypad have names" {
+    assert core.shortcut.Shortcut { code: 96 }.title() == "F5"
+    assert core.shortcut.Shortcut { code: 111, option: true }.title() == "⌥F12"
+    assert core.shortcut.Shortcut { code: 82, option: true }.title() == "⌥0"
+}
