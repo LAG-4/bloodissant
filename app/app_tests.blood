@@ -61,3 +61,13 @@ test "an answer is gone on with only where it was worked out" { provide { mac.Ma
     drop_bare(move a)
     assert had && left == ""
 } }
+test "a new file's name may have bars in it" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    let was = core.settings.Store.text(NEW_FILES)
+    let id = new_files()[0].id.clone()
+    new_file_command(mut a, "newfile|title|$id|A | B | C".split("|"))
+    let got = new_files()[0].title.clone()
+    if was is .Some(s) { mac.save_text(NEW_FILES, s) } else { mac.drop_key(NEW_FILES) }
+    drop_bare(move a)
+    assert got == "A | B | C"
+} }

@@ -94,6 +94,11 @@ fn new_file_offers() -> Vec<mac.Offer> needs { mac.Mac } {
 fn new_file_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
     let id = f[2].clone()
     let value = if f.len() > 3 { f[3].clone() } else { "" }
+    // The text itself may have bars in it.
+    for i in 4..f.len() {
+        value.push("|")
+        value.push(f[i])
+    }
     let list = new_files()
     match f[1] {
         "make" => {
