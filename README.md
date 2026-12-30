@@ -66,6 +66,11 @@ The gauge shows how much of your Claude and Codex plans is left and when each li
 even use would be by now. The tightest limit also rests beside the camera. The numbers come from the `claude` and `codex`
 tools on your Mac, which use their own sign-in; no message is sent. Turn it off in Settings → Dynamic Island.
 
+While Claude Code or Codex works on something, a clock beside the camera counts how long. When it finishes, the island says
+how long it took and what the same work would cost through the API; a plan pays its own price. The gauge's page lists what is
+running and what finished last. This is read from the logs both tools keep on your Mac. A model without a known price
+shows no cost.
+
 | Pomodoro | Completed timer |
 |---|---|
 | ![Pomodoro](docs/images/isle-pomo.png) | ![Completed countdown](docs/images/isle-done.png) |

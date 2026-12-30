@@ -20,6 +20,8 @@ pub extern service Beside {
     fn fetch_end(page: u64, mut status: i64) -> Obj = "bl_fetch_end";
     fn folders(target: Obj, list: Obj) -> u64 = "bl_watch_folders";
     fn drops(window: Obj, target: Obj) -> () = "bl_take_drops";
+    fn logs(root: Obj, since: f64) -> Obj = "bl_logs";
+    fn log_lines(path: Obj, from: u64, codex: u64, mut next: i64) -> Obj = "bl_log_lines";
     fn free(p: std.ffi.CStr) -> () = "free";
 }
 

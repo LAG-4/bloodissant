@@ -13,7 +13,7 @@ Objective-C methods are bound as typed entries over `objc_msgSend`, one per sign
 back into are created at run time, and their methods are Blood functions marked `@c_fn`.
 
 Four C files cover what the bindings can't express. `mac/call.c` calls functions found at run time, writes an
-untyped CoreAudio property and wraps blocks. `mac/outside.c` runs other programs and fetches from the web.
+untyped CoreAudio property and wraps blocks. `mac/outside.c` runs other programs, fetches from the web and reads the agents' session logs.
 `mac/mix.c` handles the allocation-free CoreAudio callback and stream format checks. `tune/wait.c` waits for the system's answer about what is playing.
 
 Blood's own `objc` package can't be used as a downloaded dependency in 0.0.23: the checker refuses

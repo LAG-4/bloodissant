@@ -194,6 +194,7 @@ fn work(job: str) -> str needs { mac.Mac } {
         let began = mac.unix_clock()
         return "limits|${f[1]}|$began|${mac.ask_limits(f[1])}"
     }
+    if f[0] == "turns" { return "turns|${std.json.encode(mac.read_turns(std.json.decode<Map<str, u64>>(job[f[0].len() + f[1].len() + 2..job.len()]) ?? Map.new(), real(f[1])))}" }
     if f[0] == "agenda" { return "agenda|${f[1]}|${mac.agenda_read(real(f[2]))}" }
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
@@ -282,7 +283,7 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
         if a.isle.open && a.isle.section == "music" { paint_island(mut a) }
         return
     }
-    if limits_done(mut a, result) || shelf_done(mut a, result) || tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if turns_done(mut a, result) || limits_done(mut a, result) || shelf_done(mut a, result) || tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

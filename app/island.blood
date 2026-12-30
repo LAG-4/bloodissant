@@ -24,6 +24,18 @@ struct Island {
     claude: Limits = Limits {}
     codex: Limits = Limits {}
     drawn: f64 = 0.0
+    desk: core.turns.Desk = core.turns.Desk {}
+    prices: core.turns.Prices = core.turns.Prices {}
+    /// How far each log was read. `heard` says it was done once: what had finished before is no news.
+    seen: Map<str, u64> = Map.new()
+    heard: bool = false
+    reading: bool = false
+    read_at: f64 = 0.0
+    recent: Vec<core.turns.Done> = []
+    notice: Option<core.turns.Done> = .None
+    notice_until: f64 = 0.0
+    /// Who was at work when the island was last drawn.
+    working: str = ""
 }
 /// One account's plan limits. `asked` is on the clock that never jumps.
 struct Limits { r: core.limits.Reading = core.limits.Reading {}, busy: bool = false, asked: f64 = -100000.0, failures: i64 = 0 }
@@ -63,7 +75,8 @@ fn paint_island(mut a: App) needs { mac.Mac } {
     let v = mac.IslandView { open: a.isle.open, glass: core.settings.on("notchLiquidGlassEnabled"),
         section: a.isle.section.clone(), pinned: a.isle.pinned, sections: sections(), agenda: a.isle.agenda.clone(), countdown: a.isle.countdown.clone(),
         mode: timer_mode(), reading, phase, action, active: c.state != .Idle, done, track: a.isle.track.clone(),
-        agents: agents(a), used: shows_used(), rest: rests_on_limits() }
+        agents: agents(a), used: shows_used(), rest: rests_on_limits(), live: live(a), recent: recent(a), notice: a.isle.notice.clone() }
+    a.isle.working = working(a)
     a.isle.drawn = mac.elapsed_clock()
     a.isle.panel.show(a.target,v)
 }
@@ -97,13 +110,18 @@ fn island_tick(mut a: App, all: bool) needs { mac.Mac } {
     let changed = agenda_tick(mut a,now)
     ask_agents(mut a,now)
     let limits = limits_seen(a)
+    let turned = turns_tick(mut a,now)
+    let busy = live(a)
+    let moving = !busy.is_empty() || a.isle.notice.is_some()
     // Countdowns to a renewal move by the minute.
     let redraw_all = all || limits && now - a.isle.drawn >= 30.0
     let running = a.isle.clock.state == .Running
-    a.isle.tick.set(if running || alarm || music || a.isle.countdown != "" { 1.0 } else if limits || a.isle.reload > 0.0 { 10.0 } else { 0.0 },0.035,a.target,c"island:")
-    if completed || redraw_all || changed { paint_island(mut a) }
+    a.isle.tick.set(if running || alarm || music || moving || a.isle.countdown != "" { 1.0 } else if core.settings.on(AGENTS) && core.settings.on(LIVE) { 3.0 } else if limits || a.isle.reload > 0.0 { 10.0 } else { 0.0 },0.035,a.target,c"island:")
+    if a.isle.open && a.isle.section == "agents" { let began: Vec<f64> = []; for t in busy { began.push(t.began) }; a.isle.panel.clocks(began) }
+    if completed || redraw_all || changed || turned { paint_island(mut a) }
     else if running && (a.isle.open || !core.settings.on("notchHideTimerCountdown")) { if !a.isle.panel.time(clock_text(a.isle.clock,now)) { paint_island(mut a) } }
     else if !a.isle.open && a.isle.countdown != "" && (a.isle.clock.state == .Idle || (a.isle.clock.state != .Done && core.settings.on("notchHideTimerCountdown"))) { if !a.isle.panel.time(a.isle.countdown) { paint_island(mut a) } }
+    else if !a.isle.open && !busy.is_empty() && (a.isle.clock.state == .Idle || (a.isle.clock.state != .Done && core.settings.on("notchHideTimerCountdown"))) { if !a.isle.panel.time(core.turns.clock(mac.unix_clock() - busy[0].began)) { paint_island(mut a) } }
 }
 fn island_hover(mut a: App) needs { mac.Mac } {
     if !core.settings.on("notchEnabled") { return }
@@ -123,7 +141,7 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
             a.isle.panel.touch((real(f[2]),real(f[3])))
             return
         }
-        "open" => { a.isle.open = true; a.isle.section = if a.isle.clock.state != .Idle { "timer" } else if a.isle.countdown != "" { "calendar" } else if a.isle.section == "agents" { "agents" } else { "music" } }
+        "open" => { a.isle.open = true; a.isle.section = if a.isle.clock.state != .Idle { "timer" } else if a.isle.countdown != "" { "calendar" } else if a.isle.section == "agents" || !live(a).is_empty() || a.isle.notice.is_some() { "agents" } else { "music" } }
         "close" => { a.isle.open = false; a.isle.pinned = false }
         "pin" => a.isle.pinned = !a.isle.pinned
         "timer" => { a.isle.open = true; a.isle.section = "timer" }
@@ -183,6 +201,16 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
         let rest = rests_on_limits()
         p.row("Beside the camera",[mac.popup(t,[("Tightest limit","set|notchIdleContent|agents",rest),("Music note","set|notchIdleContent|music",!rest)],150.0)],false)
         p.note("Asks the Claude Code and Codex tools on this Mac, which use their own sign-in. No messages are sent.")
+        add_row(mut p,a,core.settings.Toggle { key: LIVE, title: "Show what is running" })
+        if core.settings.on(LIVE) {
+            add_row(mut p,a,core.settings.Toggle { key: FINISH, title: "Say when a task finishes" })
+            if core.settings.on(FINISH) {
+                let choices: Vec<(str,str,bool)> = []
+                for (n,title) in [(0i64,"Any length"),(30,"30 seconds"),(60,"1 minute"),(120,"2 minutes"),(300,"5 minutes")] { choices.push((title.clone(),"set|notchAgentsFinishMinimum|$n",n == finish_minimum())) }
+                p.row("Tasks that took at least",[mac.popup(t,choices,132.0)],false)
+            }
+            p.note("Read from the logs both tools keep on this Mac. The cost is what the same work would be billed through the API; a plan pays its own price.")
+        }
     }
     if core.settings.on("notchCalendarEnabled") {
         p.heading("Calendar")
@@ -311,5 +339,70 @@ fn limits_done(mut a: App, result: str) -> bool needs { mac.Mac } {
     let now = mac.unix_clock()
     if f[1] == "claude" { a.isle.claude.hear(core.limits.claude(said,real(f[2]),now)) } else { a.isle.codex.hear(core.limits.codex(said,now)) }
     if limits_seen(a) && (!a.isle.open || a.isle.section == "agents") { paint_island(mut a) }
+    true
+}
+
+const LIVE: str = "notchAgentsLiveActivity"
+const FINISH: str = "notchAgentsFinishAlert"
+fn finish_minimum() -> i64 needs { mac.Mac } { core.settings.Store.int("notchAgentsFinishMinimum") ?? 0 }
+fn agent_on(who: str) -> bool needs { mac.Mac } { core.settings.on(if who == "claude" { "notchAgentsClaude" } else { "notchAgentsCodex" }) }
+fn follows() -> bool needs { mac.Mac } { core.settings.on(AGENTS) && core.settings.on(LIVE) }
+fn live(a: App) -> Vec<core.turns.Turn> needs { mac.Mac } {
+    let out: Vec<core.turns.Turn> = []
+    if !follows() { return out }
+    for t in a.isle.desk.live(mac.unix_clock()) { if agent_on(t.agent) { out.push(t.clone()) } }
+    out
+}
+fn recent(a: App) -> Vec<core.turns.Done> needs { mac.Mac } {
+    let out: Vec<core.turns.Done> = []
+    if !follows() { return out }
+    for d in a.isle.recent { if agent_on(d.agent) { out.push(d.clone()) } }
+    out
+}
+fn working(a: App) -> str needs { mac.Mac } {
+    let out = ""
+    for t in live(a) { out.push("${t.key}\n") }
+    out
+}
+/// Has the logs read again when it is time. True when someone began or left, or the notice is over.
+fn turns_tick(mut a: App, now: f64) -> bool needs { mac.Mac } {
+    if !follows() {
+        let had = a.isle.heard
+        if had { a.isle.desk = core.turns.Desk {}; a.isle.seen = Map.new(); a.isle.recent = []; a.isle.notice = .None; a.isle.heard = false }
+        return had
+    }
+    if !a.isle.reading && now >= a.isle.read_at {
+        a.isle.reading = true
+        a.isle.read_at = now + 2.0
+        send(a,"turns|${mac.unix_clock() - core.turns.QUIET}|${std.json.encode(a.isle.seen)}")
+    }
+    let over = a.isle.notice.is_some() && now >= a.isle.notice_until
+    if over { a.isle.notice = .None }
+    over || working(a) != a.isle.working
+}
+/// `turns|what was heard`
+fn turns_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("turns|") { return false }
+    a.isle.reading = false
+    if !follows() { return true }
+    let h: core.turns.Heard = std.json.decode<core.turns.Heard>(result[6..result.len()]) ?? core.turns.Heard {}
+    h.seen.for_each({ path, at => a.isle.seen.insert(path.clone(),at) })
+    if a.isle.prices.list.is_empty() { a.isle.prices = mac.price_list() }
+    let now = mac.unix_clock()
+    let news = false
+    for d in a.isle.desk.hear(h.events,a.isle.prices) {
+        let list: Vec<core.turns.Done> = [d.clone()]
+        for old in a.isle.recent { if list.len() < 3 { list.push(old.clone()) } }
+        a.isle.recent = list
+        if a.isle.heard && now - d.at < 60.0 && agent_on(d.agent) && core.settings.on(FINISH) && d.seconds >= finish_minimum().to_f64() {
+            a.isle.notice = .Some(d.clone())
+            a.isle.notice_until = mac.elapsed_clock() + 6.0
+            news = true
+        }
+    }
+    a.isle.heard = true
+    a.isle.desk.tidy(now)
+    if !island_enabled(a) { return true }
+    island_tick(mut a,news || !h.events.is_empty() && a.isle.open && a.isle.section == "agents")
     true
 }

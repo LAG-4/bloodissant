@@ -1,0 +1,393 @@
+/// What Claude Code and Codex are working on, how long and for how much, from the session logs both keep on this Mac.
+namespace core.turns
+
+/// One line of a log that matters. `key` is the session it belongs to. Numbers of tokens are as billed: `input` leaves out
+/// what came from the cache.
+@derive(std.Json)
+pub struct Event {
+    pub at: f64 = 0.0, pub kind: str = "", pub agent: str = "", pub key: str = "", pub sub: bool = false, pub id: str = ""
+    pub model: str = "", pub project: str = "", pub tier: str = "", pub tokens: Tokens = Tokens {}
+}
+@derive(std.Json)
+pub struct Tokens { pub input: f64 = 0.0, pub read: f64 = 0.0, pub write: f64 = 0.0, pub long: f64 = 0.0, pub output: f64 = 0.0, pub domestic: bool = false, pub searches: f64 = 0.0 }
+
+fn yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+fn last_part(path: str) -> str {
+    let all = path.split("/")
+    for i in 0..all.len() { if all[all.len() - 1 - i] != "" { return all[all.len() - 1 - i].clone() } }
+    ""
+}
+/// The session a Claude log belongs to; what a helper of it does is kept in a folder beside.
+pub fn session(path: str) -> (str, bool) {
+    let at: Option<u64> = try path.find("/subagents/")
+    if at is .Some(at) { return (path[0..at].clone(), true) }
+    (if path.ends_with(".jsonl") { path[0..path.len() - 6].clone() } else { path.clone() }, false)
+}
+/// The first words of a message, and whether it brings a tool's result.
+fn said(m: std.json.Value) -> (str, bool) {
+    if m.get_view("content") is .Some(c) {
+        if c.as_str() is .Some(s) { return (s, false) }
+        if c.is_array() {
+            let words = ""
+            for i in 0..c.len() {
+                let x = if c.at_view(i) is .Some(x) { x } else { continue }
+                if core.limits.word(x, "type") == "tool_result" { return ("", true) }
+                if words == "" { words = core.limits.word(x, "text") }
+            }
+            return (words, false)
+        }
+    }
+    ("", false)
+}
+/// Kinds: `open` a person asked, `work` a tool is called, `seen` something goes on, `call` tokens were spent, `end` finished, `stop` ended without a result.
+pub fn claude(line: str, path: str) -> Vec<Event> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(line)
+    let v = if v is .Some(v) { v } else { return [] }
+    let at = if core.limits.stamp(core.limits.word(v, "timestamp")) is .Some(t) { t } else { return [] }
+    let (key, apart) = session(path)
+    let sub = apart || yes(v, "isSidechain")
+    let e = Event { at, agent: "claude", key, sub, project: last_part(core.limits.word(v, "cwd")) }
+    let kind = core.limits.word(v, "type")
+    if kind == "user" {
+        if yes(v, "isMeta") || yes(v, "isCompactSummary") { return [] }
+        if v.get_view("long").is_some() { e.kind = if yes(v, "long") { "seen" } else { "open" }; return [e] }
+        let (words, result) = if core.limits.part(v, "message") is .Some(m) { said(m) } else { return [] }
+        e.kind = if yes(v, "toolEndsTurn") || words.starts_with("[Request interrupted by user") || words.starts_with("<local-command-std") || words.contains("<command-name>/clear<") { "stop" } else if result { "seen" } else if words.starts_with("<bash-") { return [] } else { "open" }
+        return [e]
+    }
+    if kind != "assistant" { return [] }
+    let m = if core.limits.part(v, "message") is .Some(m) { m } else { return [] }
+    e.model = core.limits.word(m, "model")
+    if yes(v, "isApiErrorMessage") || e.model.starts_with("<") { e.kind = "stop"; return [e] }
+    let out: Vec<Event> = []
+    if core.limits.part(m, "usage") is .Some(u) {
+        let c = Event { kind: "call", id: "${core.limits.word(m, "id")} ${core.limits.word(v, "requestId")}", tier: core.limits.word(u, "speed"), ..e.clone() }
+        let long = if core.limits.part(u, "cache_creation") is .Some(w) { core.limits.number(w, "ephemeral_1h_input_tokens") } else { 0.0 }
+        c.tokens = Tokens { input: core.limits.number(u, "input_tokens"), read: core.limits.number(u, "cache_read_input_tokens"), write: core.limits.number(u, "cache_creation_input_tokens"), long, output: core.limits.number(u, "output_tokens"),
+            domestic: core.limits.word(u, "inference_geo") == "us", searches: if core.limits.part(u, "server_tool_use") is .Some(t) { core.limits.number(t, "web_search_requests") } else { 0.0 } }
+        out.push(c)
+    }
+    match core.limits.word(m, "stop_reason") {
+        "end_turn" | "stop_sequence" | "max_tokens" | "refusal" => { e.kind = "end"; out.push(e) }
+        "tool_use" | "pause_turn" => { e.kind = "work"; out.push(e) }
+        _ => {}
+    }
+    out
+}
+fn codex_tokens(u: std.json.Value) -> Tokens {
+    let whole = core.limits.number(u, "input_tokens")
+    let read = std.f64.min(whole, core.limits.number(u, "cached_input_tokens"))
+    let write = std.f64.min(whole - read, core.limits.number(u, "cache_write_input_tokens"))
+    Tokens { input: whole - read - write, read, write, output: core.limits.number(u, "output_tokens") }
+}
+/// Also `meta` names the session, `model` and `tier` are what it runs with, and `count` is an older tool's `call`.
+pub fn codex(line: str, path: str) -> Vec<Event> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(line)
+    let v = if v is .Some(v) { v } else { return [] }
+    let at = if core.limits.stamp(core.limits.word(v, "timestamp")) is .Some(t) { t } else { return [] }
+    let p = if core.limits.part(v, "payload") is .Some(p) { p } else { return [] }
+    let e = Event { at, agent: "codex", key: path.clone() }
+    match core.limits.word(v, "type") {
+        "session_meta" => {
+            e.kind = "meta"
+            e.id = if core.limits.word(p, "session_id") != "" { core.limits.word(p, "session_id") } else { core.limits.word(p, "id") }
+            e.project = last_part(core.limits.word(p, "cwd"))
+            if core.limits.part(p, "source") is .Some(s) { e.sub = s.get_view("subagent").is_some() || s.get_view("internal").is_some() }
+        }
+        "turn_context" => { e.kind = "model"; e.model = core.limits.word(p, "model"); e.project = last_part(core.limits.word(p, "cwd")) }
+        "token_usage_record" => {
+            e.kind = "call"
+            e.id = core.limits.word(p, "response_id")
+            e.model = core.limits.word(p, "model")
+            e.tier = core.limits.word(p, "service_tier")
+            e.tokens = codex_tokens(if core.limits.part(p, "usage") is .Some(u) { u } else { return [] })
+        }
+        "event_msg" => match core.limits.word(p, "type") {
+            "task_started" => { e.kind = "start"; if core.limits.number(p, "started_at") > 0.0 { e.at = std.f64.min(at, core.limits.number(p, "started_at")) } }
+            "task_complete" => { e.kind = if core.limits.part(p, "error").is_some() { "stop" } else { "end" } }
+            "turn_aborted" => { e.kind = "stop" }
+            "thread_settings_applied" => { e.kind = "tier"; e.tier = if core.limits.part(p, "thread_settings") is .Some(s) { core.limits.word(s, "service_tier") } else { "" } }
+            "token_count" => {
+                e.kind = "count"
+                let info = if core.limits.part(p, "info") is .Some(i) { i } else { return [] }
+                e.tokens = codex_tokens(if core.limits.part(info, "last_token_usage") is .Some(u) { u } else { return [] })
+                if core.limits.part(info, "total_token_usage") is .Some(t) { e.id = "${core.limits.number(t, "total_tokens")}" }
+            }
+            _ => { return [] }
+        }
+        _ => { return [] }
+    }
+    [e]
+}
+
+/// Dollars per million tokens.
+pub struct Price { pub id: str = "", pub input: f64 = 0.0, pub output: f64 = 0.0, pub read: f64 = 0.0, pub write: f64 = 0.0, pub long: f64 = 0.0, pub fast: f64 = 1.0, pub above: f64 = 0.0, pub more_in: f64 = 1.0, pub more_out: f64 = 1.0 }
+pub struct Prices { pub list: Vec<Price> = [], pub search: f64 = 0.0, pub domestic: f64 = 1.0 }
+pub fn prices(s: str) -> Prices {
+    let out = Prices {}
+    let v: Option<std.json.Value> = try std.json.Value.parse(s)
+    let v = if v is .Some(v) { v } else { return out }
+    for (who, key) in [("claude", "models"), ("codex", "models"), ("codex", "tieredModels")] {
+        let p = if core.limits.part(v, who) is .Some(p) { p } else { continue }
+        if who == "claude" { out.search = core.limits.number(p, "webSearch"); out.domestic = core.limits.number(p, "usOnlyMultiplier") }
+        if p.get_view(key) is .Some(l) { for i in 0..l.len() {
+            let m = if l.at_view(i) is .Some(m) { m } else { continue }
+            let q = Price { id: core.limits.word(m, "id"), input: core.limits.number(m, "input"), output: core.limits.number(m, "output"), read: core.limits.number(m, "cacheRead") }
+            q.write = if m.get_view("cacheWrite").is_some() { core.limits.number(m, "cacheWrite") } else { q.input }
+            q.long = if m.get_view("cacheWriteLong").is_some() { core.limits.number(m, "cacheWriteLong") } else { q.write }
+            // The tiered ones say which speeds they are sold at; 0 is not at all.
+            q.fast = if m.get_view("fastMultiplier").is_some() { core.limits.number(m, "fastMultiplier") } else if key == "models" { 1.0 } else { 0.0 }
+            if core.limits.part(m, "longContext") is .Some(l) { q.above = core.limits.number(l, "above"); q.more_in = core.limits.number(l, "inputMultiplier"); q.more_out = core.limits.number(l, "outputMultiplier") }
+            out.list.push(q)
+        } }
+    }
+    out
+}
+/// Without what differs by where a model runs.
+pub fn plain(model: str) -> str {
+    let id = std.text.trim(model.lower()).clone()
+    let c: Option<u64> = try id.find("claude-")
+    if c is .Some(c) { let from: str = id[c..id.len()].clone(); id = from.replace(".", "-") }
+    id = last_part(id)
+    for mark in ["@", "["] { let at: Option<u64> = try id.find(mark); if at is .Some(at) { let front: str = id[0..at].clone(); id = front } }
+    id
+}
+const SIBLINGS: [str; 13] = ["mini", "nano", "pro", "lite", "research", "search", "audio", "realtime", "transcribe", "tts", "cyber", "image", "law"]
+/// The longest name that fits. A number after it is another version, which costs something else; a date is not.
+pub fn price(p: Prices, model: str) -> Option<Price> {
+    let id = plain(model)
+    let best: Option<Price> = .None
+    for q in p.list {
+        if !id.starts_with(q.id) { continue }
+        if best is .Some(b) { if b.id.len() >= q.id.len() { continue } }
+        if id.len() > q.id.len() {
+            let c = id.byte(q.id.len())
+            if c != 45 && c != 95 && c != 58 { continue }
+            let n: u64 = 0
+            while q.id.len() + 1 + n < id.len() && id.byte(q.id.len() + 1 + n) >= 48 && id.byte(q.id.len() + 1 + n) <= 57 { n += 1 }
+            if n > 0 && n < 4 { continue }
+        }
+        best = .Some(q.clone())
+    }
+    if best is .Some(b) {
+        let rest = id[b.id.len()..id.len()].clone()
+        for s in SIBLINGS { if rest.contains(s) { return .None } }
+    }
+    best
+}
+/// What it would cost through the API; nothing when the price isn't known.
+pub fn cost(p: Prices, model: str, t: Tokens, tier: str) -> Option<f64> {
+    if t.input + t.read + t.write + t.output == 0.0 { return .Some(0.0) }
+    let q = price(p, model)?
+    let times = match tier.lower() { "" | "default" | "standard" => 1.0, "fast" | "priority" => q.fast, _ => 0.0 }
+    if times == 0.0 { return .None }
+    if t.domestic { times *= p.domestic }
+    let over = q.above > 0.0 && t.input + t.read + t.write > q.above
+    let i = if over { times * q.more_in } else { times }
+    let o = if over { times * q.more_out } else { times }
+    let long = std.f64.min(t.long, t.write)
+    .Some(((t.input * q.input + (t.write - long) * q.write + long * q.long + t.read * q.read) * i + t.output * q.output * o) / 1000000.0 + t.searches * p.search)
+}
+
+/// How far each log has been read, and what was new.
+@derive(std.Json)
+pub struct Heard { pub seen: Map<str, u64> = Map.new(), pub events: Vec<Event> = [] }
+
+/// A session. `spent` is this turn's; `id` and `last` are the latest answer's, whose lines repeat it.
+pub struct Turn {
+    pub agent: str = "", pub key: str = "", pub project: str = "", pub model: str = "", pub open: bool = false, pub began: f64 = 0.0, pub active: f64 = 0.0
+    pub spent: f64 = 0.0, pub unknown: bool = false, tier: str = "", records: bool = false, last: Map<str, f64> = Map.new()
+}
+pub struct Done { pub agent: str, pub project: str, pub seconds: f64, pub cost: Option<f64>, pub at: f64 }
+/// `names` leads from a Codex log to its session.
+pub struct Desk { pub turns: Vec<Turn> = [], names: Map<str, (str, bool)> = Map.new() }
+/// Silent this long, a turn has been left; one this long ago is forgotten.
+pub const QUIET: f64 = 600.0
+const FORGET: f64 = 7200.0
+
+fn Turn.start(mut t: Turn, at: f64) {
+    t.open = true
+    t.began = at
+    t.active = at
+    t.spent = 0.0
+    t.unknown = false
+    t.last = Map.new()
+}
+pub fn Turn.cost(t: Turn) -> Option<f64> { if t.unknown { .None } else { .Some(t.spent) } }
+/// Takes the events in, in order of time, and returns the turns that finished.
+pub fn Desk.hear(mut d: Desk, all: Vec<Event>, p: Prices) -> Vec<Done> {
+    let out: Vec<Done> = []
+    let order: Vec<(i64, u64)> = []
+    for i in 0..all.len() { order.push(((all[i].at * 1000.0).to_i64(), i)) }
+    order.sort()
+    for (_, i) in order {
+        let e = all[i]
+        if e.kind == "meta" { if !d.names.contains(e.key) { d.names.insert(e.key.clone(), (e.id.clone(), e.sub)) } }
+        let key = e.key.clone()
+        let sub = e.sub
+        if d.names.lookup(e.key) is .Some(n) { key = n.0.clone(); sub = n.1 }
+        let at = d.turns.len()
+        for k in 0..d.turns.len() { if d.turns[k].key == key { at = k; break } }
+        if at == d.turns.len() { d.turns.push(Turn { agent: e.agent.clone(), key, project: e.project.clone() }) }
+        if d.step(at, e, sub, p) is .Some(done) { out.push(done) }
+    }
+    out
+}
+fn Desk.step(mut d: Desk, i: u64, e: Event, sub: bool, p: Prices) -> Option<Done> {
+    let t = d.turns[i].clone()
+    if !sub && e.project != "" { t.project = e.project.clone() }
+    let stale = !t.open || e.at - t.active > QUIET
+    let out: Option<Done> = .None
+    match e.kind {
+        "start" => if !sub { t.start(e.at) }
+        "open" => if !sub { if stale { t.start(e.at) } else { t.active = e.at } }
+        "work" => if !sub && !t.open { t.start(e.at) } else if t.open { t.active = std.f64.max(t.active, e.at) }
+        "seen" => if t.open { t.active = std.f64.max(t.active, e.at) }
+        "model" => if !sub { t.model = e.model.clone() }
+        "tier" => if !sub { t.tier = e.tier.clone() }
+        "call" | "count" => {
+            if e.kind == "call" { t.records = true }
+            if !sub && e.model != "" { t.model = e.model.clone() }
+            if t.open && (e.kind == "call" || !t.records) {
+                let tier = if e.tier != "" { e.tier } else { t.tier }
+                let model = if e.model != "" { e.model } else { t.model }
+                if cost(p, model, e.tokens, tier) is .Some(c) {
+                    let before = t.last.lookup(e.id) ?? 0.0
+                    if c > before { t.spent += c - before; t.last.insert(e.id.clone(), c) }
+                } else { t.unknown = true }
+                t.active = std.f64.max(t.active, e.at)
+            }
+        }
+        "end" => if !sub && t.open {
+            t.open = false
+            out = .Some(Done { agent: t.agent.clone(), project: t.project.clone(), seconds: e.at - t.began, cost: t.cost(), at: e.at })
+        }
+        "stop" => if !sub { t.open = false }
+        _ => {}
+    }
+    d.turns[i] = t
+    out
+}
+/// Those at work now, the longest first.
+pub fn Desk.live(d: Desk, now: f64) -> Vec<Turn> {
+    let out: Vec<Turn> = []
+    for t in d.turns { if t.open && now - t.active < QUIET { out.push(t.clone()) } }
+    out.sort_by({ a, b => (a.began * 1000.0).to_i64().cmp((b.began * 1000.0).to_i64()) })
+    out
+}
+pub fn Desk.tidy(mut d: Desk, now: f64) {
+    let kept: Vec<Turn> = []
+    for t in d.turns { if now - std.f64.max(t.active, t.began) < FORGET { kept.push(t.clone()) } }
+    d.turns = kept
+}
+
+fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+/// `0:42`, `12:05` or `1:02:05`.
+pub fn clock(seconds: f64) -> str {
+    let s = std.num.max(0, seconds.to_i64())
+    if s >= 3600 { "${s / 3600}:${two(s % 3600 / 60)}:${two(s % 60)}" } else { "${s / 60}:${two(s % 60)}" }
+}
+/// `42s`, `12m 5s` or `1h 2m`.
+pub fn length(seconds: f64) -> str {
+    let s = std.num.max(0, std.f64.round(seconds).to_i64())
+    if s >= 3600 { "${s / 3600}h ${s % 3600 / 60}m" } else if s >= 60 { "${s / 60}m ${s % 60}s" } else { "${s}s" }
+}
+/// Nothing for an unknown or empty one.
+pub fn money(c: Option<f64>) -> str {
+    let c = if c is .Some(c) { c } else { return "" }
+    if c <= 0.0 { return "" }
+    if c < 0.01 { return "<$$0.01" }
+    let cents = std.f64.round(c * 100.0).to_i64()
+    "$$${cents / 100}.${two(cents % 100)}"
+}
+fn big(s: str) -> str { if s == "" { "" } else { "${s[0..1].upper()}${s[1..s.len()]}" } }
+/// `claude-opus-5-6` as `Opus 5.6`, `gpt-6.3-astra` as `GPT-6.3 Astra`.
+pub fn model_name(model: str) -> str {
+    let id = plain(model)
+    let claude = id.starts_with("claude-")
+    let words = ""
+    let version = ""
+    for s in id.split("-") {
+        if s == "" || s == "claude" || s == "gpt" || s == "latest" { continue }
+        let c = s.byte(0)
+        if c >= 48 && c <= 57 { if s.len() < 6 { version = if version == "" { s.clone() } else { "$version.$s" } } } else { words = if words == "" { big(s) } else { "$words ${big(s)}" } }
+    }
+    let first = if claude { words.clone() } else if id.starts_with("gpt-") { "GPT-$version" } else { return id }
+    let rest = if claude { version } else { words }
+    if first == "" { rest } else if rest == "" { first } else { "$first $rest" }
+}
+
+const LIST: str = r#"{"claude":{"webSearch":0.01,"usOnlyMultiplier":1.1,"models":[{"id":"claude-opus-5","input":5,"output":25,"cacheRead":0.5,"cacheWrite":6.25,"cacheWriteLong":10},{"id":"claude-opus-5-6","input":4,"output":20,"cacheRead":0.2,"cacheWrite":5,"cacheWriteLong":8}]},"codex":{"models":[{"id":"gpt-6.3-astra","input":8,"output":40,"cacheRead":0.4,"fastMultiplier":2,"longContext":{"above":272000,"inputMultiplier":2,"outputMultiplier":1.5}}],"tieredModels":[{"id":"gpt-6.2-sol","input":2,"output":10,"cacheRead":0.1}]}}"#
+fn near(a: Option<f64>, b: f64) -> bool { if a is .Some(a) { std.f64.abs(a - b) < 0.000001 } else { false } }
+test "a model's price, and none for one the list doesn't know" {
+    let p = prices(LIST)
+    assert p.list.len() == 4
+    let t = Tokens { input: 1000000.0, output: 100000.0 }
+    assert near(cost(p, "claude-opus-5-6", t, "standard"), 6.0)
+    assert near(cost(p, "us.anthropic.claude-opus-5-20260101[1m]", t, ""), 7.5)
+    assert cost(p, "claude-opus-5-7", t, "").is_none()
+    assert cost(p, "gpt-6.3-astra-mini", t, "").is_none()
+    assert near(cost(p, "claude-opus-5-6", Tokens { write: 1000000.0, long: 500000.0, read: 1000000.0, domestic: true, searches: 2.0 }, ""), 6.7 * 1.1 + 0.02)
+    assert near(cost(p, "gpt-6.3-astra", Tokens { input: 100000.0, output: 10000.0 }, "priority"), 2.4)
+    assert near(cost(p, "gpt-6.3-astra", Tokens { read: 300000.0, output: 10000.0 }, "default"), 0.24 + 0.6)
+    assert cost(p, "gpt-6.2-sol", t, "fast").is_none() && cost(p, "gpt-6.2-sol", t, "warp").is_none()
+}
+fn say(at: str, rest: str) -> str { "{\"timestamp\":\"2026-12-30T10:$at.000Z\",\"cwd\":\"/a/site\",$rest}" }
+fn answer(at: str, id: str, stop: str, side: bool) -> str { say(at, "\"type\":\"assistant\",\"isSidechain\":$side,\"requestId\":\"r\",\"message\":{\"id\":\"$id\",\"model\":\"claude-opus-5-6\",\"stop_reason\":\"$stop\",\"usage\":{\"input_tokens\":1000000,\"output_tokens\":0}}") }
+fn hear(mut d: Desk, lines: Vec<(str, str)>) -> Vec<Done> {
+    let all: Vec<Event> = []
+    for (path, l) in lines { for e in (if path.contains("codex") { codex(l, path) } else { claude(l, path) }) { all.push(e.clone()) } }
+    d.hear(all, prices(LIST))
+}
+test "a Claude turn with a helper, its repeated lines and its end" {
+    let d = Desk {}
+    let asked = say("00:00", "\"type\":\"user\",\"message\":{\"content\":\"do it\"}")
+    let more = say("01:00", "\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"and this\"}]}")
+    assert hear(mut d, [("/p/s.jsonl", asked), ("/p/s.jsonl", answer("00:10", "m1", "tool_use", false)), ("/p/s.jsonl", answer("00:11", "m1", "tool_use", false)), ("/p/s.jsonl", more), ("/p/s/subagents/a.jsonl", answer("01:30", "m2", "end_turn", true))]).is_empty()
+    let now = d.turns[0].began + 95.0
+    let live = d.live(now)
+    assert live.len() == 1 && near(live[0].cost(), 8.0) && live[0].project == "site"
+    assert clock(now - live[0].began) == "1:35"
+    let done = hear(mut d, [("/p/s.jsonl", answer("02:05", "m3", "end_turn", false)), ("/p/s.jsonl", answer("02:05", "m3", "end_turn", false))])
+    assert done.len() == 1 && done[0].seconds == 125.0 && near(done[0].cost, 12.0)
+    assert d.live(now).is_empty()
+}
+test "a Claude turn that was stopped, left or never begun" {
+    let d = Desk {}
+    let asked = say("00:00", "\"type\":\"user\",\"message\":{\"content\":\"do it\"}")
+    let cut = say("00:20", "\"type\":\"user\",\"message\":{\"content\":[{\"type\":\"text\",\"text\":\"[Request interrupted by user for tool use]\"}]}")
+    let local = say("00:30", "\"type\":\"user\",\"message\":{\"content\":\"<local-command-stdout>ok</local-command-stdout>\"}")
+    assert hear(mut d, [("/p/s.jsonl", asked), ("/p/s.jsonl", cut), ("/p/s.jsonl", local)]).is_empty()
+    assert d.live(d.turns[0].active + 1.0).is_empty()
+    let _ = hear(mut d, [("/p/s.jsonl", say("05:00", "\"type\":\"user\",\"long\":false"))])
+    let began = d.turns[0].began
+    assert d.live(began + 599.0).len() == 1 && d.live(began + 601.0).is_empty()
+    // Asked again after a long silence: a turn of its own.
+    let _ = hear(mut d, [("/p/s.jsonl", say("35:00", "\"type\":\"user\",\"message\":{\"content\":\"go on\"}"))])
+    assert d.turns[0].began == began + 1800.0
+    let _ = hear(mut d, [("/p/t.jsonl", say("35:00", "\"type\":\"user\",\"isMeta\":true,\"message\":{\"content\":\"note\"}"))])
+    assert d.turns.len() == 1
+}
+fn note(at: str, kind: str, payload: str) -> str { say(at, "\"type\":\"$kind\",\"payload\":{$payload}") }
+test "a Codex turn, a helper of it and an older tool" {
+    let d = Desk {}
+    let a = "/codex/a.jsonl"
+    let b = "/codex/b.jsonl"
+    let use_of = "{\"input_tokens\":200000,\"cached_input_tokens\":100000,\"output_tokens\":10000,\"total_tokens\":210000}"
+    let count = note("00:21", "event_msg", "\"type\":\"token_count\",\"info\":{\"last_token_usage\":$use_of,\"total_token_usage\":$use_of}")
+    let _ = hear(mut d, [(a.clone(), note("00:00", "session_meta", "\"id\":\"one\",\"session_id\":\"one\",\"source\":\"cli\",\"cwd\":\"/x/app\"")), (a.clone(), note("00:01", "event_msg", "\"type\":\"task_started\"")), (a.clone(), note("00:02", "turn_context", "\"model\":\"gpt-6.3-astra\",\"cwd\":\"/x/app\"")),
+        (a.clone(), note("00:20", "token_usage_record", "\"response_id\":\"r1\",\"model\":\"gpt-6.3-astra\",\"usage\":$use_of")), (a.clone(), count.clone())])
+    assert d.turns.len() == 1 && near(d.turns[0].cost(), 1.24) && d.turns[0].project == "app"
+    let _ = hear(mut d, [(b.clone(), note("00:22", "session_meta", "\"id\":\"two\",\"session_id\":\"one\",\"source\":{\"subagent\":{}}")), (b.clone(), note("00:23", "event_msg", "\"type\":\"task_started\"")), (b.clone(), note("00:24", "token_usage_record", "\"response_id\":\"r2\",\"model\":\"gpt-6.3-astra\",\"usage\":$use_of")), (b.clone(), note("00:25", "event_msg", "\"type\":\"task_complete\""))])
+    let done = hear(mut d, [(a.clone(), note("01:01", "event_msg", "\"type\":\"task_complete\""))])
+    assert done.len() == 1 && done[0].seconds == 60.0 && near(done[0].cost, 2.48)
+    let c = "/codex/c.jsonl"
+    let old = hear(mut d, [(c.clone(), note("00:00", "session_meta", "\"id\":\"three\"")), (c.clone(), note("00:01", "event_msg", "\"type\":\"task_started\"")), (c.clone(), note("00:02", "turn_context", "\"model\":\"gpt-6.3-astra\"")), (c.clone(), count.clone()), (c.clone(), count.clone()), (c.clone(), note("00:41", "event_msg", "\"type\":\"task_complete\""))])
+    assert old.len() == 1 && near(old[0].cost, 1.24)
+}
+test "how a turn is written" {
+    assert clock(42.4) == "0:42" && clock(725.0) == "12:05" && clock(3725.0) == "1:02:05"
+    assert length(41.6) == "42s" && length(725.0) == "12m 5s" && length(3725.0) == "1h 2m"
+    assert money(.Some(3.417)) == "$$3.42" && money(.Some(0.004)) == "<$$0.01" && money(.Some(0.0)) == "" && money(.None) == ""
+    assert model_name("claude-opus-5-6") == "Opus 5.6" && model_name("claude-haiku-4-5-20251001") == "Haiku 4.5" && model_name("gpt-6.3-astra") == "GPT-6.3 Astra"
+}

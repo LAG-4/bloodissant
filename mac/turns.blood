@@ -1,0 +1,82 @@
+/// The session logs of Claude Code and Codex. Only read, and nothing of them leaves this Mac.
+namespace mac
+
+fn taken(c: Obj) -> str needs { Beside } {
+    if !c.ok() { return "" }
+    let out: Option<str> = try Beside.as_text(c).to_str()
+    Beside.free(Beside.as_text(c))
+    out ?? ""
+}
+/// What was written since. A log not seen before is read from its start, so that a turn under way is known whole.
+pub fn read_turns(seen: Map<str, u64>, since: f64) -> core.turns.Heard needs { Rt, Beside } {
+    let out = core.turns.Heard {}
+    for (who, root) in [("claude", "${home()}/.claude/projects"), ("codex", "${home()}/.codex/sessions")] {
+        for entry in taken(Beside.logs(c_words(root), since)).split("\n") {
+            let at: Option<u64> = try entry.find("\t")
+            let at = if at is .Some(at) { at } else { continue }
+            let size = std.num.parse_u64(entry[0..at]) ?? 0
+            let path: str = entry[at + 1..entry.len()].clone()
+            let from = seen.lookup(path) ?? 0
+            // A shorter one was written anew.
+            if size < from { from = 0 }
+            let next: i64 = from.to_i64()
+            if size > from {
+                for l in taken(Beside.log_lines(c_words(path), from, if who == "codex" { 1 } else { 0 }, mut next)).split("\n") {
+                    if l == "" { continue }
+                    for e in (if who == "codex" { core.turns.codex(l, path) } else { core.turns.claude(l, path) }) { out.events.push(e.clone()) }
+                }
+            }
+            out.seen.insert(path, next.to_u64())
+        }
+    }
+    out
+}
+pub fn price_list() -> core.turns.Prices needs { Rt } {
+    let p = text(Rt.o_oo(Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle")), Rt.sel(c"pathForResource:ofType:"), ns("agent-prices"), ns("json")))
+    core.turns.prices(file_text(if p == "" { "resources/agent-prices.json" } else { p }))
+}
+
+fn agent_sign(who: str, size: f64, tint: str) -> Obj needs { Rt, Draw } { sign_view(if who == "claude" { "sparkle" } else { "chevron.left.forwardslash.chevron.right" }, size, tint) }
+/// Words at the right, in digits of one width.
+fn figures(words: str, size: f64, tint: str) -> Obj needs { Rt } {
+    let l = label(words, size, false, tint)
+    Rt.v_i(l, Rt.sel(c"setAlignment:"), 2)
+    Rt.v_o(l, Rt.sel(c"setFont:"), Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"monospacedDigitSystemFontOfSize:weight:"), size, 0.23))
+    l
+}
+const TURN_ROW: f64 = 24.0
+/// How many rows the page has room for.
+const TURN_ROWS: u64 = 3
+fn turn_rows(v: IslandView) -> u64 { std.num.min(TURN_ROWS, v.live.len() + v.recent.len()) }
+/// Those at work, then the latest that finished.
+fn Island.turns_page(mut b: Island, p: Page, v: IslandView, y: f64) needs { Rt, Draw, Win } {
+    let now = unix_clock()
+    let n = turn_rows(v)
+    for i in 0..n {
+        let row = y + TURN_ROW * i.to_f64()
+        let live = i < v.live.len()
+        let (who, project, model, cost) = if live { let t = v.live[i]; (t.agent.clone(), t.project.clone(), core.turns.model_name(t.model), t.cost()) } else { let d = v.recent[i - v.live.len()]; (d.agent.clone(), d.project.clone(), "finished", d.cost) }
+        let tint = agent_tint(who, 0.0)
+        place(p, if live { agent_sign(who, 10.0, tint) } else { sign_view("checkmark", 10.0, "green") }, 25.0, row + 3.0, 16.0, 16.0)
+        let name = label(if project == "" { agent_name(who) } else { project }, 12.0, true, "white")
+        let wide = std.f64.min(label_width(name), 130.0)
+        place(p, name, 45.0, row + 3.0, wide, 16.0)
+        place(p, label(model, 11.0, false, ISLE_SECONDARY), 47.0 + wide, row + 4.0, std.f64.max(20.0, p.w - 200.0 - wide), 15.0)
+        let clock = figures(if live { core.turns.clock(now - v.live[i].began) } else { core.turns.length(v.recent[i - v.live.len()].seconds) }, 12.0, if live { tint } else { ISLE_SECONDARY })
+        if live { b.rows.push(clock) }
+        place(p, clock, p.w - 86.0, row + 3.0, 62.0, 16.0)
+        place(p, figures(core.turns.money(cost), 12.0, "white"), p.w - 152.0, row + 3.0, 66.0, 16.0)
+    }
+}
+/// The clocks of those at work, while their page is open.
+pub fn Island.clocks(b: Island, began: Vec<f64>) needs { Rt } {
+    let now = unix_clock()
+    for i in 0..std.num.min(b.rows.len(), began.len()) { Rt.v_o(b.rows[i], Rt.sel(c"setStringValue:"), ns(core.turns.clock(now - began[i]))) }
+}
+/// Under the camera for a moment: who finished, how long it took and what it would have cost.
+fn finish_note(p: Page, d: core.turns.Done, y: f64) needs { Rt, Draw } {
+    place(p, sign_view("checkmark.circle.fill", 12.0, "green"), 12.0, y + 2.0, 18.0, 18.0)
+    place(p, label("${agent_name(d.agent)} finished", 12.0, true, "white"), 32.0, y + 3.0, 110.0, 16.0)
+    let cost = core.turns.money(d.cost)
+    place(p, figures(if cost == "" { core.turns.length(d.seconds) } else { "${core.turns.length(d.seconds)} · $cost" }, 12.0, agent_tint(d.agent, 0.0)), p.w - 136.0, y + 3.0, 122.0, 16.0)
+}

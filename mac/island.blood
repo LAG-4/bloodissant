@@ -12,6 +12,8 @@ pub struct Island {
     /// How many letters the running clock was laid out for.
     fits: u64 = 0
     glass: bool = false
+    /// The clocks of the agents' page.
+    rows: Vec<Obj> = []
 }
 pub struct IslandView {
     pub open: bool, pub glass: bool, pub section: str, pub pinned: bool, pub sections: Vec<str>, pub agenda: Agenda, pub countdown: str
@@ -19,6 +21,8 @@ pub struct IslandView {
     pub track: Option<core.playing.Playing>
     /// Each account with its limits and whether it is being asked. `rest` shows the tightest one beside the camera.
     pub agents: Vec<(str, core.limits.Reading, bool)>, pub used: bool, pub rest: bool
+    /// What the agents work on, what they finished, and what was just finished.
+    pub live: Vec<core.turns.Turn>, pub recent: Vec<core.turns.Done>, pub notice: Option<core.turns.Done>
 }
 pub fn elapsed_clock() -> f64 needs { Boards } { Boards.clock(6).to_f64() / 1000000000.0 }
 pub fn timer_chime() needs { Rt, Dials } {
@@ -113,19 +117,23 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     let top = std.f64.max(22.0,bar)
     let timed = v.active && v.reading != ""
     let upcoming = !timed && v.countdown != ""
+    let working = !timed && !upcoming && !v.live.is_empty()
     let tight: Option<(str,core.limits.Window)> = .None
-    if !timed && !upcoming && v.rest {
+    if !timed && !upcoming && !working && v.rest {
         let known: Vec<(str,core.limits.Reading)> = []
         for a in v.agents { known.push((a.0.clone(),a.1.clone())) }
         tight = core.limits.tightest(known,unix_clock())
     }
     // Closed, each ear beside the camera is only as wide as what it shows.
-    let clock = if upcoming { v.countdown.clone() } else if timed { v.reading.clone() } else { "" }
+    let clock = if upcoming { v.countdown.clone() } else if timed { v.reading.clone() } else if working { core.turns.clock(unix_clock() - v.live[0].began) } else { "" }
     let ear = if clock != "" { 14.0 + 7.6 * clock.len().to_f64() } else if tight.is_some() { 36.0 } else if camera > 0.0 { 28.0 } else { 44.0 }
-    let w = if v.open { if v.section == "calendar" { 440.0 } else { ISLE_OPEN } } else { camera + ear * 2.0 }
+    let w = if v.open { if v.section == "calendar" { 440.0 } else { ISLE_OPEN } } else if v.notice.is_some() { std.f64.max(262.0,camera + ear * 2.0) } else { camera + ear * 2.0 }
+    let note = if !v.open && v.notice.is_some() { 27.0 } else { 0.0 }
     // Open, the buttons sit beside the camera and the page starts under it.
     let head = if camera > 0.0 { top } else { 36.0 }
-    let h = if v.open { head + (match v.section { "calendar" => 371.0, "agents" => 146.0, _ => 154.0 }) } else if camera > 0.0 { top } else { top - 4.0 }
+    let h = if v.open { head + (match v.section { "calendar" => 371.0, "agents" => 146.0 + (if turn_rows(v) == 0 { 0.0 } else { 10.0 + TURN_ROW * turn_rows(v).to_f64() }), _ => 154.0 }) } else if camera > 0.0 { top + note } else { top - 4.0 + note }
+    // The strip beside the camera.
+    let strip = h - note
     let gap = if camera > 0.0 { 0.0 } else { 2.0 }
     if !b.window.ok() || b.glass != v.glass {
         if b.window.ok() { b.hide(); Rt.v(b.window,Rt.sel(c"release")) }
@@ -149,7 +157,7 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
         Rt.v_o(body,Rt.sel(c"addTrackingArea:"),area)
         Rt.v(area,Rt.sel(c"release"))
     }
-    let radius = if v.open { 24.0 } else if camera > 0.0 { 11.0 } else { h / 2.0 }
+    let radius = if v.open { 24.0 } else if note > 0.0 { 16.0 } else if camera > 0.0 { 11.0 } else { h / 2.0 }
     // Beside a camera the island grows out of the screen's edge: its upper corners lie above it.
     let above = if camera > 0.0 { radius } else { 0.0 }
     let outer = Rt.o(b.window,Rt.sel(c"contentView"))
@@ -158,6 +166,7 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     let p = island_page(w,target)
     Draw.frame(p.view,Rt.sel(c"setFrame:"),0.0,0.0,w,h)
     b.digits = NIL
+    b.rows = []
     if v.open {
         let x = 8.0
         for key in v.sections {
@@ -168,21 +177,25 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
         }
         island_sign(p,"isle|pin",if v.pinned { "pin.fill" } else { "pin" },"Keep open",w-78.0,(head-32.0)/2.0,ISLE_SECONDARY)
         island_sign(p,"isle|close","chevron.up","Collapse",w-42.0,(head-32.0)/2.0,ISLE_SECONDARY)
-        if v.section == "calendar" { agenda_page(p,v.agenda,head+8.0) } else if v.section == "agents" { limits_page(p,v,head+4.0) } else if v.section == "timer" { b.timer_page(p,v,head+10.0) } else { island_music(p,v,head+8.0) }
+        if v.section == "calendar" { agenda_page(p,v.agenda,head+8.0) } else if v.section == "agents" { limits_page(p,v,head+4.0); b.turns_page(p,v,head+150.0) } else if v.section == "timer" { b.timer_page(p,v,head+10.0) } else { island_music(p,v,head+8.0) }
     } else {
         if tight is .Some(t) {
             let share = if v.used { t.1.used } else { 100.0 - t.1.used }
             let ring = new(c"NSImageView")
             Rt.v_o(ring,Rt.sel(c"setImage:"),ring_picture(share / 100.0,agent_tint(t.0,t.1.used),14.0))
-            place(p,ring,11.0,(h-14.0)/2.0,14.0,14.0)
+            place(p,ring,11.0,(strip-14.0)/2.0,14.0,14.0)
             let n = middled(core.limits.percent(share),11.0,false,if t.1.used >= 80.0 { agent_tint(t.0,t.1.used) } else { "white" })
             Rt.v_o(n,Rt.sel(c"setFont:"),Rt.o_ff(Rt.cls(c"NSFont"),Rt.sel(c"monospacedDigitSystemFontOfSize:weight:"),11.0,0.23))
-            place(p,n,w-ear-1.0,(h-15.0)/2.0,ear-1.0,15.0)
+            place(p,n,w-ear-1.0,(strip-15.0)/2.0,ear-1.0,15.0)
         } else {
-            place(p,sign_view(if upcoming { "calendar" } else if timed { "timer" } else { "music.note" },12.0,if timed { "orange" } else { "white" }),if clock == "" { (ear-20.0)/2.0 } else { 8.0 },(h-18.0)/2.0,20.0,18.0)
-            if clock != "" { b.clock(p,clock,w-ear,(h-17.0)/2.0,ear-4.0,12.0,if upcoming { "white" } else if v.done { "green" } else { "orange" }) }
+            if working {
+                place(p,agent_sign(v.live[0].agent,11.0,agent_tint(v.live[0].agent,0.0)),8.0,(strip-18.0)/2.0,20.0,18.0)
+                if v.live.len() > 1 { place(p,label("${v.live.len()}",11.0,true,"white"),28.0,(strip-15.0)/2.0,16.0,15.0) }
+            } else { place(p,sign_view(if upcoming { "calendar" } else if timed { "timer" } else { "music.note" },12.0,if timed { "orange" } else { "white" }),if clock == "" { (ear-20.0)/2.0 } else { 8.0 },(strip-18.0)/2.0,20.0,18.0) }
+            if clock != "" { b.clock(p,clock,w-ear,(strip-17.0)/2.0,ear-4.0,12.0,if working { agent_tint(v.live[0].agent,0.0) } else if upcoming { "white" } else if v.done { "green" } else { "orange" }) }
         }
-        let click = button(target,if tight.is_some() { "isle|agents" } else { "isle|open" },"Open Dynamic Island").0
+        if v.notice is .Some(d) { finish_note(p,d,strip) }
+        let click = button(target,if tight.is_some() || working || v.notice.is_some() { "isle|agents" } else { "isle|open" },"Open Dynamic Island").0
         Rt.v_b(click,Rt.sel(c"setTransparent:"),true)
         place(p,click,0.0,0.0,w,h)
     }
