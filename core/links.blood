@@ -93,7 +93,8 @@ fn name_of(pair: str) -> str {
 pub fn maybe(text: str) -> bool {
     let t = core.scan.bare(text)
     if t.len() < 5 { return false }
-    let s = std.text.lower(t[0..5])
+    // The fifth byte may be inside a letter.
+    let s = std.text.lower(t[0..t.floor_char_boundary(5)])
     if s != "http:" && s != "https" { return false }
     for c in t.chars() { if std.text.is_whitespace(c) { return false } }
     true

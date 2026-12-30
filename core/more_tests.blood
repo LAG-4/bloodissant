@@ -171,3 +171,7 @@ test "any blank parts a link's name from what follows" { provide { Lower } {
     assert core.quick.rest("wiki\u{3000}", "Wiki") == .None
 } }
 test "any blank parts the words of a file search" { assert core.files.query("foo\u{3000}bar") == core.files.query("foo bar") }
+test "copied words of any language aren't taken for links" {
+    for s in ["Pizză", "café au lait", "日本語", "httpă", "aaaa😀"] { assert !core.links.maybe(s) }
+    assert core.links.maybe("https://example.com/ă")
+}
