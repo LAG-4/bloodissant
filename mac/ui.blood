@@ -16,6 +16,7 @@ pub extern service Draw {
     fn pictured(r: Obj, s: Sel, image: Obj, w: f64, h: f64) -> Obj = "objc_msgSend";
     fn round(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, a: f64, b: f64) -> Obj = "objc_msgSend";
     fn reveal(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> bool = "objc_msgSend";
+    fn gradient(r: Obj, s: Sel, path: Obj, angle: f64) -> () = "objc_msgSend";
     fn paint(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";
     fn font(r: Obj, s: Sel, size: f64, weight: f64, scale: i64) -> Obj = "objc_msgSend";
     fn set_action(r: Obj, s: Sel, a: Sel) -> () = "objc_msgSend";
@@ -64,8 +65,13 @@ fn font(size: f64, bold: bool) -> Obj needs { Rt } { Rt.o_ff(Rt.cls(c"NSFont"), 
 pub fn tile(symbol: str, tint: str, side: f64) -> Obj needs { Rt, Draw, Win } {
     let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), side, side), Rt.sel(c"autorelease"))
     Rt.v(image, Rt.sel(c"lockFocus"))
+    let shape = Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, side, side, side * 0.27, side * 0.27)
     Rt.v(color(tint), Rt.sel(c"setFill"))
-    Rt.v(Draw.round(Rt.cls(c"NSBezierPath"), Rt.sel(c"bezierPathWithRoundedRect:xRadius:yRadius:"), 0.0, 0.0, side, side, side * 0.24, side * 0.24), Rt.sel(c"fill"))
+    Rt.v(shape, Rt.sel(c"fill"))
+    let shade = Rt.o_f(color("black"), Rt.sel(c"colorWithAlphaComponent:"), 0.12)
+    let shine = Rt.o_f(color("white"), Rt.sel(c"colorWithAlphaComponent:"), 0.18)
+    let wash = Rt.o(Rt.o_oo(alloc(Rt.cls(c"NSGradient")), Rt.sel(c"initWithStartingColor:endingColor:"), shade, shine), Rt.sel(c"autorelease"))
+    Draw.gradient(wash, Rt.sel(c"drawInBezierPath:angle:"), shape, 90.0)
     let look = Rt.o_o(Draw.font(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPointSize:weight:scale:"), side * 0.52, 0.23, 2), Rt.sel(c"configurationByApplyingConfiguration:"), Rt.o_o(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPaletteColors:"), array([color("white")])))
     let s = Rt.o_o(Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(symbol), NIL), Rt.sel(c"imageWithSymbolConfiguration:"), look)
     if s.ok() {
@@ -76,10 +82,29 @@ pub fn tile(symbol: str, tint: str, side: f64) -> Obj needs { Rt, Draw, Win } {
     image
 }
 
+fn marker(tint: str) -> Obj needs { Rt } {
+    let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
+    Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
+    Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
+    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 9.0)
+    Rt.v_o(b, Rt.sel(c"setFillColor:"), color(tint))
+    b
+}
+fn selection(radius: f64) -> Obj needs { Rt } {
+    let b = marker("accent")
+    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), radius)
+    Rt.v_o(b, Rt.sel(c"setFillColor:"), Rt.o_f(color("accent"), Rt.sel(c"colorWithAlphaComponent:"), 0.22))
+    if Rt.b(workspace(), Rt.sel(c"accessibilityDisplayShouldIncreaseContrast")) {
+        Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 1.5)
+        Rt.v_o(b, Rt.sel(c"setBorderColor:"), color(""))
+    }
+    b
+}
+
 /// A page being filled from the top. `w` is its width.
 pub struct Page { pub view: Obj, pub y: f64 = 20.0, pub w: f64, pub target: Obj, card: f64 = -1.0, tall: f64 = 0.0, seen: f64 = -1.0, seen_to: f64 = 0.0 }
 const EDGE: f64 = 22.0
-const ROW: f64 = 42.0
 
 pub fn page(w: f64, target: Obj) -> Page needs { Rt, Draw } {
     let v = Rt.o(Rt.o(alloc(flipped_class()), Rt.sel(c"init")), Rt.sel(c"autorelease"))
@@ -99,9 +124,13 @@ pub fn label(words: str, size: f64, bold: bool, tint: str) -> Obj needs { Rt } {
 }
 /// How wide a label must be to show all its words. The size AppKit gives leaves out the space at both ends.
 fn label_width(l: Obj) -> f64 needs { Rt, Win } { std.f64.ceil(Win.size(l, Rt.sel(c"intrinsicContentSize")).x) + 5.0 }
-pub fn Page.title(mut p: Page, words: str) needs { Rt, Draw } {
-    place(p, label(words, 22.0, true, ""), EDGE, p.y, p.w - EDGE * 2.0, 28.0)
-    p.y += 42.0
+pub struct Tab { pub group: str = "", pub title: str, pub symbol: str, pub tint: str }
+pub fn Page.title(mut p: Page, tab: Tab) needs { Rt, Draw, Win } {
+    p.y = 4.0
+    let icon = view_of(tile(tab.symbol, tab.tint, 36.0), 36.0)
+    place(p, icon.0, EDGE, p.y, icon.1, icon.2)
+    place(p, label(tab.title, 23.0, true, ""), EDGE + 46.0, p.y + 3.0, p.w - EDGE * 2.0 - 46.0, 30.0)
+    p.y += 56.0
 }
 pub fn Page.heading(mut p: Page, words: str) needs { Rt, Draw } {
     p.end()
@@ -129,12 +158,10 @@ pub fn Page.look_at(mut p: Page, from: f64) {
 /// Closes the rounded panel behind the rows so far.
 pub fn Page.end(mut p: Page) needs { Rt, Draw } {
     if p.card < 0.0 { return }
-    let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
-    Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
-    Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
-    Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
-    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 10.0)
-    Rt.v_o(b, Rt.sel(c"setFillColor:"), color("card"))
+    let b = marker("card")
+    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 14.0)
+    Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.5)
+    Rt.v_o(b, Rt.sel(c"setBorderColor:"), Rt.o_f(color(""), Rt.sel(c"colorWithAlphaComponent:"), 0.09))
     Draw.frame(b, Rt.sel(c"setFrame:"), EDGE, p.card, p.w - EDGE * 2.0, p.y - p.card)
     Draw.below(p.view, Rt.sel(c"addSubview:positioned:relativeTo:"), b, -1, NIL)
     p.y += 20.0
@@ -143,25 +170,26 @@ pub fn Page.end(mut p: Page) needs { Rt, Draw } {
 /// One line of a panel: words at the left, controls at the right in the order given. `inset` moves it under the line above.
 pub fn Page.row(mut p: Page, words: str, controls: Vec<(Obj, f64, f64)>, inset: bool) needs { Rt, Draw } {
     p.begin()
-    if p.y > p.card {
+    if p.y > p.card && !inset {
         let line = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
         Rt.v_i(line, Rt.sel(c"setBoxType:"), 2)
         place(p, line, EDGE + 14.0, p.y, p.w - EDGE * 2.0 - 28.0, 1.0)
     }
+    let high = if inset { 36.0 } else { 46.0 }
     let right = p.w - EDGE - 14.0
     let i = controls.len()
     while i > 0 {
         i -= 1
         let (v, w, h) = controls[i]
         right -= w
-        place(p, v, right, p.y + (ROW - h) / 2.0, w, h)
+        place(p, v, right, p.y + (high - h) / 2.0, w, h)
         right -= 8.0
     }
     // The words name the control for VoiceOver too.
     if controls.len() == 1 && Rt.b_o(controls[0].0, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSControl")) && !is_field(controls[0].0) { Rt.v_o(controls[0].0, Rt.sel(c"setAccessibilityLabel:"), ns(words)) }
     let x = EDGE + (if inset { 34.0 } else { 14.0 })
-    place(p, label(words, 13.0, false, if inset { "dim" } else { "" }), x, p.y + 12.0, right - x - 4.0, 18.0)
-    p.y += ROW
+    place(p, label(words, 13.0, false, if inset { "dim" } else { "" }), x, p.y + (high - 18.0) / 2.0, right - x - 4.0, 18.0)
+    p.y += high
 }
 /// Something as wide as a panel, without words beside it.
 pub fn Page.wide(mut p: Page, v: Obj, h: f64) needs { Rt, Draw } {
@@ -328,9 +356,10 @@ pub fn editor_text(t: Obj) -> str needs { Rt } { text(Rt.o(t, Rt.sel(c"string"))
 /// A window with a sidebar and a page beside it. Made once, then filled again whenever its content changes.
 @derive(Copy)
 pub struct Settings { pub window: Obj = NIL, side: Obj = NIL, main: Obj = NIL, foot: Obj = NIL }
-const SIDE: f64 = 216.0
-const WIDE: f64 = 760.0
-const TALL: f64 = 540.0
+const SIDE: f64 = 232.0
+const WIDE: f64 = SIDE + PAGE_W
+const RAIL: f64 = SIDE - 8.0
+const TITLEBAR: f64 = 52.0
 pub const PAGE_W: f64 = 544.0
 fn scroller(x: f64, w: f64, h: f64, sizing: i64) -> Obj needs { Rt, Win } {
     let s = Win.framed(alloc(Rt.cls(c"NSScrollView")), Rt.sel(c"initWithFrame:"), x, 0.0, w, h)
@@ -350,14 +379,20 @@ pub fn Settings.open(mut s: Settings, title: str, high: f64) needs { Rt, Win, Dr
     Rt.v_o(w, Rt.sel(c"setTitle:"), ns(title))
     Draw.size(w, Rt.sel(c"setContentMinSize:"), WIDE, 360.0)
     Draw.size(w, Rt.sel(c"setContentMaxSize:"), WIDE, 1400.0)
+    // Unified titlebar spacing keeps the standard window controls inside the inset sidebar.
+    let bar = Rt.o(Rt.o_o(alloc(Rt.cls(c"NSToolbar")), Rt.sel(c"initWithIdentifier:"), ns(title)), Rt.sel(c"autorelease"))
+    Rt.v_i(w, Rt.sel(c"setToolbarStyle:"), 3)
+    Rt.v_o(w, Rt.sel(c"setToolbar:"), bar)
     let all = Rt.o(w, Rt.sel(c"contentView"))
-    let glass = Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, SIDE, high)
-    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 7)
+    let (glass, inside) = surface(RAIL, high - 16.0, 20.0, 7, true)
+    Draw.frame(glass, Rt.sel(c"setFrame:"), 8.0, 8.0, RAIL, high - 16.0)
     Rt.v_i(glass, Rt.sel(c"setAutoresizingMask:"), 16)
     Rt.v_o(all, Rt.sel(c"addSubview:"), glass)
-    s.side = scroller(0.0, SIDE, high - 44.0, 16)
-    s.main = scroller(SIDE, WIDE - SIDE, high - 28.0, 16)
-    Rt.v_o(glass, Rt.sel(c"addSubview:"), s.side)
+    s.side = scroller(0.0, RAIL, high - TITLEBAR - 16.0, 16)
+    Draw.size(s.side, Rt.sel(c"setFrameOrigin:"), 0.0, 8.0)
+    s.main = scroller(SIDE, WIDE - SIDE, high - TITLEBAR, 16)
+    for scroll in [s.side, s.main] { Rt.v_b(scroll, Rt.sel(c"setAutomaticallyAdjustsContentInsets:"), false) }
+    Rt.v_o(inside, Rt.sel(c"addSubview:"), s.side)
     Rt.v_o(all, Rt.sel(c"addSubview:"), s.main)
     Rt.v(w, Rt.sel(c"center"))
     s.window = w
@@ -391,7 +426,7 @@ pub fn Settings.under(mut s: Settings, target: Obj, words: str, controls: Vec<(O
     }
     let all = Win.rect(Rt.o(s.window, Rt.sel(c"contentView")), Rt.sel(c"bounds"))
     let room = if controls.is_empty() { 0.0 } else { FOOT }
-    Draw.frame(s.main, Rt.sel(c"setFrame:"), SIDE, room, WIDE - SIDE, all.h - 28.0 - room)
+    Draw.frame(s.main, Rt.sel(c"setFrame:"), SIDE, room, WIDE - SIDE, all.h - TITLEBAR - room)
     if controls.is_empty() { return }
     let p = page(WIDE - SIDE, target)
     let line = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
@@ -413,34 +448,35 @@ pub fn Settings.under(mut s: Settings, target: Obj, words: str, controls: Vec<(O
     Rt.v_o(Rt.o(s.window, Rt.sel(c"contentView")), Rt.sel(c"addSubview:"), p.view)
     s.foot = p.view
 }
-/// The sidebar's rows: what is shown, its symbol, its colour and the command.
-pub fn Settings.list(s: Settings, target: Obj, rows: Vec<(str, str, str, str)>, picked: u64) needs { Rt, Draw, Win } {
-    let p = page(SIDE, target)
+/// Group titles share the scroll view with the buttons but never take a tab index.
+pub fn Settings.list(s: Settings, target: Obj, rows: Vec<Tab>, picked: u64, command: str) needs { Rt, Draw, Win } {
+    let p = page(RAIL, target)
     p.y = 4.0
     for i in 0..rows.len() {
-        let (title, symbol, tint, command) = rows[i]
+        let tab = rows[i]
+        if tab.group != "" {
+            place(p, label(tab.group, 11.0, true, "dim"), 16.0, p.y + 14.0, RAIL - 32.0, 16.0)
+            p.y += 34.0
+        }
         if i == picked {
-            let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
-            Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
-            Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
-            Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
-            Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 7.0)
-            Rt.v_o(b, Rt.sel(c"setFillColor:"), color("accent"))
-            place(p, b, 10.0, p.y, SIDE - 20.0, 32.0)
+            place(p, selection(17.0), 8.0, p.y, RAIL - 16.0, 34.0)
+            p.seen = p.y - 4.0
+            p.seen_to = p.y + 42.0
         }
         let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
         Rt.v_b(v, Rt.sel(c"setBordered:"), false)
         Rt.v_i(v, Rt.sel(c"setAlignment:"), 0)
-        Rt.v_o(v, Rt.sel(c"setImage:"), tile(symbol, tint, 20.0))
+        Rt.v_o(v, Rt.sel(c"setImage:"), tile(tab.symbol, tab.tint, 20.0))
         Rt.v_i(v, Rt.sel(c"setImagePosition:"), 7)
-        Rt.v_o(v, Rt.sel(c"setTitle:"), ns("  $title"))
-        Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(title))
-        Rt.v_o(v, Rt.sel(c"setFont:"), font(13.0, false))
-        if i == picked { Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("white")) }
-        send_to(v, target, command)
-        place(p, v, 18.0, p.y, SIDE - 36.0, 32.0)
-        p.y += 34.0
+        Rt.v_o(v, Rt.sel(c"setTitle:"), ns("  ${tab.title}"))
+        Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(tab.title))
+        Rt.v_o(v, Rt.sel(c"setFont:"), font(13.0, i == picked))
+        if i == picked { Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("")) }
+        send_to(v, target, "$command|$i")
+        place(p, v, 18.0, p.y, RAIL - 36.0, 34.0)
+        p.y += 36.0
     }
+    p.y += 8.0
     fill(s.side, p, true)
 }
 

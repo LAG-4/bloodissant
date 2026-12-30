@@ -15,7 +15,7 @@ pub fn on(key: str) -> bool needs { Store } { Store.flag(key) ?? starts_on(key) 
 fn starts_on(key: str) -> bool { match key { "hotkeyEnabled" | "musicBlockPlayReplacement" | "diskImageInstallerTrashesDownload" | "bluetoothSleepRestoreOnWake" | "quitProtectionQuitShowFeedback" | "quitProtectionCloseShowFeedback" | "clipboardHistoryShortcutEnabled" | "screenOCRShowCopyConfirmation" | "finderCutPasteShowHUD" | "cleanerScheduleNotify" | "appUpdatesNotify" | "appUpdatesIncludeHomebrewApps" | "appUpdatesIncludeAppStore" | "appUpdatesIncludeOnlineCatalog" | "mediaGIFLoops" | "mediaImageStripMetadata" | "mediaTextAccurate" | "wallpaperApplyAllDisplays" | "scratchpadCloseOnClickOutside" | "shelfShortcutEnabled" | "shelfShakeToOpen" | "shelfDropZoneEnabled" | "shelfRemoveAfterDrop" | "switcherEnabled" | "switcherTreatHiddenAppsLikeMinimized" | "switcherShowFullscreenWindows" | "switcherShowShortcutHints" => true, _ => false } }
 
 /// A switch. `skip` names its list of apps to leave alone, when it has one.
-pub struct Toggle { pub key: str, pub title: str, pub skip: str = "", pub skip_title: str = "Leave these apps alone" }
+pub struct Toggle { pub key: str, pub title: str, pub skip: str = "", pub skip_title: str = "Excluded apps" }
 pub struct Group { pub title: str, pub toggles: Vec<Toggle> }
 /// `Names` are pairs of what is stored and what is shown.
 pub enum Values { Names { names: Vec<(str, str)>, default: str }, Keys { keys: Vec<core.wheel.Key>, default: core.wheel.Key }, Range { lo: i64, hi: i64, by: i64, default: i64 } }
@@ -64,9 +64,9 @@ pub fn awake() -> core.awake.Rules needs { Store } {
 /// Words shown on screen for a moment.
 pub fn notices() -> Vec<Toggle> {
     [
-        Toggle { key: "quitProtectionQuitShowFeedback", title: "Say how to confirm ⌘Q" }
-        Toggle { key: "quitProtectionCloseShowFeedback", title: "Say how to confirm ⌘W" }
-        Toggle { key: "finderCutPasteShowHUD", title: "Say what happened to cut files" }
+        Toggle { key: "quitProtectionQuitShowFeedback", title: "Show how to confirm ⌘Q" }
+        Toggle { key: "quitProtectionCloseShowFeedback", title: "Show how to confirm ⌘W" }
+        Toggle { key: "finderCutPasteShowHUD", title: "Show Finder cut and paste notifications" }
         Toggle { key: "screenOCRShowCopyConfirmation", title: "Show text copied from the screen" }
     ]
 }
@@ -219,7 +219,7 @@ fn wheel_toggles() -> Vec<Toggle> {
         Toggle { key: "linearScrollEnabled", title: "Linear scrolling", skip: "linearScrollExceptions" }
         Toggle { key: "scrollHorizontalEnabled", title: "Scroll sideways while holding a key" }
         Toggle { key: "scrollSpeedEnabled", title: "Scroll faster while holding a key", skip: "scrollSpeedExceptions" }
-        Toggle { key: "pinchZoomEnabled", title: "Pinch Zoom" }
+        Toggle { key: "pinchZoomEnabled", title: "Pinch zoom" }
     ]
 }
 

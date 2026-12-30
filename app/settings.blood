@@ -1,52 +1,49 @@
 /// The settings window. Its pages come from the same lists the menu uses, so a feature added there has a page here.
 namespace app
 
-struct Tab { title: str, symbol: str, tint: str }
-fn tabs() -> Vec<Tab> {
+fn tabs() -> Vec<mac.Tab> {
     [
-        Tab { title: "General", symbol: "gearshape.fill", tint: "gray" }
-        Tab { title: AWAKE, symbol: "cup.and.saucer.fill", tint: "orange" }
-        Tab { title: "Mouse wheel", symbol: "computermouse.fill", tint: "blue" }
-        Tab { title: "Buttons and pointer", symbol: "cursorarrow.click.2", tint: "indigo" }
-        Tab { title: "Worn hardware", symbol: "bandage.fill", tint: "pink" }
-        Tab { title: HYPER, symbol: "capslock.fill", tint: "purple" }
-        Tab { title: "Quit protection", symbol: "hand.raised.fill", tint: "red" }
-        Tab { title: "Finder", symbol: "folder.fill", tint: "blue" }
-        Tab { title: "Windows and Dock", symbol: "macwindow", tint: "teal" }
-        Tab { title: SWITCHER, symbol: "rectangle.on.rectangle", tint: "blue" }
-        Tab { title: LAYOUTS, symbol: "rectangle.split.2x2.fill", tint: "purple" }
-        Tab { title: DIAL, symbol: "circle.grid.cross.fill", tint: "purple" }
-        Tab { title: CLIPBOARD, symbol: "doc.on.clipboard.fill", tint: "green" }
-        Tab { title: SEARCH, symbol: "magnifyingglass", tint: "blue" }
-        Tab { title: SCREEN, symbol: "sun.max.fill", tint: "orange" }
-        Tab { title: SNIPPETS, symbol: "text.badge.plus", tint: "orange" }
-        Tab { title: NOTES, symbol: "note.text", tint: "yellow" }
-        Tab { title: SHELF, symbol: "tray.full.fill", tint: "teal" }
-        Tab { title: SOUND, symbol: "speaker.wave.2.fill", tint: "pink" }
-        Tab { title: MENU_BAR, symbol: "menubar.rectangle", tint: "gray" }
-        Tab { title: SHORTCUTS, symbol: "command", tint: "indigo" }
+        mac.Tab { title: "General", symbol: "gearshape.fill", tint: "gray" }
+        mac.Tab { title: AWAKE, symbol: "cup.and.saucer.fill", tint: "orange" }
+        mac.Tab { group: "Mouse and keyboard", title: "Mouse wheel", symbol: "computermouse.fill", tint: "blue" }
+        mac.Tab { title: "Buttons and pointer", symbol: "cursorarrow.click.2", tint: "indigo" }
+        mac.Tab { title: "Worn hardware", symbol: "bandage.fill", tint: "pink" }
+        mac.Tab { title: HYPER, symbol: "capslock.fill", tint: "purple" }
+        mac.Tab { title: "Quit protection", symbol: "hand.raised.fill", tint: "red" }
+        mac.Tab { group: "Desktop", title: "Finder", symbol: "folder.fill", tint: "blue" }
+        mac.Tab { title: "Windows and Dock", symbol: "macwindow", tint: "teal" }
+        mac.Tab { title: SWITCHER, symbol: "rectangle.on.rectangle", tint: "blue" }
+        mac.Tab { title: LAYOUTS, symbol: "rectangle.split.2x2.fill", tint: "purple" }
+        mac.Tab { title: DIAL, symbol: "circle.grid.cross.fill", tint: "purple" }
+        mac.Tab { group: "Tools", title: CLIPBOARD, symbol: "doc.on.clipboard.fill", tint: "green" }
+        mac.Tab { title: SEARCH, symbol: "magnifyingglass", tint: "blue" }
+        mac.Tab { title: SCREEN, symbol: "sun.max.fill", tint: "orange" }
+        mac.Tab { title: SNIPPETS, symbol: "text.badge.plus", tint: "orange" }
+        mac.Tab { title: NOTES, symbol: "note.text", tint: "yellow" }
+        mac.Tab { title: SHELF, symbol: "tray.full.fill", tint: "teal" }
+        mac.Tab { group: "System", title: SOUND, symbol: "speaker.wave.2.fill", tint: "pink" }
+        mac.Tab { title: MENU_BAR, symbol: "menubar.rectangle", tint: "gray" }
+        mac.Tab { title: SHORTCUTS, symbol: "command", tint: "indigo" }
     ]
 }
 
 fn open_settings(mut a: App) needs { mac.Mac } {
-    a.settings.open("Bloodissant Settings", 540.0)
+    a.settings.open("Bloodissant Settings", std.f64.min(680.0, mac.pointer_screen().h))
     fill_settings(a, false)
     a.settings.front()
 }
 fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
     let all = tabs()
-    let rows: Vec<(str, str, str, str)> = []
-    for i in 0..all.len() { rows.push((all[i].title.clone(), all[i].symbol.clone(), all[i].tint.clone(), "tab|$i")) }
-    a.settings.list(a.target, rows, a.tab)
+    a.settings.list(a.target, all, a.tab, "tab")
     let p = mac.page(mac.PAGE_W, a.target)
     let title = all[a.tab].title.clone()
-    p.title(title)
+    p.title(all[a.tab])
     match title {
         "General" => {
             let ok = mac.trusted()
             p.row("Accessibility", if ok { [mac.status("Allowed", "green")] } else { [mac.button(a.target, "trust", "Allow…")] }, false)
             p.row("Open at login", [mac.switch_(a.target, "login", mac.at_login(), "Open at login")], false)
-            p.note("Mouse, keyboard, window and paste features need Accessibility. Turn off the same features in other apps, or both will change the same events.")
+            p.note("Mouse, keyboard, window and paste controls require Accessibility access. To avoid conflicts, turn off the same features in other apps.")
             p.heading("Notices")
             for t in core.settings.notices() { add_row(mut p, a, t) }
         }

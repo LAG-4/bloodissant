@@ -41,14 +41,14 @@ fn group_title(g: str) -> str {
     ""
 }
 
-fn rooms() -> Vec<Tab> {
+fn rooms() -> Vec<mac.Tab> {
     [
-        Tab { title: CLEAN, symbol: "sparkles", tint: "teal" }
-        Tab { title: REMOVE, symbol: "trash.fill", tint: "red" }
-        Tab { title: NEWS, symbol: "arrow.down", tint: "blue" }
-        Tab { title: BREW, symbol: "mug.fill", tint: "orange" }
-        Tab { title: REELS, symbol: "photo.on.rectangle.angled", tint: "purple" }
-        Tab { title: WALLS, symbol: "photo.on.rectangle", tint: "green" }
+        mac.Tab { title: CLEAN, symbol: "sparkles", tint: "teal" }
+        mac.Tab { title: REMOVE, symbol: "trash.fill", tint: "red" }
+        mac.Tab { title: NEWS, symbol: "arrow.down", tint: "blue" }
+        mac.Tab { title: BREW, symbol: "mug.fill", tint: "orange" }
+        mac.Tab { title: REELS, symbol: "photo.on.rectangle.angled", tint: "purple" }
+        mac.Tab { title: WALLS, symbol: "photo.on.rectangle", tint: "green" }
     ]
 }
 const CLEAN: str = "Clean up"
@@ -62,11 +62,9 @@ fn open_tools(mut a: App) needs { mac.Mac } {
 }
 fn fill_tools(mut a: App, keep: bool) needs { mac.Mac } {
     let all = rooms()
-    let rows: Vec<(str, str, str, str)> = []
-    for i in 0..all.len() { rows.push((all[i].title.clone(), all[i].symbol.clone(), all[i].tint.clone(), "tooltab|$i")) }
-    a.tools.list(a.target, rows, a.tool)
+    a.tools.list(a.target, all, a.tool, "tooltab")
     let p = mac.page(mac.PAGE_W, a.target)
-    p.title(all[a.tool].title)
+    p.title(all[a.tool])
     let under: (str, Vec<(mac.Obj, f64, f64)>) = if all[a.tool].title == REMOVE { fill_remove(mut p, mut a) } else if all[a.tool].title == NEWS { fill_news(mut p, mut a) } else if all[a.tool].title == BREW { fill_brew(mut p, mut a) } else if all[a.tool].title == REELS { fill_reels(mut p, mut a) } else if all[a.tool].title == WALLS { fill_walls(mut p, mut a) } else { fill_clean(mut p, a) }
     a.tools.under(a.target, under.0, under.1)
     let (typing, unfinished) = a.tools.typing()

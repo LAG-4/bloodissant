@@ -43,6 +43,9 @@ fn panel_class() -> Obj needs { Rt, Draw } {
 }
 /// A rounded see-through panel without a frame, over every space and full screen apps. `keys` lets it be typed in.
 fn glass_panel(w: f64, h: f64, keys: bool) -> (Obj, Obj) needs { Rt, Draw, Win } {
+    floating_panel(w, h, keys, false)
+}
+fn floating_panel(w: f64, h: f64, keys: bool, liquid: bool) -> (Obj, Obj) needs { Rt, Draw, Win } {
     let p = Win.panel(alloc(if keys { panel_class() } else { Rt.cls(c"NSPanel") }), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, w, h, 128, 2, false)
     Rt.v_i(p, Rt.sel(c"setLevel:"), 25)
     Rt.v_b(p, Rt.sel(c"setOpaque:"), false)
@@ -50,15 +53,29 @@ fn glass_panel(w: f64, h: f64, keys: bool) -> (Obj, Obj) needs { Rt, Draw, Win }
     Rt.v_b(p, Rt.sel(c"setReleasedWhenClosed:"), false)
     Rt.v_o(p, Rt.sel(c"setBackgroundColor:"), color("clear"))
     Rt.v_i(p, Rt.sel(c"setCollectionBehavior:"), 1 | 256)
+    let (outer, inside) = surface(w, h, if liquid { 24.0 } else { 16.0 }, 6, liquid)
+    Rt.v_o(p, Rt.sel(c"setContentView:"), outer)
+    (p, inside)
+}
+/// Glass owns the material. Put controls only in its content view. Older systems use a single effect view.
+fn surface(w: f64, h: f64, radius: f64, material: i64, liquid: bool) -> (Obj, Obj) needs { Rt, Win } {
+    let native = Rt.cls(c"NSGlassEffectView")
+    if liquid && native.ok() && !Rt.b(workspace(), Rt.sel(c"accessibilityDisplayShouldReduceTransparency")) {
+        let outer = Rt.o(Win.framed(alloc(native), Rt.sel(c"initWithFrame:"), 0.0, 0.0, w, h), Rt.sel(c"autorelease"))
+        let inside = Rt.o(Win.framed(alloc(Rt.cls(c"NSView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, w, h), Rt.sel(c"autorelease"))
+        Rt.v_i(inside, Rt.sel(c"setAutoresizingMask:"), 2 | 16)
+        Rt.v_f(outer, Rt.sel(c"setCornerRadius:"), radius)
+        Rt.v_o(outer, Rt.sel(c"setContentView:"), inside)
+        return (outer, inside)
+    }
     let glass = Rt.o(Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, w, h), Rt.sel(c"autorelease"))
-    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 6)
+    Rt.v_i(glass, Rt.sel(c"setMaterial:"), material)
     Rt.v_i(glass, Rt.sel(c"setState:"), 1)
     Rt.v_b(glass, Rt.sel(c"setWantsLayer:"), true)
     let layer = Rt.o(glass, Rt.sel(c"layer"))
-    Rt.v_f(layer, Rt.sel(c"setCornerRadius:"), 16.0)
+    Rt.v_f(layer, Rt.sel(c"setCornerRadius:"), radius)
     Rt.v_b(layer, Rt.sel(c"setMasksToBounds:"), true)
-    Rt.v_o(p, Rt.sel(c"setContentView:"), glass)
-    (p, glass)
+    (glass, glass)
 }
 /// The usable part of the screen the pointer is on.
 pub fn pointer_screen() -> core.layout.Rect needs { Rt, Win } {
@@ -74,7 +91,11 @@ pub fn pointer_screen() -> core.layout.Rect needs { Rt, Win } {
 /// Shows the panel, empty and ready to type in.
 pub fn Picker.open(mut p: Picker, target: Obj, hint: str) needs { Rt, Draw, Win, Pick } {
     if !p.window.ok() {
-        let (w, glass) = glass_panel(PICK_W, FIELD_H, true)
+        let (w, glass) = floating_panel(PICK_W, FIELD_H, true, true)
+        let search = sign_view("magnifyingglass", 19.0, "dim")
+        Draw.frame(search, Rt.sel(c"setFrame:"), 20.0, 16.0, 24.0, 24.0)
+        Rt.v_i(search, Rt.sel(c"setAutoresizingMask:"), 8)
+        Rt.v_o(glass, Rt.sel(c"addSubview:"), search)
         let f = Rt.o_o(Rt.cls(c"NSTextField"), Rt.sel(c"textFieldWithString:"), ns(""))
         for s in [c"setBordered:", c"setDrawsBackground:"] { Rt.v_b(f, Rt.sel(s), false) }
         Rt.v_i(f, Rt.sel(c"setFocusRingType:"), 1)
@@ -123,15 +144,6 @@ fn picture_in(p: Page, o: Offer, x: f64, y: f64, side: f64) needs { Rt, Draw, Wi
     Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
     place(p, l, x - 6.0, y - 1.0, side + 12.0, side + 4.0)
 }
-fn marker(tint: str) -> Obj needs { Rt } {
-    let b = Rt.o(Rt.o(alloc(Rt.cls(c"NSBox")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
-    Rt.v_i(b, Rt.sel(c"setBoxType:"), 4)
-    Rt.v_i(b, Rt.sel(c"setTitlePosition:"), 0)
-    Rt.v_f(b, Rt.sel(c"setBorderWidth:"), 0.0)
-    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), 9.0)
-    Rt.v_o(b, Rt.sel(c"setFillColor:"), color(tint))
-    b
-}
 /// An invisible button over a row, which sends `pick|N`.
 fn cover(page: Page, i: u64, says: str, x: f64, y: f64, w: f64, h: f64) needs { Rt, Draw } {
     let v = Rt.o(Rt.o(alloc(Rt.cls(c"NSButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
@@ -151,13 +163,12 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
     let tall = if bare { BARE_H } else { TILE_H }
     for i in 0..offers.len() {
         let o = offers[i]
-        let strong = if i == at { "white" } else { "" }
-        let soft = if i == at { "white" } else { "dim" }
+        let soft = if i == at { "" } else { "dim" }
         if columns > 1 {
             let x = 10.0 + (i % columns).to_f64() * step
             let y = list.y + (i / columns).to_f64() * tall
             if i == at {
-                place(list, marker("accent"), x + 3.0, y + 2.0, step - 6.0, tall - 4.0)
+                place(list, selection(17.0), x + 3.0, y + 2.0, step - 6.0, tall - 4.0)
                 mark = (y, y + tall)
             }
             if bare {
@@ -166,7 +177,7 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
                 continue
             }
             picture_in(list, o, x + (step - 36.0) / 2.0, y + 14.0, 36.0)
-            let l = label(o.title, 12.0, false, strong)
+            let l = label(o.title, 12.0, i == at, "")
             Rt.v_i(l, Rt.sel(c"setAlignment:"), 1)
             Rt.v_i(l, Rt.sel(c"setMaximumNumberOfLines:"), 2)
             Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 0)
@@ -180,14 +191,14 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
             list.y += PICK_HEAD
         }
         if i == at {
-            place(list, marker("accent"), 10.0, list.y, PICK_W - 20.0, PICK_ROW)
+            place(list, selection(12.0), 10.0, list.y, PICK_W - 20.0, PICK_ROW)
             mark = (list.y, list.y + PICK_ROW)
         }
         picture_in(list, o, 20.0, list.y + 8.0, 24.0)
         let d = label(o.detail, 12.0, false, soft)
         let dw = std.f64.min(label_width(d), 260.0)
         if o.detail != "" { place(list, d, PICK_W - 20.0 - dw, list.y + 12.0, dw, 16.0) } else { dw = 0.0 }
-        place(list, label(o.title, 14.0, false, strong), 54.0, list.y + 10.0, PICK_W - 54.0 - 30.0 - dw, 20.0)
+        place(list, label(o.title, 14.0, i == at, ""), 54.0, list.y + 10.0, PICK_W - 54.0 - 30.0 - dw, 20.0)
         cover(list, i, o.title, 10.0, list.y, PICK_W - 20.0, PICK_ROW)
         list.y += PICK_ROW
     }
@@ -205,7 +216,7 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
     let x = if shown { was.x } else { screen.x + (screen.w - PICK_W) / 2.0 }
     let top = if shown { was.y + was.h } else { screen.y + screen.h * 0.78 }
     Win.v_rect(p.window, Rt.sel(c"setFrame:display:"), x, top - FIELD_H - h, PICK_W, FIELD_H + h, true)
-    Draw.frame(p.field, Rt.sel(c"setFrame:"), 18.0, h + 15.0, PICK_W - 36.0 - if bare { NAME_W } else { 0.0 }, 26.0)
+    Draw.frame(p.field, Rt.sel(c"setFrame:"), 52.0, h + 15.0, PICK_W - 70.0 - if bare { NAME_W } else { 0.0 }, 26.0)
     Rt.v_o(p.says, Rt.sel(c"setStringValue:"), ns(if bare && at < offers.len() { offers[at].title.clone() } else { "" }))
     Draw.frame(p.says, Rt.sel(c"setFrame:"), PICK_W - 20.0 - NAME_W, h + 18.0, NAME_W, 18.0)
     Draw.frame(p.scroll, Rt.sel(c"setFrame:"), 0.0, 0.0, PICK_W, h)

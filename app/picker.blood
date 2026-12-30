@@ -10,7 +10,7 @@ fn open_picker(mut a: App, kind: str) needs { mac.Mac } {
     }
     a.picking = kind.clone()
     a.picked = 0
-    a.picker.open(a.target, match kind { "tools" => "Tools", "clips" => "Search copied text", "snippets" => "Search snippets", "emoji" => "Search emoji", _ => "Search apps, tools and settings" })
+    a.picker.open(a.target, match kind { "tools" => "Search tools", "clips" => "Search copied text", "snippets" => "Search snippets", "emoji" => "Search emoji", _ => "Search apps, tools and settings" })
     if kind == "bar" { gather(mut a) }
     if kind == "emoji" && a.emoji.is_empty() { send(a, "emoji") }
     refresh_picker(mut a)
