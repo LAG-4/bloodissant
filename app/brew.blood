@@ -308,10 +308,12 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
                 a.brew.found[i] = k
             } } }
         }
-        "bad" => {
-            a.brew.loading = false
-            a.brew.checking = false
-            a.brew.seeking = false
+        // An older search that failed says nothing about the one that is on.
+        "bad" => if first == "list" || number(first).to_u64() == a.brew.turn {
+            if first == "list" {
+                a.brew.loading = false
+                a.brew.checking = false
+            } else { a.brew.seeking = false }
             if core.brew.tap_named(after) is .Some(t) {
                 a.brew.tap = t.clone()
                 a.brew.again = "brew|refresh"

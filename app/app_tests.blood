@@ -35,3 +35,19 @@ test "files found for a longer text don't stay under one letter" { provide { mac
     drop_bare(move a)
     assert !there && sought == ""
 } }
+test "only the search that is on can fail" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 2
+    a.brew.seeking = true
+    a.brew.loading = true
+    let _ = brew_done(mut a, "brew|bad|1|Error: older search")
+    let older = a.brew.seeking && a.brew.problem == ""
+    let _ = brew_done(mut a, "brew|bad|list|Error: no list")
+    let list = a.brew.seeking && !a.brew.loading && a.brew.problem != ""
+    let _ = brew_done(mut a, "brew|bad|2|Error: this search")
+    let this = !a.brew.seeking
+    drop_bare(move a)
+    assert older
+    assert list
+    assert this
+} }
