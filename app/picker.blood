@@ -19,6 +19,8 @@ fn open_picker(mut a: App, kind: str) needs { mac.Mac } {
 fn across(kind: str) -> u64 { match kind { "tools" => 4, "emoji" => 10, _ => 1 } }
 fn refresh_picker(mut a: App) needs { mac.Mac } {
     let typed = a.picker.typed()
+    // Only the list that works sums out has an answer to go on with.
+    a.again = ""
     let fresh = match a.picking { "tools" => ranked(tools(a), typed), "clips" => clips(a, typed), "snippets" => snippet_offers(typed), "emoji" => emoji_offers(a, typed), _ => bar(mut a, typed) }
     a.offers = fresh
     if a.picked >= a.offers.len() { a.picked = 0 }

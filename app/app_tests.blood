@@ -51,3 +51,13 @@ test "only the search that is on can fail" { provide { mac.Mac, Hooks } {
     assert list
     assert this
 } }
+test "an answer is gone on with only where it was worked out" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    let _ = answers(mut a, "2+2")
+    let had = a.again != ""
+    a.picking = "clips"
+    refresh_picker(mut a)
+    let left = a.again.clone()
+    drop_bare(move a)
+    assert had && left == ""
+} }
