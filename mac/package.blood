@@ -4,6 +4,6 @@ Package {
     deps: [Dep { name: "core" }]
     ffi: Ffi {
         symbols: ["objc_*", "object_getClass", "class_*", "sel_registerName", "sel_getName", "CF*", "CG*", "AX*", "AE*", "mach_*", "clock_gettime_nsec_np", "pthread_*", "bl_*", "usleep", "getpid", "getuid", "kill", "dlopen", "dlsym", "proc_*", "host_statistics*", "task_self_trap", "sysctl*", "if_indextoname", "IO*", "SC*", "AudioObject*", "AudioHardware*", "RegisterEventHotKey", "UnregisterEventHotKey", "InstallEventHandler", "GetEventDispatcherTarget", "GetEventParameter", "TIS*", "UCKeyTranslate", "LMGetKbdType", "memcpy", "IsSecureEventInputEnabled", "AudioServices*", "MD*", "QL*", "Sec*", "free", "MTL*", "CACurrentMediaTime", "NSBeep", "CM*", "rename", "@indirect"]
-        macos: Link { c_sources: ["call.c", "outside.c", "mix.c"], frameworks: ["AppKit", "ScreenCaptureKit", "Carbon", "CoreAudio", "AudioToolbox", "CoreGraphics", "ApplicationServices", "CoreFoundation", "IOKit", "Vision", "SystemConfiguration", "CoreServices", "AVFoundation", "CoreMedia", "ImageIO", "Metal", "QuartzCore", "Security", "QuickLook"] }
+        macos: Link { c_sources: ["call.c", "outside.c", "mix.c"], frameworks: ["AppKit", "ScreenCaptureKit", "EventKit", "Carbon", "CoreAudio", "AudioToolbox", "CoreGraphics", "ApplicationServices", "CoreFoundation", "IOKit", "Vision", "SystemConfiguration", "CoreServices", "AVFoundation", "CoreMedia", "ImageIO", "Metal", "QuartzCore", "Security", "QuickLook"] }
     }
 }

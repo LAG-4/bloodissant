@@ -6,7 +6,11 @@ struct Island {
     panel: mac.Island = mac.Island {}
     open: bool = false
     pinned: bool = false
-    timer: bool = false
+    section: str = "music"
+    agenda: mac.Agenda = mac.Agenda {}
+    generation: i64 = 0
+    reload: f64 = 0.0
+    countdown: str = ""
     over: bool = false
     tick: Timer = Timer {}
     clock: core.timer.Session = core.timer.Session {}
@@ -50,15 +54,17 @@ fn paint_island(mut a: App) needs { mac.Mac } {
     let hidden = !a.isle.open && !done && core.settings.on("notchHideTimerCountdown")
     let reading = if hidden { "" } else { clock_text(c,mac.elapsed_clock()) }
     let v = mac.IslandView { open: a.isle.open, glass: core.settings.on("notchLiquidGlassEnabled"),
-        timer: a.isle.timer, pinned: a.isle.pinned, has_timer: core.settings.on("notchTimerEnabled"),
+        section: a.isle.section.clone(), pinned: a.isle.pinned, sections: sections(), agenda: a.isle.agenda.clone(), countdown: a.isle.countdown.clone(),
         mode: timer_mode(), reading, phase, action, active: c.state != .Idle, done, track: a.isle.track.clone() }
     a.isle.panel.show(a.target,v)
 }
 fn island_tick(mut a: App, redraw_all: bool) needs { mac.Mac } {
-    if !core.settings.on("notchEnabled") || !core.settings.on("notchTimerEnabled") { a.isle.clock = core.timer.Session {}; a.isle.timer = false }
+    if !core.settings.on("notchEnabled") || !core.settings.on("notchTimerEnabled") { a.isle.clock = core.timer.Session {} }
+    if !sections().contains(a.isle.section) { a.isle.section = "music" }
     if !island_enabled(a) {
         a.isle.open = false
         a.isle.pinned = false
+        clear_agenda(mut a)
         a.isle.over = false
         a.isle.panel.hide()
         a.isle.tick.set(0.0,0.0,a.target,c"island:")
@@ -67,22 +73,24 @@ fn island_tick(mut a: App, redraw_all: bool) needs { mac.Mac } {
     let now = mac.elapsed_clock()
     let completed = a.isle.clock.finish(now)
     if completed {
-        a.isle.timer = true
+        a.isle.section = "timer"
         a.isle.alert_until = now + 300.0
         a.isle.next_ring = now
     }
     let alarm = a.isle.clock.state == .Done && now < a.isle.alert_until && core.settings.on("notchTimerSoundEnabled")
     if alarm && now >= a.isle.next_ring { mac.timer_chime(); a.isle.next_ring = now + 1.95 }
-    let music = a.isle.open && !a.isle.timer
+    let music = a.isle.open && a.isle.section == "music"
     if music && now >= a.isle.refresh_at && !a.isle.asking {
         a.isle.asking = true
         a.isle.refresh_at = now + 3.0
         send(a,"isle-track")
     }
+    let changed = agenda_tick(mut a,now)
     let running = a.isle.clock.state == .Running
-    a.isle.tick.set(if running || alarm || music { 1.0 } else { 0.0 },0.035,a.target,c"island:")
-    if completed || redraw_all { paint_island(mut a) }
-    else if running { a.isle.panel.time(clock_text(a.isle.clock,now)) }
+    a.isle.tick.set(if running || alarm || music || a.isle.countdown != "" { 1.0 } else if a.isle.reload > 0.0 { 10.0 } else { 0.0 },0.035,a.target,c"island:")
+    if completed || redraw_all || changed { paint_island(mut a) }
+    else if running && (a.isle.open || !core.settings.on("notchHideTimerCountdown")) { a.isle.panel.time(clock_text(a.isle.clock,now)) }
+    else if !a.isle.open && a.isle.countdown != "" && (a.isle.clock.state == .Idle || (a.isle.clock.state != .Done && core.settings.on("notchHideTimerCountdown"))) { a.isle.panel.time(a.isle.countdown) }
 }
 fn island_hover(mut a: App) needs { mac.Mac } {
     if !core.settings.on("notchEnabled") { return }
@@ -102,11 +110,21 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
             a.isle.panel.touch((real(f[2]),real(f[3])))
             return
         }
-        "open" => { a.isle.open = true; a.isle.timer = a.isle.clock.state != .Idle }
+        "open" => { a.isle.open = true; a.isle.section = if a.isle.clock.state != .Idle { "timer" } else if a.isle.countdown != "" { "calendar" } else { "music" } }
         "close" => { a.isle.open = false; a.isle.pinned = false }
         "pin" => a.isle.pinned = !a.isle.pinned
-        "timer" => { a.isle.open = true; a.isle.timer = true }
-        "music" => { a.isle.open = true; a.isle.timer = false; a.isle.refresh_at = 0.0 }
+        "timer" => { a.isle.open = true; a.isle.section = "timer" }
+        "music" => { a.isle.open = true; a.isle.section = "music"; a.isle.refresh_at = 0.0 }
+        "calendar" => { a.isle.open = true; a.isle.section = "calendar" }
+        "access" => { mac.request_calendar(a.target); return }
+        "date" => a.isle.agenda.selected = mac.agenda_day(a.isle.agenda.selected,number(f[2]))
+        "today" => a.isle.agenda.selected = mac.today_number()
+        "prev" | "next" => a.isle.agenda.selected = mac.change_month(a.isle.agenda.selected,if f[1] == "next" { 1 } else { -1 })
+        "event" => {
+            let i = number(f[2]).to_u64()
+            if i < a.isle.agenda.events.len() && mac.calendar_access() == 3 { mac.open_url(a.isle.agenda.events[i].url) }
+            return
+        }
         "mode" => mac.save_text("notchTimerMode",f[2])
         "less" | "more" => mac.save_int("notchTimerMinutes",core.timer.limit(minutes() + (if f[1] == "more" { 1 } else { -1 }),180))
         "run" => match a.isle.clock.state {
@@ -123,17 +141,32 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
         }
         _ => {}
     }
+    if f[1] == "today" || f[1] == "prev" || f[1] == "next" || f[1] == "date" { a.isle.reload = 0.0 }
     island_tick(mut a,true)
 }
 fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
     let t = a.target
     add_row(mut p,a,core.settings.Toggle { key: "notchEnabled", title: "Show Dynamic Island" })
     if !core.settings.on("notchEnabled") { p.note("Open a compact player and timer from the centre of the menu bar."); return }
-    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchGesturesEnabled","Swipe to open, switch and close"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer")] {
+    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchGesturesEnabled","Swipe to open, switch and close"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer"),("notchCalendarEnabled","Calendar")] {
         add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() })
     }
-    if !core.settings.on("notchTimerEnabled") { p.row("Open",[mac.button(t,"isle|music","Now playing")],false); return }
-    p.row("Open", [mac.button(t,"isle|music","Now playing"),mac.button(t,"isle|timer","Timer")],false)
+    let links: Vec<(mac.Obj,f64,f64)> = [mac.button(t,"isle|music","Now playing")]
+    if core.settings.on("notchTimerEnabled") { links.push(mac.button(t,"isle|timer","Timer")) }
+    if core.settings.on("notchCalendarEnabled") { links.push(mac.button(t,"isle|calendar","Calendar")) }
+    p.row("Open",links,false)
+    if core.settings.on("notchCalendarEnabled") {
+        p.heading("Calendar")
+        for (key,title) in [("notchCalendarWeekNumbers","Week numbers"),("notchCalendarCountdown","Count down to events"),("notchCalendarTimeLeft","Show time left in events")] {
+            add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() })
+        }
+        if core.settings.on("notchCalendarCountdown") {
+            let choices: Vec<(str,str,bool)> = []
+            for n in [15i64,30,60,120] { choices.push(("$n minutes","set|notchCalendarCountdownLead|$n",n == lead_time())) }
+            p.row("Start countdown",[mac.popup(t,choices,132.0)],false)
+        }
+    }
+    if !core.settings.on("notchTimerEnabled") { return }
     p.heading("Timer")
     add_row(mut p,a,core.settings.Toggle { key: "notchTimerSoundEnabled", title: "Play a sound when finished" })
     add_row(mut p,a,core.settings.Toggle { key: "notchHideTimerCountdown", title: "Hide countdown when collapsed" })
@@ -148,15 +181,66 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
 
 fn island_swipe(mut a: App, event: mac.Obj) needs { mac.Mac } {
     if !island_enabled(a) || !core.settings.on("notchGesturesEnabled") { return }
-    let music = a.isle.open && !a.isle.timer
-    let e = a.isle.panel.swipe(event,a.isle.open,music,core.settings.on("notchTimerEnabled"))
+    let music = a.isle.open && a.isle.section == "music"
+    let e = a.isle.panel.swipe(event,a.isle.open,music,sections().len() > 1)
     let action = a.isle.swipe.read(e)
     if mac.argument(1) == "--settings" { mac.print("swipe ${e.x} ${e.y} ${e.time} ${e.precise} ${e.phased} ${e.origin.horizontal} ${e.origin.vertical} $action") }
     let command = match action {
-        "nextPanel" | "previousPanel" => if a.isle.timer { "music" } else { "timer" }
+        "nextPanel" | "previousPanel" => neighbor(a.isle.section,action == "nextPanel")
         "nextTrack" => if music { "forward" } else { "" }
         "previousTrack" => if music { "back" } else { "" }
         _ => action.clone()
     }
     if command != "" { island_command(mut a,["isle",command]) }
+}
+
+fn sections() -> Vec<str> needs { mac.Mac } {
+    let items: Vec<str> = ["music"]
+    if core.settings.on("notchTimerEnabled") { items.push("timer") }
+    if core.settings.on("notchCalendarEnabled") { items.push("calendar") }
+    items
+}
+fn neighbor(section: str, forward: bool) -> str needs { mac.Mac } {
+    let items = sections()
+    let n = items.len()
+    for i in 0..n {
+        if section == items[i] { return items[if forward { (i+1)%n } else { (i+n-1)%n }].clone() }
+    }
+    "music"
+}
+fn lead_time() -> i64 needs { mac.Mac } { core.settings.Store.int("notchCalendarCountdownLead") ?? 60 }
+fn clear_agenda(mut a: App) {
+    a.isle.generation += 1
+    a.isle.agenda = mac.Agenda {}
+    a.isle.reload = 0.0
+    a.isle.countdown = ""
+}
+fn agenda_tick(mut a: App, now: f64) -> bool needs { mac.Mac } {
+    let visible = a.isle.open && a.isle.section == "calendar"
+    let starts = core.settings.on("notchCalendarCountdown")
+    let ends = core.settings.on("notchCalendarTimeLeft")
+    let was = a.isle.countdown != ""
+    if !core.settings.on("notchCalendarEnabled") || !(visible || starts || ends) {
+        if a.isle.agenda.selected != 0.0 { clear_agenda(mut a) }
+        return was
+    }
+    let access = mac.calendar_access()
+    let changed = access != a.isle.agenda.access
+    if changed { clear_agenda(mut a); a.isle.agenda.access = access }
+    if a.isle.agenda.selected == 0.0 { a.isle.agenda.selected = mac.today_number() }
+    a.isle.agenda.weeks = core.settings.on("notchCalendarWeekNumbers")
+    if now >= a.isle.reload {
+        a.isle.reload = now + 60.0
+        if access == 3 {
+            a.isle.generation += 1
+            a.isle.agenda.loading = true
+            send(a,"agenda|${a.isle.generation}|${a.isle.agenda.selected}")
+        }
+    }
+    let wall = mac.wall_clock()
+    a.isle.countdown = ""
+    if core.agenda.countdown(a.isle.agenda.events,wall,starts,ends,lead_time()) is .Some(item) {
+        a.isle.countdown = if item.1 { "${core.agenda.clock(item.0-wall)} left" } else { "in ${core.agenda.clock(item.0-wall)}" }
+    }
+    changed || was != (a.isle.countdown != "")
 }

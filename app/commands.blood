@@ -187,6 +187,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 fn work(job: str) -> str needs { mac.Mac } {
     if job == "isle-track" { return "isle-track|${mac.playing_now()}" }
     let f = job.split("|")
+    if f[0] == "agenda" { return "agenda|${f[1]}|${mac.agenda_read(real(f[2]))}" }
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
     if f[0] == "wall" { return wall_work(mac.NIL, job, f) }
@@ -257,10 +258,19 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
+    if result.starts_with("agenda|") {
+        let prefix = "agenda|${a.isle.generation}|"
+        if result.starts_with(prefix) && island_enabled(a) && mac.calendar_access() == 3 {
+            a.isle.agenda.events = core.agenda.decode(result[prefix.len()..result.len()])
+            a.isle.agenda.loading = false
+            island_tick(mut a,a.isle.open && a.isle.section == "calendar")
+        }
+        return
+    }
     if result.starts_with("isle-track|") {
         a.isle.asking = false
         a.isle.track = core.playing.read(result[11..result.len()])
-        if a.isle.open && !a.isle.timer { paint_island(mut a) }
+        if a.isle.open && a.isle.section == "music" { paint_island(mut a) }
         return
     }
     if shelf_done(mut a, result) || tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }

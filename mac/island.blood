@@ -1,5 +1,6 @@
 /// A nonactivating panel at the centre of the menu bar. Nothing interactive crosses the camera.
 namespace mac
+const ISLE_SECONDARY: str = "#ACACB3"
 
 pub struct Island {
     window: Obj = NIL
@@ -9,7 +10,7 @@ pub struct Island {
     glass: bool = false
 }
 pub struct IslandView {
-    pub open: bool, pub glass: bool, pub timer: bool, pub pinned: bool, pub has_timer: bool
+    pub open: bool, pub glass: bool, pub section: str, pub pinned: bool, pub sections: Vec<str>, pub agenda: Agenda, pub countdown: str
     pub mode: str, pub reading: str, pub phase: str, pub action: str, pub active: bool, pub done: bool
     pub track: Option<core.playing.Playing>
 }
@@ -59,8 +60,8 @@ fn Island.timer_page(mut b: Island, p: Page, v: IslandView, y: f64) needs { Rt, 
     } else { place(p,middled(v.phase,14.0,true,tint),20.0,y+5.0,p.w-40.0,20.0) }
     b.clock(p,v.reading,28.0,y+32.0,p.w-56.0,44.0,tint)
     if !v.active && v.mode == "timer" {
-        island_sign(p,"isle|less","minus.circle","One minute less",54.0,y+43.0,"dim")
-        island_sign(p,"isle|more","plus.circle","One minute more",354.0,y+43.0,"dim")
+        island_sign(p,"isle|less","minus.circle","One minute less",54.0,y+43.0,ISLE_SECONDARY)
+        island_sign(p,"isle|more","plus.circle","One minute more",354.0,y+43.0,ISLE_SECONDARY)
     }
     if v.active && v.action != "" {
         island_button(p,"isle|cancel","Cancel",82.0,y+100.0,126.0,false)
@@ -73,11 +74,11 @@ fn island_music(p: Page, v: IslandView, y: f64) needs { Rt, Draw, Win, Proc, Dl,
     if v.track is .Some(t) {
         place(p,cover_view(small_picture(t.art),player_icon(t)),22.0,y+4.0,COVER,COVER)
         place(p,label(if t.title == "" { player_name(t) } else { t.title.clone() },17.0,true,""),114.0,y+12.0,275.0,24.0)
-        place(p,label(t.artist,13.0,false,"dim"),114.0,y+40.0,275.0,20.0)
-        island_sign(p,"isle|player","arrow.up.forward.app","Open player",390.0,y+16.0,"dim")
+        place(p,label(t.artist,13.0,false,ISLE_SECONDARY),114.0,y+40.0,275.0,20.0)
+        island_sign(p,"isle|player","arrow.up.forward.app","Open player",390.0,y+16.0,ISLE_SECONDARY)
     } else {
-        place(p,sign_view("music.note",28.0,"dim"),200.0,y+8.0,40.0,36.0)
-        place(p,middled("Nothing playing",14.0,false,"dim"),20.0,y+50.0,400.0,22.0)
+        place(p,sign_view("music.note",28.0,ISLE_SECONDARY),200.0,y+8.0,40.0,36.0)
+        place(p,middled("Nothing playing",14.0,false,ISLE_SECONDARY),20.0,y+50.0,400.0,22.0)
     }
     island_sign(p,"isle|back","backward.fill","Previous track",144.0,y+94.0,"")
     island_sign(p,"isle|play","playpause.fill","Play or pause",204.0,y+94.0,"")
@@ -93,8 +94,9 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     let bar = if camera > 0.0 { left.h } else { Rt.f(Rt.o(Rt.cls(c"NSStatusBar"),Rt.sel(c"systemStatusBar")),Rt.sel(c"thickness")) }
     let top = std.f64.max(22.0,bar)
     let timed = v.active && v.reading != ""
-    let w = if v.open { 440.0 } else { camera + (if timed { 184.0 } else { 112.0 }) }
-    let h = if v.open { top + 198.0 } else if camera > 0.0 { top } else { top - 4.0 }
+    let upcoming = !timed && v.countdown != ""
+    let w = if v.open { 440.0 } else { camera + (if timed || upcoming { 184.0 } else { 112.0 }) }
+    let h = if v.open { top + (if v.section == "calendar" { 406.0 } else { 198.0 }) } else if camera > 0.0 { top } else { top - 4.0 }
     let gap = if camera > 0.0 { 0.0 } else { 2.0 }
     if !b.window.ok() || b.glass != v.glass {
         if b.window.ok() { b.hide(); Rt.v(b.window,Rt.sel(c"release")) }
@@ -123,15 +125,21 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     }
     b.digits = NIL
     if v.open {
-        island_sign(p,"isle|music","music.note","Now playing",14.0,top-2.0,if v.timer { "dim" } else { "white" })
-        if v.has_timer { island_sign(p,"isle|timer","timer","Timer",52.0,top-2.0,if v.timer { "orange" } else { "dim" }) }
-        island_sign(p,"isle|pin",if v.pinned { "pin.fill" } else { "pin" },"Keep open",354.0,top-2.0,"dim")
-        island_sign(p,"isle|close","chevron.up","Collapse",394.0,top-2.0,"dim")
-        if v.timer { b.timer_page(p,v,top+43.0) } else { island_music(p,v,top+43.0) }
+        let x = 14.0
+        for key in v.sections {
+            let icon = if key == "music" { "music.note" } else { key.clone() }
+            let title = match key { "music" => "Now playing", "timer" => "Timer", _ => "Calendar" }
+            island_sign(p,"isle|$key",icon,title,x,top-2.0,if v.section == key { "orange" } else { ISLE_SECONDARY })
+            x += 38.0
+        }
+        island_sign(p,"isle|pin",if v.pinned { "pin.fill" } else { "pin" },"Keep open",354.0,top-2.0,ISLE_SECONDARY)
+        island_sign(p,"isle|close","chevron.up","Collapse",394.0,top-2.0,ISLE_SECONDARY)
+        if v.section == "calendar" { agenda_page(p,v.agenda,top+43.0) } else if v.section == "timer" { b.timer_page(p,v,top+43.0) } else { island_music(p,v,top+43.0) }
     } else {
-        place(p,sign_view(if timed { "timer" } else { "music.note" },12.0,if timed { "orange" } else { "white" }),10.0,(h-18.0)/2.0,20.0,18.0)
-        if timed { b.clock(p,v.reading,w-91.0,(h-17.0)/2.0,84.0,12.0,if v.done { "green" } else { "orange" }) }
-        else { place(p,sign_view("chevron.down",10.0,"dim"),w-30.0,(h-18.0)/2.0,20.0,18.0) }
+        place(p,sign_view(if upcoming { "calendar" } else if timed { "timer" } else { "music.note" },12.0,if timed { "orange" } else { "white" }),10.0,(h-18.0)/2.0,20.0,18.0)
+        if upcoming { b.clock(p,v.countdown,w-91.0,(h-17.0)/2.0,84.0,12.0,"white") }
+        else if timed { b.clock(p,v.reading,w-91.0,(h-17.0)/2.0,84.0,12.0,if v.done { "green" } else { "orange" }) }
+        else { place(p,sign_view("chevron.down",10.0,ISLE_SECONDARY),w-30.0,(h-18.0)/2.0,20.0,18.0) }
         let click = button(target,"isle|open","Open Dynamic Island").0
         Rt.v_b(click,Rt.sel(c"setTransparent:"),true)
         place(p,click,0.0,0.0,w,h)

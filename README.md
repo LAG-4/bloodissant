@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only [four C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 68 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 69 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -63,6 +63,12 @@ A break starts only when you choose it. Pin the panel to keep it open.
 | Pomodoro | Completed timer |
 |---|---|
 | ![Pomodoro](docs/images/isle-pomo.png) | ![Completed countdown](docs/images/isle-done.png) |
+
+The calendar opens without permission. Choose **Allow access** to list events, then use
+the arrow beside an event to open it in Calendar. Enable countdowns in Dynamic Island settings
+to see the time until the next event or the time left in the current one.
+
+<img src="docs/images/isle-calendar.png" width="440" alt="Island calendar with sample events">
 
 ### Record a window, app or display
 

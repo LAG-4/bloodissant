@@ -1,0 +1,39 @@
+/// Local dates come from NSCalendar. Compare absolute instants, including across DST changes.
+namespace core.agenda
+
+@derive(std.Json)
+pub struct Event { pub title: str, pub start: f64, pub end: f64, pub all_day: bool, pub url: str, pub calendar: str, pub when: str }
+pub fn encode(events: Vec<Event>) -> str { std.json.encode(events) }
+pub fn decode(data: str) -> Vec<Event> { std.json.decode<Vec<Event>>(data) ?? [] }
+pub fn intersects(e: Event, start: f64, end: f64) -> bool {
+    e.start < end && (e.end > start || (e.start == e.end && e.start >= start))
+}
+pub fn countdown(events: Vec<Event>, now: f64, starts: bool, ends: bool, minutes: i64) -> Option<(f64,bool)> {
+    let lead = std.f64.clamp(minutes.to_f64(),5.0,240.0) * 60.0
+    let best: Option<(f64,bool)> = .None
+    for e in events {
+        if e.all_day { continue }
+        let ongoing = e.start <= now
+        let t = if ongoing { e.end } else { e.start }
+        if t <= now || (if ongoing { !ends || t - now > 3600.0 } else { !starts || t - now > lead }) { continue }
+        if best is .Some(b) { if t > b.0 || (t == b.0 && !ongoing) { continue } }
+        best = .Some((t,ongoing))
+    }
+    best
+}
+pub fn clock(seconds: f64) -> str {
+    let n = std.f64.ceil(std.f64.clamp(seconds,0.0,14400.0)).to_i64()
+    "${n/60}:${if n%60 < 10 { "0" } else { "" }}${n%60}"
+}
+test "end wins a tie, all day events stay off the clock, lead times clamp" {
+    let a = Event { title: "A", start: 1.0, end: 61.0, all_day: false, url: "", calendar: "", when: "" }
+    let b = Event { title: "B", start: 61.0, end: 80.0, all_day: false, url: "", calendar: "", when: "" }
+    let c = Event { title: "C", start: 2.0, end: 7.0, all_day: true, url: "", calendar: "", when: "" }
+    let list = decode(encode([b,c,a]))
+    assert countdown(list,1.0,true,true,60) == .Some((61.0,true))
+    assert countdown(list,1.0,true,false,60) == .Some((61.0,false))
+    assert countdown(list,-241.0,true,false,1) == .Some((1.0,false))
+    assert countdown(list,80.0,true,true,60).is_none()
+    assert !intersects(list[2],61.0,92.0)
+    assert clock(60.01) == "1:01" && clock(14400.0) == "240:00"
+}

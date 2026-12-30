@@ -1,0 +1,157 @@
+/// Read EventKit only after explicit permission. Event titles stay in memory.
+namespace mac
+
+pub fn calendar_access() -> i64 needs { Rt } {
+    Rt.i_i(Rt.cls(c"EKEventStore"),Rt.sel(c"authorizationStatusForEntityType:"),0)
+}
+pub fn request_calendar(target: Obj) needs { Rt, Boards } {
+    let bundle = Rt.o(Rt.cls(c"NSBundle"),Rt.sel(c"mainBundle"))
+    if calendar_access() == 0 && Rt.o_o(bundle,Rt.sel(c"objectForInfoDictionaryKey:"),ns("NSCalendarsFullAccessUsageDescription")).ok() {
+        let store = new(c"EKEventStore")
+        let block = Boards.calendar_answer(target,store)
+        Rt.v_o(store,Rt.sel(c"requestFullAccessToEventsWithCompletion:"),block)
+        Rt.v(block,Rt.sel(c"release"))
+    } else { open_url("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars") }
+}
+fn day_part(d: Obj, unit: i64) -> i64 needs { Rt } { Rt.i_io(calendar(),Rt.sel(c"component:fromDate:"),unit,d) }
+fn shifted_day(d: Obj, days: i64, months: i64) -> Obj needs { Rt } {
+    let parts = new(c"NSDateComponents")
+    Rt.v_i(parts,Rt.sel(c"setDay:"),days)
+    Rt.v_i(parts,Rt.sel(c"setMonth:"),months)
+    Rt.o_ooi(calendar(),Rt.sel(c"dateByAddingComponents:toDate:options:"),parts,d,0)
+}
+fn instant(d: Obj) -> f64 needs { Rt } { Rt.f(d,Rt.sel(c"timeIntervalSinceReferenceDate")) }
+fn instant_date(t: f64) -> Obj needs { Rt } { Rt.o_f(Rt.cls(c"NSDate"),Rt.sel(c"dateWithTimeIntervalSinceReferenceDate:"),t) }
+fn today_start() -> Obj needs { Rt } { Rt.o_o(calendar(),Rt.sel(c"startOfDayForDate:"),moment()) }
+pub fn today_number() -> f64 needs { Rt } { instant(today_start()) }
+pub fn change_month(selected: f64, amount: i64) -> f64 needs { Rt } { instant(shifted_day(instant_date(selected),0,amount)) }
+fn grid_start(selected: f64) -> Obj needs { Rt } {
+    let day = instant_date(selected)
+    let first = shifted_day(day,1-day_part(day,16),0)
+    let offset = (day_part(first,512)-Rt.i(calendar(),Rt.sel(c"firstWeekday"))+7)%7
+    shifted_day(first,-offset,0)
+}
+fn event_link(e: Obj, start: Obj, whole: bool) -> str needs { Rt } {
+    let id = text(Rt.o(e,Rt.sel(c"calendarItemIdentifier")))
+    if id == "" { return "" }
+    let link = "ical://ekevent/"
+    if Rt.b(e,Rt.sel(c"hasRecurrenceRules")) || Rt.b(e,Rt.sel(c"isDetached")) {
+        let f = new(c"NSDateFormatter")
+        Rt.v_o(f,Rt.sel(c"setLocale:"),Rt.o_o(Rt.cls(c"NSLocale"),Rt.sel(c"localeWithLocaleIdentifier:"),ns("en_US_POSIX")))
+        if !whole { Rt.v_o(f,Rt.sel(c"setTimeZone:"),Rt.o_i(Rt.cls(c"NSTimeZone"),Rt.sel(c"timeZoneForSecondsFromGMT:"),0)) }
+        Rt.v_o(f,Rt.sel(c"setDateFormat:"),ns("yyyyMMdd'T'HHmmss'Z'"))
+        link.push("${text(Rt.o_o(f,Rt.sel(c"stringFromDate:"),start))}/")
+    }
+    "$link${core.quick.escaped(id)}?method=show&options=more"
+}
+fn read_agenda(store: Obj, start: Obj, end: Obj, excluded: Vec<str>, mut events: Vec<core.agenda.Event>) needs { Rt } {
+    let query = Rt.o_ooo(store,Rt.sel(c"predicateForEventsWithStartDate:endDate:calendars:"),start,end,NIL)
+    if !query.ok() { return }
+    let list = Rt.o_o(store,Rt.sel(c"eventsMatchingPredicate:"),query)
+    for i in 0..count(list) {
+        let e = at(list,i)
+        let cal = Rt.o(e,Rt.sel(c"calendar"))
+        if Rt.i(e,Rt.sel(c"status")) == 3 || excluded.contains(text(Rt.o(cal,Rt.sel(c"calendarIdentifier")))) { continue }
+        let people = Rt.o(e,Rt.sel(c"attendees"))
+        let declined = false
+        for j in 0..count(people) {
+            let person = at(people,j)
+            if Rt.b(person,Rt.sel(c"isCurrentUser")) && Rt.i(person,Rt.sel(c"participantStatus")) == 3 { declined = true; break }
+        }
+        let from = Rt.o(e,Rt.sel(c"startDate"))
+        let to = Rt.o(e,Rt.sel(c"endDate"))
+        if declined || !from.ok() || !to.ok() || instant(to) <= instant(from) { continue }
+        let whole = Rt.b(e,Rt.sel(c"isAllDay"))
+        let when = if whole { "All day" } else { "${dated(from,0,1,NIL)} – ${dated(to,0,1,NIL)}" }
+        events.push(core.agenda.Event { title: text(Rt.o(e,Rt.sel(c"title"))), start: instant(from), end: instant(to), all_day: whole, url: event_link(e,from,whole), calendar: text(Rt.o(cal,Rt.sel(c"title"))), when })
+    }
+}
+pub fn agenda_read(selected: f64) -> str needs { Rt, core.settings.Store } {
+    if calendar_access() != 3 { return "[]" }
+    let excluded = core.settings.Store.list("notchCalendarExcluded")
+    let store = new(c"EKEventStore")
+    let start = grid_start(selected)
+    let end = shifted_day(start,42,0)
+    let today = today_start()
+    let events: Vec<core.agenda.Event> = []
+    read_agenda(store,start,end,excluded,mut events)
+    if instant(today) < instant(start) || instant(shifted_day(today,2,0)) > instant(end) {
+        read_agenda(store,today,shifted_day(today,2,0),excluded,mut events)
+    }
+    events.sort_by({ a,b => if a.start < b.start { .Less } else if a.start > b.start { .Greater } else { a.title.cmp(b.title) } })
+    core.agenda.encode(events)
+}
+
+pub fn wall_clock() -> f64 needs { Rt } { instant(moment()) }
+pub fn agenda_day(selected: f64, index: i64) -> f64 needs { Rt } { instant(shifted_day(grid_start(selected),index,0)) }
+pub struct Agenda {
+    pub selected: f64 = 0.0
+    pub events: Vec<core.agenda.Event> = []
+    pub access: i64 = 0
+    pub loading: bool = false
+    pub weeks: bool = false
+}
+fn agenda_page(p: Page, a: Agenda, y: f64) needs { Mac } {
+    let selected = instant_date(a.selected)
+    let today = today_number()
+    let first = grid_start(a.selected)
+    let month = day_part(selected,8)
+    let format = new(c"NSDateFormatter")
+    Rt.v_o(format,Rt.sel(c"setLocalizedDateFormatFromTemplate:"),ns("MMMM yyyy"))
+    place(p,label(text(Rt.o_o(format,Rt.sel(c"stringFromDate:"),selected)),17.0,true,""),26.0,y+4.0,210.0,24.0)
+    island_sign(p,"isle|prev","chevron.left","Previous month",262.0,y-2.0,ISLE_SECONDARY)
+    island_button(p,"isle|today","Today",300.0,y,76.0,false)
+    island_sign(p,"isle|next","chevron.right","Next month",382.0,y-2.0,ISLE_SECONDARY)
+    let width = if a.weeks { 52.0 } else { 56.0 }
+    let days = Rt.o(format,Rt.sel(c"shortStandaloneWeekdaySymbols"))
+    let d = first
+    let cursor: u64 = 0
+    for i in 0..42 {
+        let x = 416.0 - (7-i%7).to_f64()*width
+        let row = y+56.0+(i/7).to_f64()*29.0
+        let next = shifted_day(d,1,0)
+        let t = instant(d)
+        let until = instant(next)
+        let chosen = a.selected == t
+        if i < 7 { place(p,middled(text(at(days,day_part(d,512)-1)),11.0,true,ISLE_SECONDARY),x,y+35.0,width,16.0) }
+        if a.weeks && i%7 == 0 { place(p,middled("${day_part(d,8192)}",10.0,false,ISLE_SECONDARY),21.0,row+5.0,24.0,15.0) }
+        if chosen {
+            let dot = marker("orange")
+            Rt.v_f(dot,Rt.sel(c"setCornerRadius:"),13.0)
+            place(p,dot,x+width/2.0-13.0,row,26.0,26.0)
+        }
+        let tint = if chosen { "black" } else if t == today { "orange" } else if day_part(d,8) == month { "white" } else { ISLE_SECONDARY }
+        place(p,middled("${day_part(d,16)}",13.0,chosen || t == today,tint),x,row+4.0,width,18.0)
+        while cursor < a.events.len() && a.events[cursor].end <= t { cursor += 1 }
+        if cursor < a.events.len() && a.events[cursor].start < until {
+            place(p,marker(if chosen { "black" } else { "orange" }),x+width/2.0-1.5,row+21.0,3.0,3.0)
+        }
+        let click = button(p.target,"isle|date|$i",dated(d,3,0,NIL)).0
+        Rt.v_b(click,Rt.sel(c"setTransparent:"),true)
+        place(p,click,x,row,width,28.0)
+        d = next
+    }
+    let bottom = y+238.0
+    if a.access != 3 {
+        place(p,middled("Show events from Calendar",14.0,true,""),20.0,bottom+9.0,400.0,21.0)
+        island_button(p,"isle|access",if a.access == 0 { "Allow access" } else { "Privacy settings" },146.0,bottom+39.0,148.0,true)
+        return
+    }
+    place(p,label(dated(selected,3,0,NIL),12.0,true,ISLE_SECONDARY),26.0,bottom,380.0,18.0)
+    let list = page(386.0,p.target)
+    list.y = 0.0
+    let end = instant(shifted_day(selected,1,0))
+    for i in 0..a.events.len() {
+        let e = a.events[i]
+        if !core.agenda.intersects(e,a.selected,end) { continue }
+        place(list,marker("orange"),0.0,list.y+5.0,3.0,31.0)
+        place(list,label(e.title,14.0,true,""),12.0,list.y+1.0,332.0,20.0)
+        place(list,label("${e.when}   ·   ${e.calendar}",12.0,false,ISLE_SECONDARY),12.0,list.y+21.0,332.0,17.0)
+        if e.url != "" { island_sign(list,"isle|event|$i","arrow.up.forward","Open in Calendar",348.0,list.y+4.0,ISLE_SECONDARY) }
+        list.y += 44.0
+    }
+    if list.y == 0.0 { place(p,middled(if a.loading { "Loading events…" } else { "No events" },14.0,false,ISLE_SECONDARY),20.0,bottom+38.0,400.0,21.0); return }
+    let scroll = scroller(0.0,398.0,88.0,0)
+    place(p,scroll,26.0,bottom+19.0,398.0,88.0)
+    fill(scroll,list,false)
+}

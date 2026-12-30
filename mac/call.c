@@ -340,3 +340,12 @@ void *bl_takes_all_address(void) { return (void *)takes_all; }
 void *bl_content_block(void *target, void *method) {
     return _Block_copy((const void *)^(void *content, void *error) { bl_forward(target, method, content); });
 }
+
+// Keep the store alive through the permission callback, then let the app check the current status.
+void *bl_calendar_answer(void *target, void *store) {
+    ((void *(*)(void *,void *))objc_msgSend)(store,sel_registerName("retain"));
+    return _Block_copy((const void *)^(signed char granted, void *error) {
+        bl_forward(target,sel_registerName("agendaAccess:"),store);
+        ((void (*)(void *,void *))objc_msgSend)(store,sel_registerName("release"));
+    });
+}

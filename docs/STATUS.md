@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **68 of 81 work.**
+**Working** means you can use it, with the gaps listed. **69 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -100,8 +100,8 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `notch` | Working. Primary display panel, hover, pin, Liquid Glass option, music and timer pages. No layout editor, lock screen or display selection. Untried with actual music playing or a second screen |
-| `notchCalendar` | Not started |
+| `notch` | Working. Primary display panel, hover, pin, Liquid Glass option, music, calendar and timer pages. No layout editor, lock screen or display selection. Untried with actual music playing or a second screen |
+| `notchCalendar` | Working. Month grid, week numbers, event list, Calendar links and countdowns. Tested with synthetic events only. No meeting join, calendar picker or individual countdowns |
 | `notchNotifications` | Not started |
 | `notchGestures` | Working. Wheel and trackpad movement opens, closes, changes panels and skips tracks. Tested with synthetic events, not a real trackpad. No haptic feedback |
 | `notchTimer` | Working. Countdown, stopwatch and Pomodoro, pause, resume, manual breaks and completion. No ruler or mascot. Untried with sound and sleep |
