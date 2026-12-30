@@ -114,7 +114,7 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     let outer = Rt.o(b.window,Rt.sel(c"contentView"))
     if outer != b.body { Rt.v_f(outer,Rt.sel(c"setCornerRadius:"),radius) }
     else { Rt.v_f(Rt.o(outer,Rt.sel(c"layer")),Rt.sel(c"setCornerRadius:"),radius) }
-    let p = page(w,target)
+    let p = island_page(w,target)
     Draw.frame(p.view,Rt.sel(c"setFrame:"),0.0,0.0,w,h)
     if !v.glass {
         let base = marker("black")
@@ -144,4 +144,56 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
 }
 pub fn Island.touch(b: Island, at: (f64,f64)) needs { Rt, Win, Dials } {
     if b.window.ok() { touch_window(b.window,at,at) }
+}
+
+/// AppKit keeps a phased scroll attached to the initial responder.
+@c_fn("bl_island_scroll")
+pub fn island_scroll(this: Obj, _cmd: Sel, event: Obj) {
+    provide { Rt } {
+        let t = Obj { raw: Rt.attached(this,Rt.sel(c"bl_target")) }
+        on_main(t,c"isleSwipe:",event)
+    }
+}
+fn island_page(w: f64,target: Obj) -> Page needs { Rt, Draw, Boards } {
+    let cls = Rt.cls(c"BLIslandSurface")
+    if !cls.ok() {
+        cls = Rt.alloc_class(flipped_class(),c"BLIslandSurface",0)
+        let _ = Rt.add_method(cls,Rt.sel(c"scrollWheel:"),Boards.island_scroll(),c"v@:@")
+        Rt.register_class(cls)
+    }
+    let root = Rt.o(Rt.o(alloc(cls),Rt.sel(c"init")),Rt.sel(c"autorelease"))
+    Rt.attach(root,Rt.sel(c"bl_target"),target.raw,0)
+    Page { view: root,w,target }
+}
+pub fn Island.swipe(b: Island,event: Obj,expanded: bool,music: bool,neighbors: bool) -> core.swipe.Event needs { Rt, Win } {
+    let point = Win.size(event,Rt.sel(c"locationInWindow"))
+    let header = point.y > Win.rect(b.window,Rt.sel(c"frame")).h - 68.0
+    let view = Rt.o_ff(Rt.o(b.window,Rt.sel(c"contentView")),Rt.sel(c"hitTest:"),point.x,point.y)
+    let blocked = false
+    while expanded && view.ok() {
+        if Rt.b_o(view,Rt.sel(c"isKindOfClass:"),Rt.cls(c"NSButton")) || Rt.b_o(view,Rt.sel(c"isKindOfClass:"),Rt.cls(c"NSScrollView")) { blocked = true; break }
+        view = Rt.o(view,Rt.sel(c"superview"))
+    }
+    let precise = Rt.b(event,Rt.sel(c"hasPreciseScrollingDeltas"))
+    let inverted = Rt.b(event,Rt.sel(c"isDirectionInvertedFromDevice"))
+    let phase = Rt.i(event,Rt.sel(c"phase"))
+    let panels = expanded && neighbors && (header || !music)
+    core.swipe.Event {
+        x: core.swipe.movement(Rt.f(event,Rt.sel(c"scrollingDeltaX")),precise,inverted)
+        y: core.swipe.movement(Rt.f(event,Rt.sel(c"scrollingDeltaY")),precise,inverted)
+        time: Rt.f(event,Rt.sel(c"timestamp")), began: phase & 1 != 0, ended: phase & 24 != 0
+        momentum: Rt.i(event,Rt.sel(c"momentumPhase")) != 0, precise, phased: phase != 0
+        origin: core.swipe.Origin { vertical: !blocked && (!expanded || header || music),
+            horizontal: !blocked && (panels || (!header && music)), panels, expanded }
+    }
+}
+/// Send a trial wheel event to this view only, never to the system event queue.
+pub fn Island.roll(b: Island, x: i64, y: i64) needs { Rt, Ev } {
+    if !b.page.ok() { return }
+    let e = Ev.scroll(NIL,0,2,y.to_i32(),x.to_i32(),0)
+    if e.ok() {
+        Ev.set_stamp(e,(up_for() * 1000000000.0).to_u64())
+        Rt.v_o(b.page,Rt.sel(c"scrollWheel:"),Rt.o_o(Rt.cls(c"NSEvent"),Rt.sel(c"eventWithCGEvent:"),e))
+        Ev.release(e)
+    }
 }

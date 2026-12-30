@@ -1,0 +1,24 @@
+namespace parity
+
+pub fn swipe(all: str) -> u64 needs { std.sys.Stdio } {
+    let s = core.swipe.Swipe {}
+    let n = 0u64
+    let bad = 0u64
+    for line in all.lines() {
+        let f = line.split(" ")
+        let flags = int(f,3)
+        let e = core.swipe.Event { x: int(f,0).to_f64(), y: int(f,1).to_f64(), time: int(f,2).to_f64()/32.0,
+            began: flags & 1 != 0, ended: flags & 2 != 0, momentum: flags & 4 != 0,
+            precise: flags & 8 != 0, phased: flags & 16 != 0,
+            origin: core.swipe.Origin { vertical: flags & 32 != 0, horizontal: flags & 64 != 0,
+                panels: flags & 128 != 0, expanded: flags & 256 != 0 } }
+        let r = s.read(e)
+        if (if r == "" { "-" } else { r.clone() }) != f[4] {
+            bad += 1
+            if bad <= 6 { std.sys.Stdio.eprintln("was $line now $r") }
+        }
+        n += 1
+    }
+    std.sys.Stdio.eprintln("swipe: $n events, $bad differ")
+    if n == 0 { 1 } else { bad }
+}

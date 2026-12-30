@@ -165,3 +165,11 @@ The timer replay compares 200,000 consecutive operations with the Swift session 
 from NotchTimerSupport.swift. It checks the phase, running state, completed focuses,
 remaining time to an eighth of a second and the displayed digits. The live test clicked
 through Pomodoro start and pause, then ran a one-minute countdown to completion with sound off.
+
+### Island gestures
+
+The gesture replay uses 200,000 wheel and trackpad events against NotchGestureSupport,
+including out-of-order timestamps, diagonal input, momentum and changing page targets.
+All six actions occur. For the panel trial, enable Dynamic Island in a test copy and run
+`--settings 21 '.6;isle|roll|0|-40;.65;isle|roll|0|40;.6;isle|timer;.55;isle|roll|60|0;.6;quit'`.
+The event goes to the panel's scroll selector alone. The actions are open, close and nextPanel.

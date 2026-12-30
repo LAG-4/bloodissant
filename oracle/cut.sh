@@ -105,3 +105,4 @@ sed '/    static func screenIsInView(/,/^    }/d;/    static func shouldPausePre
     sed -n '/    static let timerLimit:/,/    static func hoursText(/p' "$timer" | sed '/    static func hoursText(/d;/    static func savedMode(/,/^    }/d'
     echo "}"
 } >build/oracle/timer.swift
+sed '/    static func nativeInteraction(/,/^    }/d;/    static func isEnabled(/,/^    }/d' "$src/Notch/NotchGestureSupport.swift" >build/oracle/swipe.swift

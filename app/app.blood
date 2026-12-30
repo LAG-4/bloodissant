@@ -493,6 +493,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 hide_tune(mut a)
                 if a.dial.s.is_some() { act(mut a, "dial|outside") }
             }
+            "isleSwipe:" => island_swipe(mut a,arg)
             "island:" => island_tick(mut a,false)
             "isleHover:" => {
                 if a.isle.panel.over() && !a.isle.open && core.settings.on("notchHoverExpands") { island_command(mut a,["isle","open"]) }
@@ -753,7 +754,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"island:", c"isleHover:", c"takeTick:", c"takeOwn:", c"takeStarted:", c"takeFilter:", c"takeCancel:", c"takeStartResult:", c"takeFinished:", c"takeFailed:", c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"mix:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"drag:", c"pulse:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"isleSwipe:", c"island:", c"isleHover:", c"takeTick:", c"takeOwn:", c"takeStarted:", c"takeFilter:", c"takeCancel:", c"takeStartResult:", c"takeFinished:", c"takeFailed:", c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"mix:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"drag:", c"pulse:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.recorder_methods(t)
         mac.menu_delegate(menu, t)

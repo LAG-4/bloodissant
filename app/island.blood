@@ -2,6 +2,7 @@ namespace app
 
 const ISLAND: str = "Dynamic Island"
 struct Island {
+    swipe: core.swipe.Swipe = core.swipe.Swipe {}
     panel: mac.Island = mac.Island {}
     open: bool = false
     pinned: bool = false
@@ -96,6 +97,7 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
     let now = mac.elapsed_clock()
     let mode = timer_mode()
     match f[1] {
+        "roll" => if mac.argument(1) == "--settings" { a.isle.panel.roll(number(f[2]),number(f[3])); return }
         "touch" => if mac.argument(1) == "--settings" {
             a.isle.panel.touch((real(f[2]),real(f[3])))
             return
@@ -127,7 +129,7 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
     let t = a.target
     add_row(mut p,a,core.settings.Toggle { key: "notchEnabled", title: "Show Dynamic Island" })
     if !core.settings.on("notchEnabled") { p.note("Open a compact player and timer from the centre of the menu bar."); return }
-    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer")] {
+    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchGesturesEnabled","Swipe to open, switch and close"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer")] {
         add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() })
     }
     if !core.settings.on("notchTimerEnabled") { p.row("Open",[mac.button(t,"isle|music","Now playing")],false); return }
@@ -142,4 +144,19 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
         for i in 1..(top+1).to_u64() { items.push(("$i","set|notchPomodoro$key|$i",i.to_i64() == n)) }
         p.row(title,[mac.popup(t,items,100.0)],false)
     }
+}
+
+fn island_swipe(mut a: App, event: mac.Obj) needs { mac.Mac } {
+    if !island_enabled(a) || !core.settings.on("notchGesturesEnabled") { return }
+    let music = a.isle.open && !a.isle.timer
+    let e = a.isle.panel.swipe(event,a.isle.open,music,core.settings.on("notchTimerEnabled"))
+    let action = a.isle.swipe.read(e)
+    if mac.argument(1) == "--settings" { mac.print("swipe ${e.x} ${e.y} ${e.time} ${e.precise} ${e.phased} ${e.origin.horizontal} ${e.origin.vertical} $action") }
+    let command = match action {
+        "nextPanel" | "previousPanel" => if a.isle.timer { "music" } else { "timer" }
+        "nextTrack" => if music { "forward" } else { "" }
+        "previousTrack" => if music { "back" } else { "" }
+        _ => action.clone()
+    }
+    if command != "" { island_command(mut a,["isle",command]) }
 }

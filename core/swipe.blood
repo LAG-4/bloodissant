@@ -1,0 +1,81 @@
+/// Keep the initial surface and axis until the fingers lift. Momentum may finish a vertical flick only.
+namespace core.swipe
+
+@derive(Copy)
+pub struct Origin { pub vertical: bool = true, pub horizontal: bool = true, pub panels: bool = false, pub expanded: bool = false }
+@derive(Copy)
+pub struct Event {
+    pub x: f64 = 0.0, pub y: f64 = 0.0, pub time: f64
+    pub began: bool = false, pub ended: bool = false, pub momentum: bool = false
+    pub precise: bool = true, pub phased: bool = true, pub origin: Origin = Origin {}
+}
+@derive(Copy, Eq)
+enum Axis { Unknown, Vertical, Horizontal }
+@derive(Copy)
+pub struct Swipe {
+    start: Option<Origin> = .None, axis: Axis = .Unknown
+    x: f64 = 0.0, y: f64 = 0.0, distance: f64 = 0.0
+    fired: bool = false, coast: bool = false, last: Option<f64> = .None
+}
+pub fn movement(d: f64, precise: bool, inverted: bool) -> f64 {
+    if !d.is_finite() { 0.0 } else { (if inverted { d } else { -d }) * (if precise { 1.0 } else { 24.0 }) }
+}
+fn Swipe.vertical(mut s: Swipe, open: bool) -> str {
+    if std.f64.abs(s.distance) < 16.0 { return "" }
+    s.fired = true
+    if s.distance > 0.0 && !open { "open" } else if s.distance < 0.0 && open { "close" } else { "" }
+}
+pub fn Swipe.read(mut s: Swipe, e: Event) -> str {
+    if !e.x.is_finite() || !e.y.is_finite() || !e.time.is_finite() { s = Swipe {}; return "" }
+    let back = e.time < (s.last ?? e.time)
+    let near = s.last.is_some() && !back && e.time - (s.last ?? e.time) <= 0.35
+    if e.momentum || (s.coast && !e.phased && e.precise && near) {
+        if !s.coast || s.fired || s.start.is_none() || !near || std.f64.abs(e.y) < std.f64.abs(e.x) * 1.5 {
+            s = Swipe {}
+            return ""
+        }
+        s.last = .Some(e.time)
+        s.distance += e.y
+        return s.vertical((s.start ?? e.origin).expanded)
+    }
+    if e.ended {
+        if s.start.is_some() && s.axis == .Vertical && !s.fired { s.coast = true; s.last = .Some(e.time) }
+        else { s = Swipe {} }
+        return ""
+    }
+    if s.coast { s = Swipe {} }
+    if e.phased {
+        if e.began { s = Swipe { start: .Some(e.origin) } }
+        if s.start.is_none() { return "" }
+        if !e.began && back { s = Swipe {}; return "" }
+    } else if s.start.is_some() || e.began || !near { s = Swipe {} }
+    s.last = .Some(e.time)
+    if s.fired { return "" }
+    let origin = s.start ?? e.origin
+    if s.axis == .Unknown {
+        s.x += e.x
+        s.y += e.y
+        let x = std.f64.abs(s.x)
+        let y = std.f64.abs(s.y)
+        if e.precise && origin.horizontal && x >= 4.0 && x >= y * 1.5 { s.axis = .Horizontal; s.distance = s.x }
+        else if origin.vertical && y >= 4.0 && y >= x * 1.5 { s.axis = .Vertical; s.distance = s.y }
+        else { return "" }
+    } else { s.distance += if s.axis == .Horizontal { e.x } else { e.y } }
+    if s.axis == .Vertical && origin.vertical { return s.vertical(origin.expanded) }
+    if s.axis != .Horizontal || !origin.horizontal || std.f64.abs(s.distance) < 40.0 { return "" }
+    s.fired = true
+    if origin.panels { if s.distance < 0.0 { "nextPanel" } else { "previousPanel" } }
+    else if s.distance < 0.0 { "nextTrack" } else { "previousTrack" }
+}
+
+test "one decision per gesture, momentum finishes opening but never skips music" {
+    let s = Swipe {}
+    assert s.read(Event { time: 1.0, began: true, y: 10.0 }) == ""
+    assert s.read(Event { time: 1.1, ended: true }) == ""
+    assert s.read(Event { time: 1.2, momentum: true, y: 6.0 }) == "open"
+    assert s.read(Event { time: 1.3, momentum: true, y: 20.0 }) == ""
+    assert s.read(Event { time: 2.0, began: true, x: 39.0 }) == ""
+    assert s.read(Event { time: 2.1, ended: true }) == ""
+    assert s.read(Event { time: 2.2, momentum: true, x: 20.0 }) == ""
+    assert movement(1.0,false,false) == -24.0
+}
