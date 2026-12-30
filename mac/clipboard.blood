@@ -28,6 +28,8 @@ pub fn copied(b: Obj, skip: Vec<str>, careful: bool) -> Option<str> needs { Rt }
         if skip.contains(from) { return .None }
     }
     let s = read_text(b, TEXT)
+    // Text with a NUL inside would be kept only up to it, so it isn't kept at all.
+    if s.ok() && core.snippets.units(text(s)) != Rt.i(s, Rt.sel(c"length")) { return .None }
     if !s.ok() || (careful && secret(text(trimmed(s)))) { .None } else { .Some(text(s)) }
 }
 /// Asking macOS whether it is an address is the slow part, so that comes last.
@@ -178,3 +180,15 @@ pub fn preview_link(b: Obj) -> str needs { Rt } {
 }
 pub fn board_text(b: Obj) -> str needs { Rt } { text(read_text(b, TEXT)) }
 pub fn plain_text(b: Obj) -> Option<str> needs { Rt } { plain(b) }
+
+pub fn saved_clips(folder: str) -> str needs { Rt, Beside } {
+    let p = Beside.read_clips(c_words(folder), core.history.BYTES)
+    if !p.ok() { return "" }
+    let s = Beside.as_text(p).to_str() ?? ""
+    Beside.free(Beside.as_text(p))
+    s
+}
+pub fn save_clips(folder: str, words: str) needs { Rt, Beside } {
+    Beside.save_clips(c_words(folder), c_words(words))
+    if words == "" { Beside.finish_clips() }
+}

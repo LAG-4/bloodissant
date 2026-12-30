@@ -8,6 +8,7 @@
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 typedef unsigned long word;
@@ -453,6 +454,68 @@ void *bl_data_soon(void *item, void *type, double seconds) {
     if (!dispatch_semaphore_wait(g->done, dispatch_time(DISPATCH_TIME_NOW, (long long)(seconds * 1e9))) && g->data) data = SEND(void *, void *, void *)(SEND(void *, void *, void *)(g->data, SEL_("retain")), SEL_("autorelease"));
     leave();
     return data;
+}
+
+// Only this queue replaces or removes the history. Drain it on clear and on quit.
+static dispatch_queue_t clips(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ queue = dispatch_queue_create("Bloodissant.clipboard", DISPATCH_QUEUE_SERIAL); });
+    return queue;
+}
+void bl_finish_clips(void) { dispatch_sync(clips(), ^{}); }
+
+static const char history[] = "ClipboardHistory", pending[] = ".ClipboardHistory.new";
+static void replace_clips(const char *folder, const char *s) {
+    if (*s && mkdir(folder, 0700) && errno != EEXIST) return;
+    int dir = open(folder, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return;
+    unlinkat(dir, pending, 0);
+    if (!*s) unlinkat(dir, history, 0);
+    else if (!fchmod(dir, 0700)) {
+        int fd = openat(dir, pending, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0) {
+            size_t left = strlen(s);
+            while (left) {
+                ssize_t n = write(fd, s, left);
+                if (n < 0 && errno == EINTR) continue;
+                if (n <= 0) break;
+                left -= n;
+                s += n;
+            }
+            if (close(fd) || left || renameat(dir, pending, dir, history)) unlinkat(dir, pending, 0);
+        }
+    }
+    close(dir);
+}
+void bl_save_clips(const char *folder, const char *s) {
+    char *path = strdup(folder), *copy = strdup(s);
+    dispatch_async(clips(), ^{
+        if (path && copy) replace_clips(path, copy);
+        free(path), free(copy);
+    });
+}
+
+// Read at most the checked size, even if the file changes underneath us.
+char *bl_read_clips(const char *folder, word cap) {
+    int dir = open(folder, O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir < 0) return NULL;
+    int fd = openat(dir, history, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    close(dir);
+    if (fd < 0) return NULL;
+    struct stat st;
+    char *s = NULL;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_size > 0 && (word)st.st_size <= cap) {
+        size_t size = st.st_size;
+        s = malloc(size + 1);
+        if (s && (read(fd, s, size) != (ssize_t)size || memchr(s, 0, size))) {
+            free(s);
+            s = NULL;
+        }
+        if (s) s[size] = 0;
+    }
+    close(fd);
+    return s;
 }
 
 // The logs Claude Code and Codex keep of their sessions, changed since a time: "size\tpath\n" each.

@@ -86,6 +86,8 @@ pub fn wall_clock() -> f64 needs { Rt } { instant(moment()) }
 pub fn agenda_day(selected: f64, index: i64) -> f64 needs { Rt } { instant(shifted_day(grid_start(selected),index,0)) }
 pub struct Agenda {
     pub selected: f64 = 0.0
+    /// The person picked the day. Until then it is today.
+    pub picked: bool = false
     pub events: Vec<core.agenda.Event> = []
     pub access: i64 = 0
     pub loading: bool = false

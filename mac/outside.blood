@@ -2,6 +2,9 @@
 namespace mac
 
 pub extern service Beside {
+    fn read_clips(folder: Obj, cap: u64) -> Obj = "bl_read_clips";
+    fn save_clips(folder: Obj, s: Obj) -> () = "bl_save_clips";
+    fn finish_clips() -> () = "bl_finish_clips";
     fn start(line: Obj, environment: Obj, apart: u64) -> u64 = "bl_start";
     fn hear(run: u64, ms: i32, left: std.ffi.CStr) -> Obj = "bl_hear";
     fn as_text(p: Obj) -> std.ffi.CStr = "bl_as_text";

@@ -11,8 +11,7 @@ pub fn write(list: Vec<Quick>) -> str { std.json.encode(list) }
 pub fn rest(typed: str, name: str) -> Option<str> needs { core.search.Folding } {
     let n = core.search.normal(name)
     if n == "" || !core.search.normal(typed).starts_with("$n ") { return .None }
-    let words: Vec<str> = []
-    for w in std.text.replace(typed, "\t", " ").split(" ") { if w != "" { words.push(w.clone()) } }
+    let words = core.search.words(typed)
     let k = n.split(" ").len()
     if words.len() <= k { return .None }
     let out = ""
@@ -40,16 +39,29 @@ pub fn escaped(s: str) -> str {
     }
     out
 }
+/// Starts with a scheme such as `https:` or `mailto:`. `localhost:80` and `example.com:80` are a host and its port.
+fn has_scheme(s: str) -> bool {
+    let at: Option<u64> = try s.find(":")
+    let i = if at is .Some(i) { i } else { return false }
+    let name = std.text.lower(s[0..i].clone())
+    if i == 0 || name == "localhost" || name.byte(0) < 'a' || name.byte(0) > 'z' { return false }
+    for c in name.chars() { if !(std.text.is_alphanumeric(c) && c < 0x80 || c == '+' || c == '-' || c == '.') { return false } }
+    !(name.contains(".") && i + 1 < s.len() && std.text.is_ascii_digit(s.byte(i + 1)))
+}
 pub struct Fill { pub query: str = "", pub clipboard: str = "", pub selection: str = "", pub date: str = "" }
 pub fn fill(q: Quick, with: Fill) -> str {
     let out = q.destination.clone()
     for (mark, value) in [("{query}", with.query.clone()), ("{clipboard}", with.clipboard.clone()), ("{selection}", with.selection.clone()), ("{date}", with.date.clone())] { if out.contains(mark) { out = std.text.replace(out, mark, if q.kind == "link" { escaped(value) } else { value }) } }
-    if q.kind == "link" && out != "" && !out.contains(":") { "https://$out" } else { out }
+    if q.kind == "link" && out != "" && !has_scheme(out) { "https://$out" } else { out }
 }
 test "links" {
     let q = Quick { id: "1", name: "Wiki", destination: "https://en.wikipedia.org/w/index.php?search={query}" }
     assert fill(q, Fill { query: "a b/ü" }) == "https://en.wikipedia.org/w/index.php?search=a%20b%2F%C3%BC"
     assert fill(Quick { id: "2", destination: "example.com" }, Fill {}) == "https://example.com"
+    let special = Quick { id: "4", destination: "en.wikipedia.org/wiki/Special:Search?search={query}" }
+    assert fill(special, Fill { query: "blood" }) == "https://en.wikipedia.org/wiki/Special:Search?search=blood"
+    for s in ["mailto:a@example.com", "tel:123", "x-apple.systempreferences:com.apple.Wallpaper-Settings.extension", "http://localhost:8080"] { assert fill(Quick { id: "5", destination: s.clone() }, Fill {}) == s }
+    for s in ["localhost:8080", "example.com:8080/a"] { assert fill(Quick { id: "6", destination: s.clone() }, Fill {}) == "https://$s" }
     assert read(write([q.clone()])) == [q]
     assert read("[{\"id\":\"3\",\"kind\":\"place\"}]")[0].kind == "place"
 }

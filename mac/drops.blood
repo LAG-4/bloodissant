@@ -211,7 +211,7 @@ fn ask_for_files(b: Obj, room: u64, target: Obj) -> Option<Parcel> needs { Rt, D
     }
     .Some(p)
 }
-fn temp_folder() -> str needs { Rt } { text(Rt.o(Rt.o(files(), Rt.sel(c"temporaryDirectory")), Rt.sel(c"path"))) }
+pub fn temp_folder() -> str needs { Rt } { text(Rt.o(Rt.o(files(), Rt.sel(c"temporaryDirectory")), Rt.sel(c"path"))) }
 fn picture_now(e: Obj, r: Obj, from: f64, mut left: i64) -> Option<str> needs { Rt, Drops } {
     let kind = core.shelf.whole_picture(kinds(e), texts(Rt.o(r, Rt.sel(c"fileTypes"))))
     let wait = 0.04 - (up_for() - from)

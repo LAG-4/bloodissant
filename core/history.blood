@@ -1,15 +1,16 @@
-/// Copied text, newest first. It lives in memory only.
+/// Copied text, newest first.
 namespace core.history
 
 /// Copies with more characters than this are not kept.
 const LARGEST: u64 = 1000000
 
 /// Adds a copy. One that is already there moves to the top.
-pub fn add(mut list: Vec<str>, s: str, limit: u64) {
-    if core.scan.bare(s) == "" || (s.len() > LARGEST && length(s) > LARGEST) { return }
+pub fn add(mut list: Vec<str>, s: str, limit: u64) -> bool {
+    if (!list.is_empty() && list[0] == s && list.len() <= limit) || !keep(s) { return false }
     let kept: Vec<str> = [s.clone()]
     for t in list { if t != s && kept.len() < limit { kept.push(t.clone()) } }
     list = kept
+    true
 }
 fn length(s: str) -> u64 {
     let n: u64 = 0
@@ -127,4 +128,41 @@ fn identifier(s: str) -> bool {
         if dash != (t.byte(i) == '-') || (!dash && !std.text.is_ascii_hexdigit(t.byte(i))) { return false }
     }
     true
+}
+
+fn keep(s: str) -> bool {
+    !s.contains("\0") && (s.len() <= LARGEST || length(s) <= LARGEST) && core.scan.bare(s) != ""
+}
+
+pub const BYTES: u64 = 8388608
+/// Each copy starts with its byte count, so even newlines belong to the text.
+pub fn write(list: Vec<str>) -> str {
+    let out = ""
+    for s in list {
+        let start = "${s.len()}:"
+        if out.len() + start.len() + s.len() + 1 > BYTES { break }
+        out.push(start)
+        out.push(s)
+        out.push("\n")
+    }
+    out
+}
+/// Keep complete records up to the first broken one. Never slice inside a character.
+pub fn read(s: str, limit: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.len() > BYTES { return out }
+    let seen: Set<str> = Set.new()
+    let i: u64 = 0
+    while i < s.len() && out.len() < limit {
+        let start = i
+        while i < s.len() && std.text.is_ascii_digit(s.byte(i)) && i - start < 7 { i += 1 }
+        if i == start || i == s.len() || s.byte(i) != ':' { break }
+        let n = std.num.parse_u64(s[start..i]) ?? 0
+        i += 1
+        if n == 0 || i + n >= s.len() || s.byte(i + n) != 10 { break }
+        let t = s[i..i + n].clone()
+        if keep(t) && seen.insert(t.clone()) { out.push(t.clone()) }
+        i += n + 1
+    }
+    out
 }

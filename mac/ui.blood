@@ -515,6 +515,27 @@ pub fn at_login() -> bool needs { Rt, Dl } { Rt.i(login_item(), Rt.sel(c"status"
 pub fn set_at_login(on: bool) -> bool needs { Rt, Dl } { Rt.b_i(login_item(), if on { Rt.sel(c"registerAndReturnError:") } else { Rt.sel(c"unregisterAndReturnError:") }, 0) }
 /// Whether this control is a line being typed in, which filling the page again would interrupt.
 pub fn is_typing(v: Obj) -> bool needs { Rt } { v.ok() && is_field(v) }
+/// Whether the event being handled is Return, on either side of the keyboard.
+pub fn on_return() -> bool needs { Rt } {
+    let e = Rt.o(shared_app(), Rt.sel(c"currentEvent"))
+    if !e.ok() || Rt.i(e, Rt.sel(c"type")) != 10 { return false }
+    let k = Rt.i(e, Rt.sel(c"keyCode")) & 0xFFFF
+    k == 36 || k == 76
+}
+/// Ends the edit in a window's text field, which then sends its command. Search fields are left alone.
+pub fn end_edit(w: Obj) needs { Rt } {
+    if !w.ok() { return }
+    let r = Rt.o(w, Rt.sel(c"firstResponder"))
+    if !r.ok() || !Rt.b_o(r, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSTextView")) || !Rt.b(r, Rt.sel(c"isFieldEditor")) { return }
+    let f = Rt.o(r, Rt.sel(c"delegate"))
+    if !f.ok() || !is_field(f) || Rt.b_o(f, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSSearchField")) { return }
+    let _ = Rt.b_o(w, Rt.sel(c"makeFirstResponder:"), NIL)
+}
+/// The window a pressed control is in; nil for a field that is typed in, and for a menu's item.
+pub fn pressed_in(v: Obj) -> Obj needs { Rt } {
+    if !v.ok() || is_field(v) || !Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSView")) { return NIL }
+    Rt.o(v, Rt.sel(c"window"))
+}
 /// What a notification is about.
 pub fn notification_object(n: Obj) -> Obj needs { Rt } { Rt.o(n, Rt.sel(c"object")) }
 /// A small key that stays down while it is chosen.

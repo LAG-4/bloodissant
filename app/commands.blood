@@ -4,6 +4,12 @@ namespace app
 /// Sends a job to another thread. Its result comes back through `done`.
 fn send(a: App, job: str) needs { mac.Mac } { mac.in_background(a.target, c"work:", mac.ns(job)) }
 
+/// Paths and names may hold any mark, so a list of them travels as JSON.
+fn packed(list: Vec<str>) -> str { std.json.encode(list) }
+fn unpacked(s: str) -> Vec<str> { std.json.decode<Vec<str>>(s) ?? [] }
+/// Everything from the part at `from` on, with the bars it was split at.
+fn joined_from(f: Vec<str>, from: u64) -> str { if from < f.len() { std.text.join(f[from..f.len()].to_vec(), "|") } else { "" } }
+
 fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
     let f = command.split("|")
     match f[0] {
@@ -56,7 +62,8 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
                 one = p.clone()
                 break
             } }
-            if a.tools.shown() && a.tool == room_of(WALLS) {
+            // An app is no wallpaper: it goes to its own page below.
+            if a.tools.shown() && a.tool == room_of(WALLS) && !std.text.lower(one).ends_with(".app") {
                 wall_command(mut a, "wall|added|$given", "wall|added|$given".split("|"))
                 return
             }
@@ -82,16 +89,18 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             sync(mut a)
         }
         "set" => {
-            let n: Option<i64> = try std.num.parse_i64(f[2])
-            if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], f[2]) }
+            let value = joined_from(f, 2)
+            let n: Option<i64> = try std.num.parse_i64(value)
+            if n is .Some(v) { mac.save_int(f[1], v) } else { mac.save_text(f[1], value) }
             if f[2] != "off" && (f[1] == CLEAN_WHEN && core.settings.on("cleanerScheduleNotify") || f[1] == NEWS_WHEN && core.settings.on(NEWS_TELL)) { mac.ask_to_notify() }
             sync(mut a)
         }
         "skip" => {
             let list = core.settings.Store.list(f[1])
+            let one = joined_from(f, 2)
             let kept: Vec<str> = []
-            for id in list { if id != f[2] { kept.push(id.clone()) } }
-            if kept.len() == list.len() { kept.push(f[2].clone()) }
+            for id in list { if id != one { kept.push(id.clone()) } }
+            if kept.len() == list.len() { kept.push(one) }
             mac.save_list(f[1], kept)
             sync(mut a)
         }
@@ -144,21 +153,22 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "quick" => quick_command(mut a, command, f)
         "pick" => choose_offer(mut a, number(f[1]).to_u64())
         "insert" => for s in all_snippets() { if s.id == f[1] { send(a, "insert|${mac.key_code(118) ?? 9}|${s.replacement}") } }
-        "launch" => mac.open_app(f[1])
+        "launch" => mac.open_app(joined_from(f, 1))
         "clip" => {
             let i = std.num.parse_u64(f[1]) ?? 0
             if i >= a.history.len() { return }
             mac.copy_text(a.history[i])
             if f[2] == "paste" { send(a, "put|${mac.key_code(118) ?? 9}") }
         }
-        "forget" => { a.history = [] }
+        "forget" => forget_history(mut a)
+        "save-clips" => if number(f[1]) == a.saved.edits { save_history(mut a) }
         "light" => { let _ = mac.light((std.num.parse_i64(f[1]) ?? 0).to_u32(), (std.num.parse_i64(f[2]) ?? 100).to_f64() / 100.0) }
         "isle" => island_command(mut a, f)
         "record" => record_command(mut a, f[1])
         "scan" | "shot" => send(a, command)
         "layout" => arrange(mut a, f[1])
         "color" => mac.pick_color(a.target, c"color:")
-        "open" => match f[1] { "clips" | "snippets" | "tools" | "bar" | "emoji" => open_picker(mut a, f[1]), _ => mac.open_url(f[1]) }
+        "open" => match f[1] { "clips" | "snippets" | "tools" | "bar" | "emoji" => open_picker(mut a, f[1]), _ => mac.open_url(joined_from(f, 1)) }
         "copy" => mac.copy_text(f[1])
         "dark" => if mac.dark() is .Some(d) { mac.set_dark(!d) }
         "lock" => mac.lock_screen()
@@ -287,20 +297,20 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {
-        let f = result.split("|")
+        let f = unpacked(result[5..result.len()])
         a.apps = []
-        let i: u64 = 1
+        let i: u64 = 0
         while i + 1 < f.len() {
             a.apps.push(mac.Offer { title: f[i].clone(), path: f[i + 1].clone(), section: "Apps", command: "launch|${f[i + 1]}" })
             i += 2
         }
-        if a.picker.shown() && a.picking == "bar" { refresh_picker(mut a) }
+        if a.picker.shown() && a.picking == "bar" { late_offers(mut a) }
     }
     if result.starts_with("say|") { say(mut a, result[4..result.len()].clone()) }
     if result.starts_with("copied|") {
         let n = result.split("|")[1].clone()
         a.copies = std.num.parse_i64(n) ?? a.copies
         a.cleaning = false
-        if core.settings.on(HISTORY_ON) { core.history.add(mut a.history, result[8 + n.len()..result.len()].clone(), core.settings.history_limit()) }
+        if !a.saved.discard && core.settings.on(HISTORY_ON) { remember(mut a, result[8 + n.len()..result.len()].clone(), a.picker.shown() && a.picking == "clips") }
     }
 }

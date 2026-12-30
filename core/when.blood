@@ -63,7 +63,7 @@ pub fn city(w: str) -> str {
         "londres" => "london", "lisboa" => "lisbon", "roma" => "rome", "moscou" | "moscovo" | "москва" => "moscow", "nova york" | "nueva york" | "nova iorque" => "new york", "cidade do mexico" | "ciudad de mexico" => "mexico city"
         "pequim" | "pequin" | "beijing" | "peking" => "shanghai", "toquio" | "tokio" => "tokyo", "viena" => "vienna", "copenhague" => "copenhagen", "praga" => "prague", "atenas" => "athens", "varsovia" => "warsaw", "bruxelas" => "brussels", "zurique" => "zurich", "estocolmo" => "stockholm"
         // Vorssaint answers only for the cities macOS lists. These have no zone of their own there.
-        "delhi" | "new delhi" | "mumbai" | "bangalore" | "bengaluru" | "chennai" | "hyderabad" | "pune" | "india" => "kolkata", "calcutta" => "kolkata"
+        "delhi" | "new delhi" | "mumbai" | "bangalore" | "bengaluru" | "chennai" | "hyderabad" | "pune" | "india" | "kolkata" => "calcutta"
         "san francisco" | "seattle" | "san diego" | "las vegas" | "california" => "los angeles", "boston" | "washington" | "miami" | "atlanta" | "philadelphia" | "nyc" => "new york", "austin" | "dallas" | "houston" => "chicago"
         "munich" | "munique" | "frankfurt" | "hamburg" | "hamburgo" | "cologne" | "colonia" => "berlin", "geneva" | "genebra" => "zurich", "barcelona" => "madrid", "milan" | "milano" => "rome", "osaka" | "kyoto" => "tokyo", "abu dhabi" => "dubai", _ => w.clone()
     }

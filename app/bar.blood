@@ -15,12 +15,26 @@ fn gather(mut a: App) needs { mac.Mac } {
     if a.pages.is_empty() { send(a, "pages") }
     if a.trusted || mac.trusted() { send(a, "menus|${mac.front_app()}") }
 }
-/// Counts things that are done, not answers, files or copied text.
+/// What a command is counted as: things that are done, not answers, files or copied text, and nothing that was typed. "" isn't counted.
+fn usage_key(command: str) -> str {
+    let f = command.split("|")
+    match f[0] {
+        "launch" | "layout" | "awake" | "mic" | "scan" | "color" | "shot" | "history" | "snippets" | "sound" | "dark" | "lock" | "display" | "settings" | "insert" => command.clone()
+        "open" => if command == "open|emoji" || command.starts_with("open|x-apple.systempreferences:") { command.clone() } else { "" }
+        // The link itself, without the text for it.
+        "quick" => if f.len() > 2 { "quick|${f[1]}|${f[2]}|" } else { "" }
+        _ => ""
+    }
+}
 fn count_use(command: str) needs { mac.Mac } {
-    let kind = command.split("|")[0]
-    if !(kind == "launch" || kind == "layout" || kind == "awake" || kind == "mic" || kind == "scan" || kind == "color" || kind == "shot" || kind == "history" || kind == "snippets" || kind == "sound" || kind == "dark" || kind == "lock" || kind == "display" || kind == "settings" || kind == "open" || kind == "quick" || kind == "insert") { return }
+    let key = usage_key(command)
+    if key == "" { return }
     let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
-    core.usage.add(mut used, command, mac.now())
+    // Earlier versions kept typed text here.
+    let old: Vec<str> = []
+    for (k, _) in used.entries() { if usage_key(k) != k { old.push(k.clone()) } }
+    for k in old { let _ = used.remove(k) }
+    core.usage.add(mut used, key, mac.now())
     mac.save_text(USAGE, core.usage.write(used))
 }
 
@@ -85,7 +99,7 @@ fn bar(mut a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
     }
     for q in named { out.push(q.clone()) }
     for o in remove_offers(a, typed) { out.push(o.clone()) }
-    let ending = ends(typed)
+    let ending = ends(typed, mark_of(a))
     if !ending.is_empty() {
         for o in ending { out.push(o.clone()) }
         return out
@@ -129,7 +143,7 @@ fn folder_offer(name: str, path: str) -> mac.Offer { mac.Offer { title: name.clo
 /// The battery, memory, disk, date and time, to read or copy.
 fn facts(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
     let out: Vec<mac.Offer> = []
-    let mark = if a.marks.decimal == ',' { "," } else { "." }
+    let mark = mark_of(a)
     if mac.power_source() is .Some(p) { if p.1 >= 0 { out.push(fact("Battery", "${p.1}%", "battery.75percent", "green")) } }
     if a.monitor.memory() is .Some(m) { out.push(fact("Memory in use", "${core.monitor.bytes(m.used.to_f64(), mark)} of ${core.monitor.bytes(m.total.to_f64(), mark)}", "memorychip.fill", "blue")) }
     out.push(fact("Free disk space", core.monitor.disk_bytes(mac.disk_free(), mark), "internaldrive.fill", "gray"))
@@ -139,13 +153,13 @@ fn facts(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
 }
 fn fact(title: str, value: str, symbol: str, tint: str) -> mac.Offer { mac.Offer { title: title.clone(), detail: value.clone(), symbol: symbol.clone(), tint: tint.clone(), command: "answer|$value" } }
 /// `end chrome` lists the processes it could mean.
-fn ends(typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
+fn ends(typed: str, mark: str) -> Vec<mac.Offer> needs { mac.Mac } {
     let q = core.search.normal(typed)
     let out: Vec<mac.Offer> = []
     let name = if q.starts_with("end ") { q[4..q.len()].clone() } else if q.starts_with("kill ") { q[5..q.len()].clone() } else { return out }
     for p in mac.processes() {
         if out.len() == 30 { break }
-        if core.search.normal(p.name).contains(name) || "${p.pid}" == name { out.push(mac.Offer { title: "End ${p.name}", detail: "${p.pid}, ${core.monitor.bytes(p.memory.to_f64(), ".")}", symbol: "xmark.octagon.fill", tint: "red", command: "end|${p.pid}|${p.started}|0|${p.name}" }) }
+        if core.search.normal(p.name).contains(name) || "${p.pid}" == name { out.push(mac.Offer { title: "End ${p.name}", detail: "${p.pid}, ${core.monitor.bytes(p.memory.to_f64(), mark)}", symbol: "xmark.octagon.fill", tint: "red", command: "end|${p.pid}|${p.started}|0|${p.name}" }) }
     }
     out
 }
@@ -153,7 +167,13 @@ fn ends(typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
 /// Asks for files once the last search is back.
 fn seek(mut a: App, typed: str) needs { mac.Mac } {
     let q = std.text.trim(typed).clone()
-    if core.settings.Store.list(PLACES).is_empty() || q == a.files_for || std.text.char_count(q) < 2 { return }
+    if core.settings.Store.list(PLACES).is_empty() || std.text.char_count(q) < 2 {
+        // Nothing is looked for, so what the last search found has no place here.
+        a.files = []
+        a.files_for = ""
+        return
+    }
+    if q == a.files_for { return }
     if a.seeking { return }
     a.seeking = true
     send(a, "files|$q")
@@ -242,7 +262,7 @@ fn bar_done(mut a: App, result: str) -> bool needs { mac.Mac } {
         }
         _ => { return false }
     }
-    if a.picker.shown() && a.picking == (if rows[0] == "emoji" { "emoji" } else { "bar" }) { refresh_picker(mut a) }
+    if a.picker.shown() && a.picking == (if rows[0] == "emoji" { "emoji" } else { "bar" }) { late_offers(mut a) }
     true
 }
 

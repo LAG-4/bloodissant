@@ -21,8 +21,11 @@ struct Walls {
     bad: str = ""
 }
 fn wall_next(mut a: App) needs { mac.Mac } {
-    a.walls.turn += 1
-    mac.wall_turn(a.walls.turn)
+    // A picture on its way up keeps its number, or its answer would be dropped and the page would wait for it for good.
+    if !a.walls.busy {
+        a.walls.turn += 1
+        mac.wall_turn(a.walls.turn)
+    }
     a.walls.asked = ""
     if a.walls.looking {
         a.walls.looking = false
@@ -124,6 +127,8 @@ fn wall_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
         }
         "put" => if f[2] == "${a.walls.turn}" { put_up(mut a, command[10 + f[2].len()..command.len()].clone()) }
         "back" => {
+            // This does overtake a picture on its way.
+            a.walls.busy = false
             wall_next(mut a)
             a.walls.busy = true
             send(a, "wall|back|${a.walls.turn}|")

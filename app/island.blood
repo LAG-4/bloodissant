@@ -150,9 +150,9 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
         "agents" => { a.isle.open = true; a.isle.section = "agents" }
         "refresh" => { a.isle.claude.asked = -100000.0; a.isle.codex.asked = -100000.0 }
         "access" => { mac.request_calendar(a.target); return }
-        "date" => a.isle.agenda.selected = mac.agenda_day(a.isle.agenda.selected,number(f[2]))
-        "today" => a.isle.agenda.selected = mac.today_number()
-        "prev" | "next" => a.isle.agenda.selected = mac.change_month(a.isle.agenda.selected,if f[1] == "next" { 1 } else { -1 })
+        "date" => { a.isle.agenda.selected = mac.agenda_day(a.isle.agenda.selected,number(f[2])); a.isle.agenda.picked = true }
+        "today" => { a.isle.agenda.selected = mac.today_number(); a.isle.agenda.picked = false }
+        "prev" | "next" => { a.isle.agenda.selected = mac.change_month(a.isle.agenda.selected,if f[1] == "next" { 1 } else { -1 }); a.isle.agenda.picked = true }
         "event" => {
             let i = number(f[2]).to_u64()
             if i < a.isle.agenda.events.len() && mac.calendar_access() == 3 { mac.open_url(a.isle.agenda.events[i].url) }
@@ -285,7 +285,11 @@ fn agenda_tick(mut a: App, now: f64) -> bool needs { mac.Mac } {
     let access = mac.calendar_access()
     let changed = access != a.isle.agenda.access
     if changed { clear_agenda(mut a); a.isle.agenda.access = access }
-    if a.isle.agenda.selected == 0.0 { a.isle.agenda.selected = mac.today_number() }
+    if !a.isle.agenda.picked && a.isle.agenda.selected != mac.today_number() {
+        a.isle.agenda.selected = mac.today_number()
+        // The other day's events are asked for at once.
+        a.isle.reload = 0.0
+    }
     a.isle.agenda.weeks = core.settings.on("notchCalendarWeekNumbers")
     if now >= a.isle.reload {
         a.isle.reload = now + 60.0
