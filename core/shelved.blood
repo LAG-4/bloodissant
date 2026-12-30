@@ -239,3 +239,27 @@ fn letter(c: std.text.Char) -> bool {
     one.push_char(c)
     std.text.is_alphanumeric(c) || " ._-+()[]@,".contains(one)
 }
+/// The order files of one drop came in, put right: by the promise each belongs to, then as that promise named them. `came` has
+/// the promise and the name of each.
+pub fn arrived_in_order(came: Vec<(u64, str)>, names: Vec<Vec<str>>) -> Vec<u64> {
+    let used: Vec<(u64, u64)> = []
+    let at: Vec<(u64, u64)> = []
+    for k in 0..came.len() {
+        let (of, name) = came[k].clone()
+        let n = if of < names.len() { names[of].len() } else { 0 }
+        let place = n + k
+        for j in 0..n { if names[of][j] == name && !used.contains((of, j)) {
+            used.push((of, j))
+            place = j
+            break
+        } }
+        at.push((of, place))
+    }
+    let out: Vec<u64> = []
+    for k in 0..at.len() {
+        let i = out.len()
+        while i > 0 && (at[out[i - 1]].0 > at[k].0 || at[out[i - 1]].0 == at[k].0 && at[out[i - 1]].1 > at[k].1) { i -= 1 }
+        let _ = try out.insert(i, k)
+    }
+    out
+}

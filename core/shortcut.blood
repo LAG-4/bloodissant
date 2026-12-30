@@ -65,6 +65,7 @@ pub fn hotkeys() -> Vec<Hotkey> {
         Hotkey { on: "commandBarEmojiShortcutEnabled", key: "commandBarEmojiShortcut", default: Shortcut { code: 49, control: true, command: true }, title: "Emoji", command: "emoji" }
         Hotkey { on: "cameraPreviewShortcutEnabled", key: "cameraPreviewShortcut", default: layer(13), title: "Camera", command: "camera" }
         Hotkey { on: "scratchpadShortcutEnabled", key: "scratchpadShortcut", default: layer(45), title: "Scratchpad", command: "pad" }
+        Hotkey { on: "shelfShortcutEnabled", key: "shelfShortcut", default: layer(2), title: "Shelf", command: "shelf" }
     ]
 }
 /// The flags a made-up key press needs. Keys that a keyboard sends with extra marks get them too.

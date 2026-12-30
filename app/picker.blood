@@ -94,6 +94,11 @@ fn ranked(list: Vec<mac.Offer>, typed: str) -> Vec<mac.Offer> needs { mac.Mac } 
 }
 
 fn tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
+    let out: Vec<mac.Offer> = []
+    for o in all_tools(a) { if o.command != "shelf|show" || shelf_on() { out.push(o.clone()) } }
+    out
+}
+fn all_tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
     let muted = core.settings.on("micMuteActive")
     [
         mac.Offer { title: if a.awake.session.on { "Stop keeping awake" } else { "Keep awake" }, symbol: "cup.and.saucer.fill", tint: "orange", command: "awake|toggle" }
@@ -104,6 +109,7 @@ fn tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
         mac.Offer { title: "Clipboard history", symbol: "doc.on.clipboard.fill", tint: "green", command: "history" }
         mac.Offer { title: "Text snippets", symbol: "text.badge.plus", tint: "orange", command: "snippets" }
         mac.Offer { title: "Scratchpad", symbol: "note.text", tint: "yellow", command: "pad" }
+        mac.Offer { title: SHELF, symbol: "tray.full.fill", tint: "teal", command: "shelf|show" }
         mac.Offer { title: "Next sound output", symbol: "speaker.wave.2.fill", tint: "pink", command: "sound|next" }
         mac.Offer { title: "Dark mode", symbol: "circle.lefthalf.filled", tint: "gray", command: "dark" }
         mac.Offer { title: "Lock the screen", symbol: "lock.fill", tint: "gray", command: "lock" }

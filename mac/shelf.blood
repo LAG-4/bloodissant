@@ -1,0 +1,686 @@
+/// The shelf on screen: a card of tiles that floats or hangs from the menu bar, and the small tab it hangs as. Drags, clicks and
+/// keys on it reach the app as `shelf|…`. The first number after the word says which card: 0 floats, 1 hangs.
+namespace mac
+
+pub extern service Racks {
+    @c_symbol("bl_rack_over") fn over() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> u64>;
+    @c_symbol("bl_rack_told") fn told() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>;
+    @c_symbol("bl_rack_taken") fn taken() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> bool>;
+    @c_symbol("bl_rack_mask") fn mask() -> std.ffi.CFn<fn(Obj, Sel, Obj, i64) -> u64>;
+    @c_symbol("bl_rack_ended") fn ended() -> std.ffi.CFn<fn(Obj, Sel, Obj, f64, f64, u64) -> ()>;
+    @c_symbol("bl_tile_pressed") fn pressed() -> std.ffi.CFn<fn(Obj, Sel) -> bool>;
+    fn add_over(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn add_mask(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, i64) -> u64>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn add_ended(c: Obj, s: Sel, imp: std.ffi.CFn<fn(Obj, Sel, Obj, f64, f64, u64) -> ()>, types: std.ffi.CStr) -> bool = "class_addMethod";
+    fn from(r: Obj, s: Sel, x: f64, y: f64, view: Obj) -> Point = "objc_msgSend";
+    fn carried(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, image: Obj) -> () = "objc_msgSend";
+    fn beside(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, view: Obj, edge: i64) -> () = "objc_msgSend";
+    fn dashes(p: Obj, m: u64, x: f64, y: f64, w: f64, h: f64, a: f64, b: f64) -> () = "CGPathAddRoundedRect";
+}
+
+pub const RACK_W: f64 = 304.0
+const RACK_PAD: f64 = 14.0
+const RACK_HEAD: f64 = 30.0
+const RACK_TILES: f64 = 194.0
+const RACK_TALL: f64 = 263.0
+const RACK_FOOT: f64 = 41.0
+const TAB_H: f64 = 34.0
+
+/// One tile. `picture` is what the file looks like, or nil for its icon. `tip` shows when the pointer rests on it. `words` is how a text
+/// file starts.
+pub struct Tile { pub i: core.shelf.Item, pub chosen: bool, pub pinned: bool, pub open: bool, pub picture: Obj, pub tip: str, pub words: str = "" }
+@derive(Copy, Eq)
+pub enum Form { Card, Tab, Named }
+/// What the card shows. `fresh` scrolls to the newest tile, and `caught` answers a drop with a tick.
+pub struct Rackful { pub form: Form = .Card, pub tiles: Vec<Tile> = [], pub count: u64 = 0, pub chosen: u64 = 0, pub held: bool = false, pub files: bool = false, pub newest: str = "", pub fresh: bool = false, pub caught: bool = false, pub faces: Vec<Obj> = [] }
+struct Shown { id: str, face: str, view: Obj, seen: bool }
+pub struct Rack { pub window: Obj = NIL, at: u64 = 0, root: Obj = NIL, glass: Obj = NIL, scroll: Obj = NIL, doc: Obj = NIL, rest: Vec<Obj> = [], share: Obj = NIL, tiles: Vec<Shown> = [], pub h: f64 = 0.0, pub w: f64 = 0.0 }
+
+fn rack_word(o: Obj, key: std.ffi.CStr) -> u64 needs { Rt } { Rt.attached(o, Rt.sel(key)) }
+fn rack_set(o: Obj, key: std.ffi.CStr, v: u64) needs { Rt } { Rt.attach(o, Rt.sel(key), v, 0) }
+fn rack_keep(o: Obj, key: std.ffi.CStr, v: Obj) needs { Rt } { Rt.attach(o, Rt.sel(key), v.raw, 1) }
+fn rack_to(v: Obj) -> Obj needs { Rt } { Obj { raw: rack_word(v, c"bl_target") } }
+/// Tells the app and waits for what it does with it. The answer is what it left on its own object.
+fn rack_ask(v: Obj, command: str) -> bool needs { Rt } {
+    let to = rack_to(v)
+    rack_set(to, c"bl_shelf_ok", 0)
+    Rt.v_so(to, Rt.sel(c"performSelector:withObject:"), Rt.sel(c"command:"), ns(command))
+    rack_word(to, c"bl_shelf_ok") == 1
+}
+fn rack_tell(v: Obj, command: str) needs { Rt } { on_main(rack_to(v), c"command:", ns(command)) }
+/// What the views need to know to answer a drag by themselves.
+pub fn shelf_says(target: Obj, room: u64, own: bool, mask: u64) needs { Rt } {
+    rack_set(target, c"bl_shelf_room", room)
+    rack_set(target, c"bl_shelf_own", if own { 1 } else { 0 })
+    rack_set(target, c"bl_shelf_mask", mask)
+}
+pub fn shelf_ok(target: Obj, ok: bool) needs { Rt } { rack_set(target, c"bl_shelf_ok", if ok { 1 } else { 0 }) }
+
+fn rack_class(name: std.ffi.CStr, kind: u64) -> Obj needs { Rt, Draw, Dials, Racks } {
+    let c = Rt.cls(name)
+    if c.ok() { return c }
+    let sup = match kind { 3 => Rt.cls(c"NSPanel"), 4 => Rt.cls(c"NSButton"), _ => flipped_class() }
+    c = Rt.alloc_class(sup, name, 0)
+    if kind != 3 { let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstMouse:"), Draw.flipped(), c"c@:@") }
+    match kind {
+        // The whole card.
+        0 => {
+            for m in [c"draggingExited:", c"concludeDragOperation:", c"mouseDown:", c"mouseEntered:", c"mouseExited:"] { let _ = Rt.add_method(c, Rt.sel(m), Racks.told(), c"v@:@") }
+            for m in [c"draggingEntered:", c"draggingUpdated:"] { let _ = Racks.add_over(c, Rt.sel(m), Racks.over(), c"Q@:@") }
+            for m in [c"prepareForDragOperation:", c"performDragOperation:"] { let _ = Draw.add_key(c, Rt.sel(m), Racks.taken(), c"c@:@") }
+        }
+        // What the tiles are on.
+        1 => {
+            for m in [c"mouseDown:", c"mouseDragged:", c"mouseUp:", c"rightMouseDown:", c"mouseMoved:", c"mouseExited:"] { let _ = Rt.add_method(c, Rt.sel(m), Racks.told(), c"v@:@") }
+            let _ = Dials.add_hit(c, Rt.sel(c"hitTest:"), Dials.takes_all(), c"@@:{CGPoint=dd}")
+            let _ = Racks.add_mask(c, Rt.sel(c"draggingSession:sourceOperationMaskForDraggingContext:"), Racks.mask(), c"Q@:@q")
+            let _ = Racks.add_ended(c, Rt.sel(c"draggingSession:endedAtPoint:operation:"), Racks.ended(), c"v@:@{CGPoint=dd}Q")
+        }
+        2 => { let _ = Draw.add_yes(c, Rt.sel(c"accessibilityPerformPress"), Racks.pressed(), c"c@:") }
+        3 => {
+            let _ = Draw.add_yes(c, Rt.sel(c"canBecomeKeyWindow"), Draw.flipped(), c"c@:")
+            let _ = Draw.add_key(c, Rt.sel(c"performKeyEquivalent:"), Racks.taken(), c"c@:@")
+            let _ = Rt.add_method(c, Rt.sel(c"cancelOperation:"), Racks.told(), c"v@:@")
+        }
+        _ => {}
+    }
+    Rt.register_class(c)
+    c
+}
+fn rack_hold(v: Obj, target: Obj, at: u64) needs { Rt } {
+    rack_set(v, c"bl_target", target.raw)
+    rack_set(v, c"bl_where", at)
+}
+fn rack_kids(v: Obj) -> Vec<Obj> needs { Rt } {
+    let out: Vec<Obj> = []
+    let all = Rt.o(v, Rt.sel(c"subviews"))
+    for i in 0..count(all) { out.push(at(all, i)) }
+    out
+}
+/// Where the pointer is in a view when an event or a drag told of it.
+fn within_view(v: Obj, e: Obj, drag: bool) -> Point needs { Rt, Win, Racks } {
+    let p = Win.size(e, if drag { Rt.sel(c"draggingLocation") } else { Rt.sel(c"locationInWindow") })
+    Racks.from(v, Rt.sel(c"convertPoint:fromView:"), p.x, p.y, NIL)
+}
+/// The tile there, and which part of it: 1 for the tile itself, 2 its cross, 3 the arrow of a pile.
+fn tile_under(doc: Obj, p: Point) -> (Obj, u64) needs { Rt, Win } {
+    for v in rack_kids(doc) {
+        let r = Win.rect(v, Rt.sel(c"frame"))
+        let x = p.x - r.x
+        let y = p.y - r.y
+        if x < 0.0 || y < 0.0 || x >= r.w || y >= r.h || rack_word(v, c"bl_cross") == 0 { continue }
+        if x >= 56.0 && y < 23.0 { return (v, 2) }
+        if x < 23.0 && y < 23.0 && rack_word(v, c"bl_pile") == 1 { return (v, 3) }
+        return (v, 1)
+    }
+    (NIL, 0)
+}
+fn tile_id(v: Obj) -> str needs { Rt } { text(Rt.o(v, Rt.sel(c"identifier"))) }
+
+/// Lights the tile a drag would land on, or the whole card.
+fn rack_light(root: Obj, tile: Obj, on: bool) needs { Rt } {
+    let doc = Obj { raw: rack_word(root, c"bl_doc") }
+    if doc.ok() { for v in rack_kids(doc) { edge_of(v, v == tile && on, rack_word(v, c"bl_chosen") == 1) } }
+    let l = Rt.o(root, Rt.sel(c"layer"))
+    let whole = on && !tile.ok()
+    Rt.v_f(l, Rt.sel(c"setBorderWidth:"), if whole { 2.0 } else { 1.0 })
+    Rt.v_o(l, Rt.sel(c"setBorderColor:"), if whole { paint("accent") } else { paint("#FFFFFF1F") })
+    if (rack_word(root, c"bl_lit") == 1) != on {
+        rack_set(root, c"bl_lit", if on { 1 } else { 0 })
+        rack_tell(root, "shelf|over|${rack_word(root, c"bl_where")}|${if on { "1" } else { "0" }}")
+    }
+}
+fn edge_of(v: Obj, over: bool, chosen: bool) needs { Rt } {
+    let l = Rt.o(v, Rt.sel(c"layer"))
+    Rt.v_f(l, Rt.sel(c"setBorderWidth:"), if over || chosen { 2.0 } else { 0.0 })
+    Rt.v_o(l, Rt.sel(c"setBorderColor:"), paint("accent"))
+}
+/// Where a drag over the card would land. Called over and over, so what was asked once is kept until the pointer is on
+/// another tile.
+@c_fn("bl_rack_over")
+pub fn rack_over(this: Obj, cmd: Sel, drag: Obj) -> u64 {
+    provide { Rt, Win, Racks } {
+        let to = rack_to(this)
+        let own = rack_word(to, c"bl_shelf_own") == 1
+        let doc = Obj { raw: rack_word(this, c"bl_doc") }
+        let (tile, _) = if doc.ok() { tile_under(doc, within_view(doc, drag, true)) } else { (NIL, 0u64) }
+        if selector(cmd) == "draggingEntered:" {
+            rack_set(this, c"bl_on", 1)
+            if !own { rack_set(this, c"bl_yes", if takes_board(Rt.o(drag, Rt.sel(c"draggingPasteboard")), rack_word(to, c"bl_shelf_room")) { 1 } else { 0 }) }
+        }
+        if own {
+            if tile.raw != rack_word(this, c"bl_on") {
+                rack_set(this, c"bl_on", tile.raw)
+                rack_set(this, c"bl_yes", if tile.ok() && rack_ask(this, "shelf|onto|${tile_id(tile)}") { 1 } else { 0 })
+            }
+            let yes = tile.ok() && rack_word(this, c"bl_yes") == 1
+            rack_light(this, tile, yes)
+            return if yes { 16 } else { 0 }
+        }
+        let yes = rack_word(this, c"bl_yes") == 1
+        rack_light(this, tile, yes)
+        if yes { 1 } else { 0 }
+    }
+}
+@c_fn("bl_rack_taken")
+pub fn rack_taken(this: Obj, cmd: Sel, what: Obj) -> bool {
+    provide { Rt, Win, Dl, Ink, Racks, Drops } {
+        let name = selector(cmd)
+        if name == "prepareForDragOperation:" { return rack_word(this, c"bl_yes") == 1 }
+        if name == "performKeyEquivalent:" {
+            let held = flags_of(what)
+            if Rt.i(what, Rt.sel(c"keyCode")) & 0xFFFF == 53 && held == 0 {
+                rack_tell(this, "shelf|none")
+                return true
+            }
+            if held == 0x100000 && std.text.lower(text(Rt.o(what, Rt.sel(c"charactersIgnoringModifiers")))) == "a" {
+                rack_tell(this, "shelf|all")
+                return true
+            }
+            return above(this, c"NSPanel", cmd, what.raw, 0, 0) & 0xFF != 0
+        }
+        let to = rack_to(this)
+        let doc = Obj { raw: rack_word(this, c"bl_doc") }
+        let (tile, _) = if doc.ok() { tile_under(doc, within_view(doc, what, true)) } else { (NIL, 0u64) }
+        let id = if tile.ok() { tile_id(tile) } else { "" }
+        rack_light(this, NIL, false)
+        if rack_word(to, c"bl_shelf_own") == 1 { return id != "" && rack_ask(this, "shelf|stack|$id") }
+        let place = rack_word(this, c"bl_where")
+        let board = Rt.o(what, Rt.sel(c"draggingPasteboard"))
+        if ask_for_files(board, rack_word(to, c"bl_shelf_room"), to) is .Some(p) {
+            if p.names.is_empty() {
+                drop_kept(kept_in(p.items))
+                return false
+            }
+            return rack_ask(this, "shelf|parcel|$place|$id|${std.json.encode(p)}")
+        }
+        let got = things_on(board)
+        if got.is_empty() { return false }
+        rack_ask(this, "shelf|got|$place|$id|${core.shelf.Shelf { items: got }.write()}")
+    }
+}
+/// The paths of the files in a written list.
+pub fn kept_in(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let all: Vec<core.shelf.Item> = match core.shelf.read(.Some(s.clone())) { .All { items, .. } => items, .Part { items, .. } => items, .Unreadable => [] }
+    for i in core.shelf.leaves(all) { if i.path != "" { out.push(i.path.clone()) } }
+    out
+}
+@c_fn("bl_rack_mask")
+pub fn rack_mask(this: Obj, _cmd: Sel, _session: Obj, context: i64) -> u64 {
+    provide { Rt } { if context == 1 { 16 } else { rack_word(rack_to(this), c"bl_shelf_mask") } }
+}
+@c_fn("bl_rack_ended")
+pub fn rack_ended(this: Obj, _cmd: Sel, _session: Obj, _x: f64, _y: f64, how: u64) {
+    provide { Rt } { rack_tell(this, "shelf|ended|$how") }
+}
+@c_fn("bl_tile_pressed")
+pub fn tile_pressed(this: Obj, _cmd: Sel) -> bool {
+    provide { Rt } {
+        rack_tell(this, "shelf|click|${rack_word(this, c"bl_where")}|${tile_id(this)}|1|false|false")
+        true
+    }
+}
+/// The pointer on the card and its tiles.
+@c_fn("bl_rack_told")
+pub fn rack_told(this: Obj, cmd: Sel, e: Obj) {
+    provide { Rt, Win, Racks } {
+        let place = rack_word(this, c"bl_where")
+        let window = Rt.o(this, Rt.sel(c"window"))
+        match selector(cmd) {
+            "cancelOperation:" => rack_tell(this, "shelf|none")
+            "draggingExited:" | "concludeDragOperation:" => {
+                rack_set(this, c"bl_on", 1)
+                rack_light(this, NIL, false)
+            }
+            "mouseEntered:" => rack_tell(this, "shelf|in|$place|1")
+            "mouseExited:" => if rack_word(this, c"bl_tiles") == 0 { rack_tell(this, "shelf|in|$place|0") } else { rack_hover(this, Point { x: -1.0, y: -1.0 }) }
+            "mouseMoved:" => rack_hover(this, within_view(this, e, false))
+            "mouseDown:" => {
+                let tiles = rack_word(this, c"bl_tiles") == 1
+                let (tile, part) = if tiles { tile_under(this, within_view(this, e, false)) } else { (NIL, 0u64) }
+                if tiles {
+                    rack_set(this, c"bl_part", part)
+                    rack_set(this, c"bl_lifted", 0)
+                    rack_keep(this, c"bl_down", e)
+                    rack_keep(this, c"bl_drag", NIL)
+                    rack_keep(this, c"bl_id", if tile.ok() { ns(tile_id(tile)) } else { NIL })
+                }
+                if !tile.ok() {
+                    // A tab opens, a card that floats can be moved by any bare part.
+                    if rack_word(this, c"bl_form") != 0 { rack_tell(this, "shelf|expand") } else {
+                        rack_tell(this, "shelf|touch")
+                        if place == 0 { Rt.v_o(window, Rt.sel(c"performWindowDragWithEvent:"), e) }
+                    }
+                    return
+                }
+                if Rt.i(e, Rt.sel(c"modifierFlags")) & 0x40000 != 0 {
+                    rack_set(this, c"bl_part", 0)
+                    rack_tell(this, "shelf|menu|$place|${tile_id(tile)}")
+                    return
+                }
+                rack_tell(this, "shelf|touch")
+                Rt.v(window, Rt.sel(c"makeKeyWindow"))
+            }
+            "rightMouseDown:" => {
+                let (tile, _) = tile_under(this, within_view(this, e, false))
+                if tile.ok() { rack_tell(this, "shelf|menu|$place|${tile_id(tile)}") }
+            }
+            "mouseDragged:" => {
+                let down = Obj { raw: rack_word(this, c"bl_down") }
+                if rack_word(this, c"bl_part") == 0 || !down.ok() { return }
+                if rack_word(this, c"bl_lifted") == 0 {
+                    let a = Win.size(down, Rt.sel(c"locationInWindow"))
+                    let b = Win.size(e, Rt.sel(c"locationInWindow"))
+                    if std.f64.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y)) <= 4.0 { return }
+                    rack_set(this, c"bl_lifted", 1)
+                    rack_tell(this, "shelf|lift|$place|${text(Obj { raw: rack_word(this, c"bl_id") })}")
+                }
+                rack_keep(this, c"bl_drag", e)
+            }
+            "mouseUp:" => {
+                let part = rack_word(this, c"bl_part")
+                let id = text(Obj { raw: rack_word(this, c"bl_id") })
+                let down = Obj { raw: rack_word(this, c"bl_down") }
+                let first = if down.ok() { Rt.i(down, Rt.sel(c"modifierFlags")) } else { 0 }
+                rack_keep(this, c"bl_drag", NIL)
+                rack_keep(this, c"bl_down", NIL)
+                rack_set(this, c"bl_part", 0)
+                if part == 0 || id == "" || rack_word(this, c"bl_lifted") == 1 { return }
+                let (tile, now) = tile_under(this, within_view(this, e, false))
+                if part > 1 {
+                    if now == part && tile_id(tile) == id { rack_tell(this, if part == 2 { "shelf|off|$id" } else { "shelf|unfold|$id" }) }
+                    return
+                }
+                let flags = first | Rt.i(e, Rt.sel(c"modifierFlags"))
+                rack_tell(this, "shelf|click|$place|$id|${Rt.i(e, Rt.sel(c"clickCount"))}|${flags & 0x20000 != 0}|${flags & 0x1E0000 != 0}")
+            }
+            _ => {}
+        }
+    }
+}
+/// Only the tile under the pointer has a cross, which takes the place of its pin.
+fn rack_hover(doc: Obj, p: Point) needs { Rt, Win } {
+    let (tile, _) = tile_under(doc, p)
+    for v in rack_kids(doc) {
+        let cross = Obj { raw: rack_word(v, c"bl_cross") }
+        let pin = Obj { raw: rack_word(v, c"bl_pin") }
+        if cross.ok() { Rt.v_b(cross, Rt.sel(c"setHidden:"), v != tile) }
+        if pin.ok() { Rt.v_b(pin, Rt.sel(c"setHidden:"), v == tile) }
+    }
+}
+
+pub fn Rack.shown(r: Rack) -> bool needs { Rt } { r.window.ok() && Rt.b(r.window, Rt.sel(c"isVisible")) }
+pub fn Rack.frame(r: Rack) -> core.layout.Rect needs { Rt, Win } { Win.rect(r.window, Rt.sel(c"frame")) }
+pub fn Rack.make(mut r: Rack, target: Obj, at: u64) needs { Rt, Draw, Win, Dials, Boards, Racks } {
+    if r.window.ok() { return }
+    r.at = at
+    let w = Win.panel(alloc(rack_class(c"BLShelfWindow", 3)), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, RACK_W, RACK_TALL, 128, 2, false)
+    for (s, on) in [(c"setOpaque:", false), (c"setHidesOnDeactivate:", false), (c"setReleasedWhenClosed:", false), (c"setBecomesKeyOnlyIfNeeded:", true), (c"setAllowsToolTipsWhenApplicationIsInactive:", true), (c"setHasShadow:", true)] { Rt.v_b(w, Rt.sel(s), on) }
+    Rt.v_i(w, Rt.sel(c"setLevel:"), 3)
+    Rt.v_o(w, Rt.sel(c"setBackgroundColor:"), color("clear"))
+    Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 64 | 256)
+    Rt.v_i(w, Rt.sel(c"setAnimationBehavior:"), 2)
+    Rt.v_o(w, Rt.sel(c"setTitle:"), ns("Shelf"))
+    rack_hold(w, target, at)
+    let root = Rt.o(Win.framed(alloc(rack_class(c"BLShelf", 0)), Rt.sel(c"initWithFrame:"), 0.0, 0.0, RACK_W, RACK_TALL), Rt.sel(c"autorelease"))
+    Rt.v_b(root, Rt.sel(c"setWantsLayer:"), true)
+    Rt.v_b(Rt.o(root, Rt.sel(c"layer")), Rt.sel(c"setMasksToBounds:"), true)
+    rack_hold(root, target, at)
+    Rt.v_o(root, Rt.sel(c"registerForDraggedTypes:"), drop_kinds())
+    rack_watch(root, 1 | 128 | 512)
+    Rt.v_o(w, Rt.sel(c"setContentView:"), root)
+    let glass = Rt.o(Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, RACK_W, RACK_TALL), Rt.sel(c"autorelease"))
+    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 6)
+    Rt.v_i(glass, Rt.sel(c"setState:"), 1)
+    Rt.v_i(glass, Rt.sel(c"setAutoresizingMask:"), 2 | 16)
+    Rt.v_o(root, Rt.sel(c"addSubview:"), glass)
+    let s = scroller(RACK_PAD, RACK_W - RACK_PAD * 2.0 + 8.0, RACK_TILES, 0)
+    Draw.frame(s, Rt.sel(c"setFrame:"), RACK_PAD + 5.0, RACK_PAD + RACK_HEAD + 11.0, RACK_W - RACK_PAD * 2.0 + 4.0, RACK_TILES)
+    let doc = Rt.o(Win.framed(alloc(rack_class(c"BLShelfTiles", 1)), Rt.sel(c"initWithFrame:"), 0.0, 0.0, RACK_W - RACK_PAD * 2.0, RACK_TILES), Rt.sel(c"autorelease"))
+    rack_hold(doc, target, at)
+    rack_set(doc, c"bl_tiles", 1)
+    rack_watch(doc, 1 | 2 | 128 | 512)
+    Rt.v_o(s, Rt.sel(c"setDocumentView:"), doc)
+    Rt.v_o(root, Rt.sel(c"addSubview:"), s)
+    r.window = w
+    r.root = root
+    r.glass = glass
+    r.scroll = s
+    r.doc = doc
+}
+/// Hears the pointer itself, whichever app is in front.
+fn rack_watch(v: Obj, options: u64) needs { Rt, Boards } {
+    let area = Boards.area(alloc(Rt.cls(c"NSTrackingArea")), Rt.sel(c"initWithRect:options:owner:userInfo:"), 0.0, 0.0, 0.0, 0.0, options, v, NIL)
+    Rt.v_o(v, Rt.sel(c"addTrackingArea:"), area)
+    Rt.v(area, Rt.sel(c"release"))
+}
+
+/// A button on a soft shape of its own.
+fn rack_knob(mut r: Rack, target: Obj, command: str, symbol: str, says: str, x: f64, y: f64, w: f64, h: f64, on: bool) -> Obj needs { Rt, Draw } {
+    let p = Page { view: r.root, w: RACK_W, target }
+    let back = box_view(if on { "accent" } else { "card" }, "", if w > h { 8.0 } else { h / 2.0 })
+    if on { Rt.v_f(back, Rt.sel(c"setAlphaValue:"), 0.22) }
+    place(p, back, x, y, w, h)
+    let b = Rt.o(Rt.o(alloc(Rt.cls(c"BLShelfButton")), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_b(b, Rt.sel(c"setBordered:"), false)
+    Rt.v_o(b, Rt.sel(c"setTitle:"), ns(""))
+    Rt.v_o(b, Rt.sel(c"setImage:"), small_symbol(symbol, 12.0))
+    Rt.v_o(b, Rt.sel(c"setContentTintColor:"), color(if on { "accent" } else { "dim" }))
+    Rt.v_o(b, Rt.sel(c"setToolTip:"), ns(says))
+    Rt.v_o(b, Rt.sel(c"setAccessibilityLabel:"), ns(says))
+    send_to(b, target, command)
+    place(p, b, x, y, w, h)
+    r.rest.push(back)
+    r.rest.push(b)
+    b
+}
+fn Rack.put(mut r: Rack, v: Obj, x: f64, y: f64, w: f64, h: f64) needs { Rt, Draw } {
+    place(Page { view: r.root, w: RACK_W, target: NIL }, v, x, y, w, h)
+    r.rest.push(v)
+}
+/// Draws all but the tiles anew, and those tiles that changed. The window keeps its place and size until `move_to`.
+pub fn Rack.fill(mut r: Rack, target: Obj, l: Rackful) needs { Rt, Draw, Win, Dials, Racks } {
+    let _ = rack_class(c"BLShelfButton", 4)
+    for v in r.rest { Rt.v(v, Rt.sel(c"removeFromSuperview")) }
+    r.rest = []
+    r.share = NIL
+    let card = l.form == .Card
+    rack_set(r.root, c"bl_form", if card { 0 } else { 1 })
+    rack_set(r.root, c"bl_doc", if card && !l.tiles.is_empty() { r.doc.raw } else { 0 })
+    Rt.v_f(Rt.o(r.root, Rt.sel(c"layer")), Rt.sel(c"setCornerRadius:"), if card { 18.0 } else { TAB_H / 2.0 })
+    Rt.v_b(r.scroll, Rt.sel(c"setHidden:"), !card || l.tiles.is_empty())
+    if card { r.fill_card(target, l) } else { r.fill_tab(l) }
+    rack_light(r.root, NIL, rack_word(r.root, c"bl_lit") == 1)
+}
+fn Rack.fill_card(mut r: Rack, target: Obj, l: Rackful) needs { Rt, Draw, Win, Dials, Racks } {
+    let hangs = r.at == 1
+    let y = RACK_PAD
+    r.w = RACK_W
+    let g = core.shelf.Grid {}
+    // One row of tiles makes a lower card, more than two scroll.
+    let high = if l.tiles.is_empty() { RACK_TILES } else { std.f64.min(g.tall(l.tiles.len(), g.across(RACK_W - RACK_PAD * 2.0)), RACK_TILES) }
+    r.h = RACK_TALL - RACK_TILES + high + if l.tiles.is_empty() { 0.0 } else { RACK_FOOT }
+    r.put(sign_view("drop.fill", 13.0, if l.caught { "green" } else { "accent" }), RACK_PAD + 2.0, y + 6.0, 16.0, 18.0)
+    let title = label(if l.chosen == 0 { "Shelf" } else { "${l.chosen} selected" }, 13.0, true, "")
+    let tw = label_width(title)
+    r.put(title, RACK_PAD + 24.0, y + 6.0, tw, 18.0)
+    if l.count > 0 {
+        let p = page(60.0, target)
+        let w = pill(p, "${l.count}", 0.0, 0.0, 18.0, "card", "")
+        r.put(p.view, RACK_PAD + 24.0 + tw + 4.0, y + 6.0, w, 18.0)
+    }
+    if !hangs { let _ = rack_knob(mut r, target, "shelf|hold", if l.held { "pin.fill" } else { "pin" }, if l.held { "Let it close by itself" } else { "Keep it open" }, RACK_W - RACK_PAD - 66.0, y, 30.0, 30.0, l.held) }
+    let _ = rack_knob(mut r, target, if hangs { "shelf|fold" } else { "shelf|close" }, if hangs { "chevron.up" } else { "xmark" }, if hangs { "Make it small" } else { "Close" }, RACK_W - RACK_PAD - 30.0, y, 30.0, 30.0, false)
+    let top = RACK_PAD + RACK_HEAD + 11.0
+    if l.tiles.is_empty() {
+        for t in r.tiles { Rt.v(t.view, Rt.sel(c"removeFromSuperview")) }
+        r.tiles = []
+        r.put(empty_place(), RACK_PAD, top, RACK_W - RACK_PAD * 2.0, RACK_TILES)
+        return
+    }
+    Draw.frame(r.scroll, Rt.sel(c"setFrame:"), RACK_PAD + 5.0, top, RACK_W - RACK_PAD * 2.0 + 4.0, high)
+    r.fill_tiles(target, l, high)
+    let fy = top + high + 11.0
+    r.put(label("Drag anything out to use it", 11.0, false, "faint"), RACK_PAD + 2.0, fy + 7.0, 170.0, 16.0)
+    r.share = rack_knob(mut r, target, "shelf|share", "square.and.arrow.up", "Share", RACK_W - RACK_PAD - 92.0, fy + 1.0, 42.0, 28.0, false)
+    Rt.v_b(r.share, Rt.sel(c"setEnabled:"), l.files)
+    let _ = rack_knob(mut r, target, "shelf|trash", if l.chosen == 0 { "trash" } else { "trash.fill" }, if l.chosen == 0 { "Take everything off" } else { "Take these off" }, RACK_W - RACK_PAD - 42.0, fy + 1.0, 42.0, 28.0, false)
+}
+/// An empty shelf: a dashed place with a drop above it.
+fn empty_place() -> Obj needs { Rt, Draw, Dials, Racks } {
+    let w = RACK_W - RACK_PAD * 2.0
+    let v = Rt.o(Rt.o(alloc(flipped_class()), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+    let l = layer(c"CAShapeLayer", Rt.o(v, Rt.sel(c"layer")), 0.0, 0.0, w, RACK_TILES)
+    let line = Dials.path()
+    Racks.dashes(line, 0, 1.0, 1.0, w - 2.0, RACK_TILES - 2.0, 12.0, 12.0)
+    Rt.v_o(l, Rt.sel(c"setPath:"), line)
+    Rt.v_o(l, Rt.sel(c"setFillColor:"), NIL)
+    Rt.v_o(l, Rt.sel(c"setStrokeColor:"), paint("faint"))
+    Rt.v_f(l, Rt.sel(c"setLineWidth:"), 1.5)
+    Rt.v_o(l, Rt.sel(c"setLineDashPattern:"), array([boxed(6), boxed(5)]))
+    let p = Page { view: v, w, target: NIL }
+    place(p, sign_view("drop.fill", 30.0, "accent"), w / 2.0 - 20.0, 52.0, 40.0, 40.0)
+    place(p, sign_view("tray", 30.0, "dim"), w / 2.0 - 26.0, 84.0, 52.0, 36.0)
+    place(p, middled("Drop things here", 12.0, false, "dim"), 8.0, 128.0, w - 16.0, 18.0)
+    v
+}
+/// The small form: a drop, up to three of the things it holds, how many, and an arrow.
+fn Rack.fill_tab(mut r: Rack, l: Rackful) needs { Rt, Draw, Win } {
+    let x = 12.0
+    r.put(sign_view(if l.caught { "checkmark.circle.fill" } else { "drop.fill" }, 14.0, if l.caught { "green" } else { "accent" }), x, 8.0, 18.0, 18.0)
+    x += 24.0
+    if l.form == .Named {
+        let t = label("Shelf", 13.0, true, "")
+        let w = label_width(t)
+        r.put(t, x, 8.0, w, 18.0)
+        x += w + 4.0
+    }
+    for k in 0..l.faces.len() {
+        r.put(face_view(l.faces[k]), x, 7.0, 20.0, 20.0)
+        x += if k + 1 == l.faces.len() { 26.0 } else { 23.0 }
+    }
+    if l.count > 0 {
+        let t = label("${l.count}", 12.5, true, "")
+        let w = label_width(t)
+        r.put(t, x, 8.0, w, 18.0)
+        x += w + 3.0
+    }
+    r.put(sign_view("chevron.down", 9.0, "dim"), x, 11.0, 12.0, 12.0)
+    r.w = x + 23.0
+    r.h = TAB_H
+    Rt.v_o(r.root, Rt.sel(c"setToolTip:"), ns("Open the shelf"))
+}
+fn face_view(i: Obj) -> Obj needs { Rt } {
+    let v = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), i)
+    Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
+    v
+}
+
+fn Rack.fill_tiles(mut r: Rack, target: Obj, l: Rackful, high: f64) needs { Rt, Draw, Win, Racks, Dials } {
+    let g = core.shelf.Grid {}
+    let wide = RACK_W - RACK_PAD * 2.0
+    let across = g.across(wide)
+    let tall = std.f64.max(g.tall(l.tiles.len(), across), high)
+    Draw.frame(r.doc, Rt.sel(c"setFrame:"), 0.0, 0.0, wide, tall)
+    let next: Vec<Shown> = []
+    let was = r.tiles.len()
+    let to: Option<core.layout.Rect> = .None
+    for k in 0..l.tiles.len() {
+        let t = l.tiles[k].clone()
+        let at = g.at(k, across)
+        let face = "${t.i.title}|${t.chosen}|${t.pinned}|${t.open}|${t.picture.raw}|${t.tip}|${t.i.path}|${t.i.count()}|${t.words}"
+        let old: Option<u64> = .None
+        for j in 0..r.tiles.len() { if r.tiles[j].id == t.i.id {
+            old = .Some(j)
+            break
+        } }
+        let v = NIL
+        if old is .Some(j) {
+            r.tiles[j].seen = true
+            if r.tiles[j].face == face { v = r.tiles[j].view } else { Rt.v(r.tiles[j].view, Rt.sel(c"removeFromSuperview")) }
+        }
+        if !v.ok() {
+            v = tile_view(t)
+            rack_hold(v, target, r.at)
+            Rt.v_o(r.doc, Rt.sel(c"addSubview:"), v)
+            if old.is_none() && was > 0 && !calm() { go(Rt.o(v, Rt.sel(c"layer")), "opacity", .Some(0.0), 1.0, Move { seconds: 0.2 }, true) }
+        }
+        Draw.frame(v, Rt.sel(c"setFrame:"), at.x, at.y, at.w, at.h)
+        if t.i.id == l.newest { to = .Some(at) }
+        next.push(Shown { id: t.i.id.clone(), face, view: v, seen: false })
+    }
+    for t in r.tiles { if !t.seen { Rt.v(t.view, Rt.sel(c"removeFromSuperview")) } }
+    r.tiles = next
+    if l.fresh { if to is .Some(t) { let _ = Draw.reveal(r.doc, Rt.sel(c"scrollRectToVisible:"), t.x, t.y - 4.0, t.w, t.h + 8.0) } }
+}
+/// A tile: what the thing looks like in a frame, its name, and marks at its corners.
+fn tile_view(t: Tile) -> Obj needs { Rt, Draw, Win, Racks, Dials } {
+    let v = Rt.o(Rt.o(alloc(rack_class(c"BLTile", 2)), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    let p = Page { view: v, w: 78.0, target: NIL }
+    let pile = t.i.kind == .Pile
+    Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+    let l = Rt.o(v, Rt.sel(c"layer"))
+    Rt.v_f(l, Rt.sel(c"setCornerRadius:"), 10.0)
+    if t.chosen { Rt.v_o(l, Rt.sel(c"setBackgroundColor:"), faded("accent", 0.16)) }
+    rack_set(v, c"bl_chosen", if t.chosen { 1 } else { 0 })
+    rack_set(v, c"bl_pile", if pile { 1 } else { 0 })
+    edge_of(v, false, t.chosen)
+    if pile { for k in [2.0f64, 1.0] { place(p, box_view("card", "", 8.0), 7.0 + k * 3.0, 6.0 + k * 3.0, 64.0, 50.0) } }
+    place(p, box_view("card", "", 8.0), 7.0, 6.0, 64.0, 50.0)
+    let first = t.i.clone()
+    while first.kind == .Pile && !first.inside.is_empty() { first = first.inside[0].clone() }
+    let well = core.layout.Rect { x: 7.0, y: 6.0, w: 64.0, h: 50.0 }
+    if t.picture.ok() {
+        let r = place_of(t.picture, core.layout.Rect { x: 11.0, y: 10.0, w: 56.0, h: 42.0 })
+        let i = photo(t.picture)
+        Rt.v_f(Rt.o(i, Rt.sel(c"layer")), Rt.sel(c"setCornerRadius:"), 4.0)
+        place(p, i, r.x, r.y, r.w, r.h)
+    } else { match if t.words != "" { core.shelf.Kind.Text } else { first.kind } {
+        .File => place(p, file_icon(first.path, 36.0).0, 21.0, 13.0, 36.0, 36.0)
+        // A note shows how it starts.
+        .Text => {
+            place(p, box_view("#FFFFFFF2", "", 3.0), 17.0, 11.0, 44.0, 40.0)
+            let words = label(if t.words != "" { t.words } else { first.text }, 5.5, false, "#000000B3")
+            Rt.v_i(words, Rt.sel(c"setMaximumNumberOfLines:"), 5)
+            Rt.v_i(words, Rt.sel(c"setLineBreakMode:"), 0)
+            Rt.v_b(Rt.o(words, Rt.sel(c"cell")), Rt.sel(c"setTruncatesLastVisibleLine:"), true)
+            place(p, words, 18.0, 13.0, 42.0, 36.0)
+        }
+        _ => place(p, sign_view("link", 20.0, "accent"), 23.0, 15.0, 32.0, 32.0)
+    } }
+    if pile { let _ = pill(p, "${t.i.count()}", 49.0, 40.0, 15.0, "accent", "white") }
+    let name = middled(core.shelf.two_lines(t.i.title), 10.0, false, if t.chosen { "" } else { "dim" })
+    Rt.v_i(name, Rt.sel(c"setMaximumNumberOfLines:"), 2)
+    Rt.v_i(name, Rt.sel(c"setLineBreakMode:"), 0)
+    Rt.v_b(Rt.o(name, Rt.sel(c"cell")), Rt.sel(c"setTruncatesLastVisibleLine:"), true)
+    place(p, name, 3.0, 59.0, 72.0, 26.0)
+    if pile { place(p, sign_view(if t.open { "chevron.down.circle.fill" } else { "chevron.right.circle.fill" }, 13.0, "dim"), 3.0, 3.0, 18.0, 18.0) }
+    if t.chosen { place(p, sign_view("checkmark.circle.fill", 13.0, "accent"), 3.0, if pile { 21.0 } else { 3.0 }, 18.0, 18.0) }
+    if t.pinned {
+        let pin = sign_view("pin.circle.fill", 13.0, "accent")
+        place(p, pin, 57.0, 3.0, 18.0, 18.0)
+        rack_set(v, c"bl_pin", pin.raw)
+    }
+    let cross = sign_view("xmark.circle.fill", 13.0, "dim")
+    Rt.v_b(cross, Rt.sel(c"setHidden:"), true)
+    place(p, cross, 57.0, 3.0, 18.0, 18.0)
+    rack_set(v, c"bl_cross", cross.raw)
+    Rt.v_o(v, Rt.sel(c"setIdentifier:"), ns(t.i.id))
+    Rt.v_o(v, Rt.sel(c"setToolTip:"), ns(t.tip))
+    Rt.v_b(v, Rt.sel(c"setAccessibilityElement:"), true)
+    Rt.v_o(v, Rt.sel(c"setAccessibilityRole:"), ns("AXButton"))
+    Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(t.i.title))
+    Rt.v_b(v, Rt.sel(c"setAccessibilitySelected:"), t.chosen)
+    v
+}
+
+/// Shows the card there. `slides` moves it from where it is instead of putting it there at once.
+pub fn Rack.move_to(r: Rack, at: core.layout.Rect, slides: bool) needs { Rt, Win } {
+    if slides && r.shown() && !calm() {
+        Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"beginGrouping"))
+        Rt.v_f(Rt.o(Rt.cls(c"NSAnimationContext"), Rt.sel(c"currentContext")), Rt.sel(c"setDuration:"), 0.18)
+        Win.v_rect(Rt.o(r.window, Rt.sel(c"animator")), Rt.sel(c"setFrame:display:"), at.x, at.y, at.w, at.h, true)
+        Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"endGrouping"))
+    } else { Win.v_rect(r.window, Rt.sel(c"setFrame:display:"), at.x, at.y, at.w, at.h, true) }
+    if !r.shown() {
+        Rt.v_f(r.window, Rt.sel(c"setAlphaValue:"), 1.0)
+        Rt.v(r.window, Rt.sel(c"orderFrontRegardless"))
+    }
+    Rt.v(r.window, Rt.sel(c"invalidateShadow"))
+}
+/// Follows a change of height with its upper edge where it was.
+pub fn Rack.fit(r: Rack) needs { Rt, Win } {
+    let f = r.frame()
+    if f.h != r.h || f.w != r.w { r.move_to(core.layout.Rect { x: f.x + (f.w - r.w) / 2.0, y: f.y + f.h - r.h, w: r.w, h: r.h }, false) }
+}
+pub fn Rack.hide(r: Rack) needs { Rt } {
+    if !r.window.ok() { return }
+    rack_set(r.root, c"bl_lit", 0)
+    Rt.v_o(r.window, Rt.sel(c"orderOut:"), NIL)
+}
+pub fn Rack.fade(r: Rack) needs { Rt } { fade_window(r.window, Rt.f(r.window, Rt.sel(c"alphaValue")), 0.0, if calm() { 0.0 } else { 0.22 }) }
+/// Back at full strength when it was on its way out.
+pub fn Rack.wake(r: Rack) needs { Rt } { if r.window.ok() { Rt.v_f(r.window, Rt.sel(c"setAlphaValue:"), 1.0) } }
+
+/// Starts carrying things off a tile, if the button is still down on it. `pictures` go with `items`, nil for an icon.
+pub fn Rack.carry(r: Rack, id: str, items: Vec<core.shelf.Item>, pictures: Vec<Obj>) -> bool needs { Rt, Draw, Win, Racks } {
+    let e = Obj { raw: rack_word(r.doc, c"bl_drag") }
+    if !e.ok() || !r.shown() || Rt.i(Rt.cls(c"NSEvent"), Rt.sel(c"pressedMouseButtons")) & 1 == 0 { return false }
+    let at: core.layout.Rect = core.layout.Rect { x: 0.0, y: 0.0, w: 78.0, h: 88.0 }
+    for t in r.tiles { if t.id == id { at = Win.rect(t.view, Rt.sel(c"frame")) } }
+    let all: Vec<Obj> = []
+    for k in 0..items.len() {
+        let i = items[k].clone()
+        let what: Obj = match i.kind { .File => file_url(i.path), .Link => link_url(i.url), _ => ns(i.text) }
+        let d = Rt.o(Rt.o_o(alloc(Rt.cls(c"NSDraggingItem")), Rt.sel(c"initWithPasteboardWriter:"), what), Rt.sel(c"autorelease"))
+        let picture = if pictures[k].ok() { pictures[k] } else { match i.kind { .File => Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(i.path)), .Link => symbol_picture("link", 24.0, "accent"), _ => symbol_picture("note.text", 24.0, "accent") } }
+        let spot = place_of(picture, core.layout.Rect { x: at.x + 11.0, y: at.y + 10.0, w: 56.0, h: 42.0 })
+        Racks.carried(d, Rt.sel(c"setDraggingFrame:contents:"), spot.x, spot.y, spot.w, spot.h, picture)
+        all.push(d)
+    }
+    let s = Rt.o_ooo(r.doc, Rt.sel(c"beginDraggingSessionWithItems:event:source:"), array(all), e, r.doc)
+    rack_keep(r.doc, c"bl_drag", NIL)
+    s.ok()
+}
+/// Offers apps to send files to, beside the share button.
+pub fn Rack.offer(r: Rack, paths: Vec<str>) needs { Rt, Win, Racks } {
+    if !r.share.ok() || paths.is_empty() { return }
+    let s = picker_for(paths)
+    let b = Win.rect(r.share, Rt.sel(c"bounds"))
+    Racks.beside(s, Rt.sel(c"showRelativeToRect:ofView:preferredEdge:"), b.x, b.y, b.w, b.h, r.share, 1)
+}
+fn picker_for(paths: Vec<str>) -> Obj needs { Rt } {
+    let all: Vec<Obj> = []
+    for p in paths { all.push(file_url(p)) }
+    let s = Rt.o_o(alloc(Rt.cls(c"NSSharingServicePicker")), Rt.sel(c"initWithItems:"), array(all))
+    // It has to outlive the menu it makes.
+    rack_keep(shared_app(), c"bl_sharing", s)
+    Rt.o(s, Rt.sel(c"autorelease"))
+}
+/// The menu's own list of apps to share with.
+pub fn menu_share(m: Obj, paths: Vec<str>) needs { Rt } {
+    let it = Rt.o(picker_for(paths), Rt.sel(c"standardShareMenuItem"))
+    if !it.ok() { return }
+    Rt.v_o(it, Rt.sel(c"setTitle:"), ns("Share"))
+    Rt.v_o(m, Rt.sel(c"addItem:"), it)
+}
+
+/// What a file looks like and what kind it is, for another thread. Files that are still in iCloud are left there.
+/// How a text file starts, `""` for anything else.
+fn starts_with(path: str) -> str needs { Rt } {
+    let end = text(Rt.o(ns(path), Rt.sel(c"pathExtension")))
+    if end == "" || !is_a(Rt.o_o(Rt.cls(c"UTType"), Rt.sel(c"typeWithFilenameExtension:"), ns(end)), "public.plain-text") { return "" }
+    let h = Rt.o_o(Rt.cls(c"NSFileHandle"), Rt.sel(c"fileHandleForReadingAtPath:"), ns(path))
+    if !h.ok() { return "" }
+    let d = Rt.o_i(h, Rt.sel(c"readDataOfLength:"), 600)
+    Rt.v(h, Rt.sel(c"closeFile"))
+    let s = Rt.o(Rt.o_oi(alloc(Rt.cls(c"NSString")), Rt.sel(c"initWithData:encoding:"), d, 4), Rt.sel(c"autorelease"))
+    if s.ok() { std.text.trim(text(s)) } else { "" }
+}
+pub fn look_of(path: str) -> (Obj, str) needs { Rt, Draw, Lab, Drops } {
+    let v = Rt.o_oe(file_url(path), Rt.sel(c"resourceValuesForKeys:error:"), array([ns("NSURLLocalizedTypeDescriptionKey")]), 0)
+    let kind = if v.ok() { text(field(v, "NSURLLocalizedTypeDescriptionKey")) } else { "" }
+    if !is_file(path) || in_cloud(path) { return (NIL, kind) }
+    let words = starts_with(path)
+    if words != "" { return (NIL, "$kind\n$words") }
+    let i = Drops.preview(0, file_url(path), 224.0, 168.0, NIL)
+    if !i.ok() { return (NIL, kind) }
+    let w = Lab.wide(i).to_f64()
+    let h = Lab.high(i).to_f64()
+    let out = Rt.o(Draw.pictured(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithCGImage:size:"), i, w / 2.0, h / 2.0), Rt.sel(c"autorelease"))
+    Lab.release(i)
+    (out, kind)
+}
+pub fn is_picture(path: str) -> bool needs { Rt } {
+    let end = text(Rt.o(ns(path), Rt.sel(c"pathExtension")))
+    end != "" && is_a(Rt.o_o(Rt.cls(c"UTType"), Rt.sel(c"typeWithFilenameExtension:"), ns(end)), "public.image")
+}
+/// A small picture that stands for something without a file's own.
+pub fn face(i: core.shelf.Item) -> Obj needs { Rt, Draw } {
+    match i.kind { .File => Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(i.path)), .Link => symbol_picture("link", 13.0, "accent"), _ => symbol_picture("note.text", 13.0, "accent") }
+}
+pub fn let_picture(o: Obj) needs { Rt } { if o.ok() { Rt.v(o, Rt.sel(c"release")) } }
+/// The third thing in a list, kept until `let_picture`, nil when there are only two.
+pub fn kept_third(list: Obj) -> Obj needs { Rt } { if count(list) > 2 { Rt.o(at(list, 2), Rt.sel(c"retain")) } else { NIL } }

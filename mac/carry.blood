@@ -1,0 +1,129 @@
+/// Following a drag anywhere on screen, and what the shelf does with files: opening, showing and saving.
+namespace mac
+
+/// A press, move or release of the left button in some app. `kind` is 1, 6 or 2 for these.
+@derive(Copy)
+pub struct Dragged { pub kind: i64, pub shift: bool, pub at: f64, pub x: f64, pub y: f64, pub window: i64, pub pid: i64 }
+
+pub fn follow_drags(target: Obj) -> Obj needs { Rt, Tool } { Rt.o(Rt.o_io(Rt.cls(c"NSEvent"), Rt.sel(c"addGlobalMonitorForEventsMatchingMask:handler:"), 2 | 4 | 64, Tool.block(target, Rt.sel(c"drag:"))), Rt.sel(c"retain")) }
+pub fn leave_drags(m: Obj) needs { Rt } {
+    if !m.ok() { return }
+    Rt.v_o(Rt.cls(c"NSEvent"), Rt.sel(c"removeMonitor:"), m)
+    Rt.v(m, Rt.sel(c"release"))
+}
+pub fn dragged(e: Obj) -> Dragged needs { Rt, Win, Ev } {
+    let p = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    let c = Rt.o(e, Rt.sel(c"CGEvent"))
+    Dragged { kind: Rt.i(e, Rt.sel(c"type")), shift: Rt.i(e, Rt.sel(c"modifierFlags")) & 0x20000 != 0, at: Rt.f(e, Rt.sel(c"timestamp")), x: p.x, y: p.y, window: Rt.i(e, Rt.sel(c"windowNumber")), pid: if c.ok() { Ev.get_i(c, 41) } else { 0 } }
+}
+pub fn button_down() -> bool needs { Rt } { Rt.i(Rt.cls(c"NSEvent"), Rt.sel(c"pressedMouseButtons")) & 1 != 0 }
+/// The clipboard a drag carries its things on.
+pub fn drag_board() -> Obj needs { Rt } { Rt.o_o(Rt.cls(c"NSPasteboard"), Rt.sel(c"pasteboardWithName:"), ns("Apple CFPasteboard drag")) }
+pub fn bundle_of(pid: i64) -> str needs { Rt } { if pid > 0 { text(Rt.o(app_of(pid), Rt.sel(c"bundleIdentifier"))) } else { "" } }
+/// Whose window this is, "" when it can't be told.
+pub fn window_bundle(id: i64) -> str needs { Rt, Win, Ev } {
+    if id <= 0 { return "" }
+    let list = Win.windows(8, id.to_u32())
+    if !list.ok() { return "" }
+    let pid: i64 = 0
+    if count(list) > 0 { pid = listed_window(at(list, 0), "kCGWindowOwnerPID") }
+    Ev.release(list)
+    bundle_of(pid)
+}
+/// The screen the app's menu bar icon is on without its menu bar and Dock, how high it reaches below a camera, and where the
+/// icon is.
+pub fn icon_place(item: Obj) -> (core.layout.Rect, f64, Option<core.layout.Rect>) needs { Rt, Win } {
+    let w = Rt.o(Rt.o(item, Rt.sel(c"button")), Rt.sel(c"window"))
+    let r = if w.ok() { Win.rect(w, Rt.sel(c"frame")) } else { core.layout.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 } }
+    let all = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    let p = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    let screen = NIL
+    let icon: Option<core.layout.Rect> = .None
+    for i in 0..count(all) {
+        let f = Win.rect(at(all, i), Rt.sel(c"frame"))
+        if r.w > 0.0 && r.x < f.x + f.w && r.x + r.w > f.x && r.y < f.y + f.h && r.y + r.h > f.y {
+            screen = at(all, i)
+            icon = .Some(r)
+            break
+        }
+    }
+    if !screen.ok() { for i in 0..count(all) {
+        let f = Win.rect(at(all, i), Rt.sel(c"frame"))
+        if p.x >= f.x && p.x < f.x + f.w && p.y >= f.y && p.y <= f.y + f.h { screen = at(all, i) }
+    } }
+    if !screen.ok() { screen = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"mainScreen")) }
+    let f = Win.rect(screen, Rt.sel(c"frame"))
+    // Four numbers too: the first is the room at the top.
+    let safe = Win.rect(screen, Rt.sel(c"safeAreaInsets")).x
+    (Win.rect(screen, Rt.sel(c"visibleFrame")), f.y + f.h - safe, icon)
+}
+
+/// Opens these very files, with one app or each with its own.
+pub fn open_refs(refs: Vec<Obj>, app: str) needs { Rt } {
+    let how = Rt.o(Rt.cls(c"NSWorkspaceOpenConfiguration"), Rt.sel(c"configuration"))
+    if app != "" {
+        Rt.v_oooo(workspace(), Rt.sel(c"openURLs:withApplicationAtURL:configuration:completionHandler:"), array(refs), file_url(app), how, NIL)
+        return
+    }
+    for r in refs { Rt.v_ooo(workspace(), Rt.sel(c"openURL:configuration:completionHandler:"), r, how, NIL) }
+}
+pub fn reveal_refs(refs: Vec<Obj>) needs { Rt } { Rt.v_o(workspace(), Rt.sel(c"activateFileViewerSelectingURLs:"), array(refs)) }
+pub fn from_ref(n: u64) -> Obj { Obj { raw: n } }
+
+@derive(std.Json)
+pub struct Opener { pub name: str, pub path: str }
+/// The apps that open all of these files, by name.
+pub fn openers(paths: Vec<str>) -> Vec<Opener> needs { Rt } {
+    let left: Vec<str> = []
+    for k in 0..paths.len() {
+        let mine: Vec<str> = []
+        for u in urls_of(Rt.o_o(workspace(), Rt.sel(c"URLsForApplicationsToOpenURL:"), file_url(paths[k]))) { if (k == 0 || left.contains(u)) && !mine.contains(u) { mine.push(u.clone()) } }
+        left = mine
+        if left.is_empty() { return [] }
+    }
+    let out: Vec<Opener> = []
+    for p in left {
+        let name = text(Rt.o_o(files(), Rt.sel(c"displayNameAtPath:"), ns(p)))
+        out.push(Opener { name: if name.ends_with(".app") { name[0..name.len() - 4].clone() } else { name }, path: p.clone() })
+    }
+    out.sort_by({ a, b => std.text.lower(a.name).cmp(std.text.lower(b.name)) })
+    while out.len() > 40 { let _ = try out.pop() }
+    out
+}
+fn urls_of(a: Obj) -> Vec<str> needs { Rt } {
+    let out: Vec<str> = []
+    if a.ok() { for i in 0..count(a) { out.push(text(Rt.o(at(a, i), Rt.sel(c"path")))) } }
+    out
+}
+/// A row of a menu with an app's or file's own icon before it, or a symbol.
+pub fn menu_icon(it: Obj, path: str, symbol: str) needs { Rt, Draw } {
+    let i = if path != "" { Rt.o(Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(path)), Rt.sel(c"copy")) } else { Rt.o(small_symbol(symbol, 12.0), Rt.sel(c"retain")) }
+    if path != "" { Draw.size(i, Rt.sel(c"setSize:"), 16.0, 16.0) }
+    Rt.v_o(it, Rt.sel(c"setImage:"), i)
+    Rt.v(i, Rt.sel(c"release"))
+}
+
+const SHELF: str = "shelfItems"
+pub fn saved_shelf() -> Option<str> needs { Rt } {
+    let d = Rt.o_o(prefs(), Rt.sel(c"objectForKey:"), ns(SHELF))
+    if !d.ok() { return .None }
+    if !Rt.b_o(d, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSData")) { return .Some("?") }
+    let s = Rt.o(Rt.o_oi(alloc(Rt.cls(c"NSString")), Rt.sel(c"initWithData:encoding:"), d, 4), Rt.sel(c"autorelease"))
+    .Some(if s.ok() { text(s) } else { "?" })
+}
+/// Saves the list. One that could not be read whole is set aside first, so nothing in it is lost.
+pub fn save_shelf(s: str, aside: bool) needs { Rt } {
+    let old = Rt.o_o(prefs(), Rt.sel(c"objectForKey:"), ns(SHELF))
+    if aside && old.ok() { Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), old, ns("shelfItemsUnread")) }
+    Rt.v_oo(prefs(), Rt.sel(c"setObject:forKey:"), Rt.o_i(ns(s), Rt.sel(c"dataUsingEncoding:"), 4), ns(SHELF))
+}
+/// What the shelf's rules ask of the disk when a saved list is read.
+pub layer ShelfDisk: core.shelf.Disk needs { Rt, Kept } {
+    fn there(path: str) -> bool { is_file(path) || (if core.shelf.disk_of(path) is .Some(d) { !is_file(d) } else { false }) }
+    fn follow(mark: str) -> Option<str> { follow_mark(mark) }
+    fn same(was: core.shelf.Item, path: str) -> bool { way_to(was, Living { id: was.id.clone(), path: path.clone(), mark: shelf_mark(path) }).ok() }
+    fn opens(url: str) -> bool { link_url(url).ok() }
+    fn host(url: str) -> str { text(Rt.o(link_url(url), Rt.sel(c"host"))) }
+}
+/// Takes away the folder promised files came into, once they are copied.
+pub fn drop_arrivals(p: Parcel) needs { Rt } { if p.folder != "" && p.folder.ends_with("/${p.token}") && core.radial.is_uuid(p.token) { let _ = Rt.b_oe(files(), Rt.sel(c"removeItemAtPath:error:"), ns(p.folder), 0) } }

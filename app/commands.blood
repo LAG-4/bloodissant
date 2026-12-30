@@ -44,6 +44,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         // The switcher's own keys can be recorded too.
         "recording" => if a.input is .Some(i) { i.switching(mac.SWITCH_WAITS) }
         "pad" => pad_command(mut a, command, f)
+        "shelf" => shelf_command(mut a, command, f)
         "reveal" => mac.reveal(command[7..command.len()])
         // Return in a search field.
         "find" => if f[1] == "brew" { brew_search(mut a) }
@@ -250,7 +251,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
-    if tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if shelf_done(mut a, result) || tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

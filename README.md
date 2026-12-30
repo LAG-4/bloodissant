@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only [three small C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 62 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 63 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -32,6 +32,7 @@ Things to do are in the menu bar item, and everything is set in one window. [Fea
 - **Sound**: switches devices, mutes the microphones, and can keep your best device selected
 - **Search panel**: finds apps, tools, layouts and settings from a few typed letters, even with a slip
 - **Text snippets**: type a short word and a longer text takes its place, with dates and the clipboard filled in
+- **Shelf**: a place to drop files, pictures, links and text on the way from one app to another
 - **Tools**: a panel of tools under one shortcut, quick toggles, a color picker, quitting all apps, and ending a process by name or by port
 
 The mouse and keyboard features and plain paste need Accessibility permission, which the menu asks for. Quit Vorssaint
@@ -72,6 +73,14 @@ Hold ⌘⇥, type to search, let go to switch.
 Rest the pointer on an app's icon. Click a window to go there, close or minimize it, drag it somewhere else, or pin the panel.
 
 ![An app's windows over its Dock icon](docs/images/previews.png)
+
+### Put things on a shelf
+
+Shake what you are dragging and the shelf opens under it. Drop it there, go where you need it, drag it out.
+
+| Dark | Light |
+|---|---|
+| ![Files, a note and a link on the shelf](docs/images/shelf-dark.png) | ![The same shelf in light mode](docs/images/shelf-light.png) |
 
 ### Open a wheel of actions
 

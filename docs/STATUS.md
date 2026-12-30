@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **62 of 81 work.**
+**Working** means you can use it, with the gaps listed. **63 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -48,7 +48,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 | `finderCutPaste` | Working. Also saves a copied picture as a file. Moving files is checked in a test folder. Untried in the Finder itself |
 | `finderRename` | Working. F2 only; no way to pick another key. Untried in the Finder itself |
 | `finderNewFile` | Working. From the menu and the search panel, with your own kinds and templates. Not in the right-click menu |
-| `shelf` | Not started |
+| `shelf` | Working. Files, pictures, links, text and promised files, piles, pins, opening by shaking, Shift, the side of the screen, the menu bar or a shortcut, following moved files, saving. Untried: a drag with a real pointer, sharing, a second display |
 | `urlCleaner` | Working. No editor for sites and extra trackers, but saved ones are used |
 | `diskImageInstaller` | Working. Checks the app as macOS would before it goes in |
 

@@ -56,3 +56,21 @@ wheel() {
   kill $app; wait $app 2>/dev/null || true
 }
 wheel dark & wheel light & wait
+# The shelf with made-up things on it.
+shelf() {
+  local app at=$PWD/docs/samples copy="$work/bloodissant-shelf-$1"
+  cp build/bloodissant "$copy"
+  local d=bloodissant-shelf-$1
+  for k in shelfEnabled NSRequiresAquaSystemAppearance; do defaults write $d $k -bool true; done
+  [[ $1 == light ]] || defaults delete $d NSRequiresAquaSystemAppearance
+  for k in shelfShakeToOpen shelfShortcutEnabled switcherEnabled; do defaults write $d $k -bool false; done
+  "$copy" --shelf 0 "shelf|try|$at/regatta.png
+Bring the spare sails and the blue rope
+$at/map.png+$at/photo.png
+https://example.com/tides;1;shelf|show" & app=$!
+  sleep 5
+  screencapture -x -o -l"$("$work/window" $app)" docs/images/shelf-$1.png
+  kill $app; wait $app 2>/dev/null || true
+  defaults delete $d; rm -f ~/Library/Preferences/$d.plist "$copy"
+}
+shelf dark & shelf light & wait

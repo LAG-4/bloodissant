@@ -32,6 +32,7 @@ VORSSAINT=/path/to/vorssaint-utils ./oracle/run.sh
 | Previews over the Dock: where the panel goes, its size, when it stays, drops, icons to processes | 200,000 cases | 0 |
 | Scratchpad: tabs, keeping times, marks, tick boxes, lists that go on, lines that move | 200,000 cases | 0 |
 | Radial menu: which action the pointer means, keys, saved wheels, what is playing and in which app | 200,000 cases | 0 |
+| Shelf: piles, choosing, pins, limits, shaking, the sides, places, saved lists, names of pictures | 533,430 cases | 0 |
 
 Two more scripts let both apps search this Mac and compare the lists. They remove nothing.
 
@@ -101,6 +102,20 @@ Tried on the test app's windows: choosing, going back, windows of one app, every
 Tried on a test app's windows with a made-up icon and pointer: waiting, passing by without opening, crossing to the panel, leaving, going to a window, closing (button and middle click), minimizing, bringing back, dragging a window out, and pinned panels that follow what changes. Asked which icon is where along the whole Dock, the port and the Dock's own list agree on every running app. Nobody has rested a real pointer on it yet. The right-click menu and keeping a hiding Dock on show are untried.
 
 Two things differ on purpose. It works without the screen recording permission, with icons in place of pictures. And one question at a time goes to the Dock, on a thread of its own, so a busy Dock can't hold up the pointer or the menus.
+
+### Shelf
+
+`oracle/kept.sh` moves, renames, replaces and deletes files that are on the shelf, and asks Vorssaint's code and this app where each one went. 832 answers were the same, on an APFS disk and an exFAT one.
+
+Drops, drags and gestures were tried inside the app with made-up events: files, words, a link, a picture, two promised files (one failing), moving a tile onto another, dragging out, shaking, the side of the screen and the menu bar. A file moved after a restart was found again, and a deleted one left the shelf. **No real pointer has dragged anything yet**, and macOS hands out promised files only then, so its own part of that was replaced.
+
+It differs on purpose here:
+
+- a pile has a name of its own. In Vorssaint it shares its first item's, so dragging that item out takes the whole pile
+- an open pile can't be dropped on something inside it, which loses files there
+- a full shelf refuses a drag at once
+- a saved list that can't be read whole is put aside, not overwritten
+- text files show their first words
 
 ## Faults left behind
 

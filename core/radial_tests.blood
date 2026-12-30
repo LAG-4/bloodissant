@@ -104,7 +104,7 @@ test "names and signs come from what an action does" {
     }
 }
 test "what this app can't do yet isn't offered on the wheel" {
-    let l = runnable([Item { kind: .Tool, payload: "shelf" }, Item { kind: .Tool, payload: "screenshot" }, Item { kind: .Wheel, children: [Item { kind: .Tool, payload: "shelf" }] }])
+    let l = runnable([Item { kind: .Tool, payload: "notch" }, Item { kind: .Tool, payload: "screenshot" }, Item { kind: .Wheel, children: [Item { kind: .Tool, payload: "notch" }] }])
     assert l.len() == 1
     assert l[0].payload == "screenshot"
 }

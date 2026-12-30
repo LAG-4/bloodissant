@@ -1,0 +1,291 @@
+/// Reading what is dropped on the shelf: files, pictures, links and words, and files an app only promises to write.
+namespace mac
+
+pub extern service Drops {
+    fn receive(receiver: Obj, folder: std.ffi.CStr, store: std.ffi.CStr, target: Obj, command: std.ffi.CStr) -> () = "bl_receive";
+    fn soon(item: Obj, kind: Obj, seconds: f64) -> Obj = "bl_data_soon";
+    fn preview(room: u64, url: Obj, w: f64, h: f64, options: Obj) -> Obj = "QLThumbnailImageCreate";
+    fn bytes(r: Obj, s: Sel, @ptr mut out: [u8], n: u64) -> () = "objc_msgSend";
+}
+
+const PROMISE: str = "com.apple.pasteboard.promised-file-url"
+const PROMISE_KIND: str = "com.apple.pasteboard.promised-file-content-type"
+const PROMISES: str = "Apple files promise pasteboard type"
+const FILE_URL: str = "public.file-url"
+/// The most that is read of a picture while the app being dragged from waits.
+const PICTURE_MOST: i64 = 33554432
+
+fn promise_kinds() -> Vec<str> needs { Rt } {
+    let all = texts(Rt.o(Rt.cls(c"NSFilePromiseReceiver"), Rt.sel(c"readableDraggedTypes")))
+    for k in [PROMISES, PROMISE, PROMISE_KIND] { all.push(k.clone()) }
+    all
+}
+/// Every kind of thing the shelf takes.
+fn drop_kinds() -> Obj needs { Rt } {
+    let all: Vec<Obj> = []
+    for k in [FILE_URL, URL, TEXT, "public.tiff", "public.png", "com.compuserve.gif", "NSFilenamesPboardType", "NSURLPboardType", "public.image", "public.text", "public.plain-text"] { all.push(ns(k)) }
+    for k in promise_kinds() { all.push(ns(k)) }
+    array(all)
+}
+fn is_promise(k: str) -> bool needs { Rt } { promise_kinds().contains(k) }
+/// Whether a clipboard may hold something for the shelf, going by the names of its types alone.
+pub fn may_hold(b: Obj) -> bool needs { Rt } {
+    let known = texts(drop_kinds())
+    for k in kinds(b) { if known.contains(k) || is_any(uttype(k), [FILE_URL, "public.image", URL, "public.text"]) { return true } }
+    false
+}
+fn is_gif(k: str) -> bool needs { Rt } { k == "com.compuserve.gif" || is_a(uttype(k), "com.compuserve.gif") }
+fn objects(b: Obj, class: std.ffi.CStr, options: Obj) -> Obj needs { Rt } { Rt.o_oo(b, Rt.sel(c"readObjectsForClasses:options:"), array([Rt.cls(class)]), options) }
+fn receivers(b: Obj) -> Obj needs { Rt } { objects(b, c"NSFilePromiseReceiver", NIL) }
+
+/// The files on a clipboard, each once.
+pub fn files_on(b: Obj) -> Vec<str> needs { Rt } {
+    let only = Rt.o_oo(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithObject:forKey:"), boxed(1), ns("NSPasteboardURLReadingFileURLsOnlyKey"))
+    let found = objects(b, c"NSURL", only)
+    let out: Vec<str> = []
+    let seen: Vec<str> = []
+    if found.ok() && count(found) > 0 {
+        for i in 0..count(found) { if is_local(at(found, i)) { once(mut out, mut seen, text(Rt.o(at(found, i), Rt.sel(c"path")))) } }
+        return out
+    }
+    let old = Rt.o_o(b, Rt.sel(c"propertyListForType:"), ns("NSFilenamesPboardType"))
+    if old.ok() && Rt.b_o(old, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSArray")) { for i in 0..count(old) {
+        let p = at(old, i)
+        if Rt.b_o(p, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) && core.shelf.absolute(text(p)) { once(mut out, mut seen, text(p)) }
+    } }
+    out
+}
+fn once(mut out: Vec<str>, mut seen: Vec<str>, path: str) needs { Rt } {
+    let plain = text(Rt.o(Rt.o(file_url(path), Rt.sel(c"URLByStandardizingPath")), Rt.sel(c"path")))
+    if seen.contains(plain) { return }
+    seen.push(plain)
+    out.push(path.clone())
+}
+/// A web address on a clipboard, "" when there is none.
+fn link_on(b: Obj) -> Obj needs { Rt } {
+    let all = objects(b, c"NSURL", NIL)
+    if all.ok() { for i in 0..count(all) { if !Rt.b(at(all, i), Rt.sel(c"isFileURL")) { return at(all, i) } } }
+    NIL
+}
+/// Whether something here would become a tile. `room` is how many more fit.
+pub fn takes_board(b: Obj, room: u64) -> bool needs { Rt } {
+    if room == 0 { return false }
+    if Rt.b_oo(b, Rt.sel(c"canReadObjectForClasses:options:"), array([Rt.cls(c"NSFilePromiseReceiver")]), NIL) { return true }
+    if !files_on(b).is_empty() { return true }
+    for k in kinds(b) { if is_gif(k) || is_a(uttype(k), "public.image") { return true } }
+    link_on(b).ok() || text(trimmed(read_text(b, "public.utf8-plain-text"))) != ""
+}
+
+/// Where the shelf keeps what it was given without a file. Only this user may read it.
+pub fn shelf_store() -> str needs { Rt } {
+    let at = support_folder("ShelfFiles")
+    private_folder(at)
+    at
+}
+fn private_folder(path: str) -> bool needs { Rt } {
+    let rights = Rt.o_oo(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithObject:forKey:"), boxed(448), ns("NSFilePosixPermissions"))
+    if !Rt.b_obie(files(), Rt.sel(c"createDirectoryAtPath:withIntermediateDirectories:attributes:error:"), ns(path), true, rights.raw.to_i64(), 0) { return false }
+    Rt.b_ooe(files(), Rt.sel(c"setAttributes:ofItemAtPath:error:"), rights, ns(path), 0)
+}
+fn keep_data(data: Obj, path: str) -> bool needs { Rt } {
+    if !Rt.b_oie(data, Rt.sel(c"writeToFile:options:error:"), ns(path), 1, 0) { return false }
+    let rights = Rt.o_oo(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionaryWithObject:forKey:"), boxed(384), ns("NSFilePosixPermissions"))
+    let _ = Rt.b_ooe(files(), Rt.sel(c"setAttributes:ofItemAtPath:error:"), rights, ns(path), 0)
+    true
+}
+/// Keeps data under a name of its own, in a folder of its own.
+pub fn keep_named(data: Obj, name: str) -> str needs { Rt } {
+    if name == "" || name == "." || name == ".." || name.contains("/") { return "" }
+    let folder = joined(shelf_store(), new_id())
+    let path = joined(folder, name)
+    if private_folder(folder) && keep_data(data, path) { return path }
+    let _ = Rt.b_oe(files(), Rt.sel(c"removeItemAtPath:error:"), ns(folder), 0)
+    ""
+}
+fn kept_picture(data: Obj, kind: str, title: str) -> Vec<core.shelf.Item> needs { Rt } {
+    let path = joined(shelf_store(), "${new_id()}.$kind")
+    if !data.ok() || Rt.i(data, Rt.sel(c"length")) == 0 || !keep_data(data, path) { return [] }
+    let i = shelf_file(path)
+    i.title = title.clone()
+    [i]
+}
+pub fn shelf_file(path: str) -> core.shelf.Item needs { Rt } { core.shelf.file(new_id(), path, shelf_mark(path)) }
+
+/// What one clipboard becomes: its files, or else the first of a moving picture, a picture, a link and words.
+fn things_of(b: Obj) -> Vec<core.shelf.Item> needs { Rt } {
+    let out: Vec<core.shelf.Item> = []
+    for p in files_on(b) { out.push(shelf_file(p)) }
+    if !out.is_empty() { return out }
+    for k in kinds(b) { if is_gif(k) {
+        let kept = kept_picture(Rt.o_o(b, Rt.sel(c"dataForType:"), ns(k)), "gif", "GIF")
+        if !kept.is_empty() { return kept }
+    } }
+    let picture = Rt.o_o(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithPasteboard:"), b)
+    if picture.ok() {
+        let bits = Rt.o_o(Rt.cls(c"NSBitmapImageRep"), Rt.sel(c"imageRepWithData:"), Rt.o(Rt.o(picture, Rt.sel(c"autorelease")), Rt.sel(c"TIFFRepresentation")))
+        let kept = if bits.ok() { kept_picture(Rt.o_io(bits, Rt.sel(c"representationUsingType:properties:"), 4, Rt.o(Rt.cls(c"NSDictionary"), Rt.sel(c"dictionary"))), "png", "Image") } else { [] }
+        if !kept.is_empty() { return kept }
+    }
+    let link = link_on(b)
+    if link.ok() { return [core.shelf.link(new_id(), text(Rt.o(link, Rt.sel(c"absoluteString"))), text(Rt.o(link, Rt.sel(c"host"))))] }
+    if core.shelf.text(new_id(), text(read_text(b, TEXT))) is .Some(t) { return [t] }
+    []
+}
+/// One clipboard entry read by itself, so that each keeps its own best form.
+fn things_in(entry: Obj) -> Vec<core.shelf.Item> needs { Rt } {
+    let copy = new(c"NSPasteboardItem")
+    let file = Rt.o_o(entry, Rt.sel(c"stringForType:"), ns(FILE_URL))
+    // Asking for the other forms of a file can keep the app it came from busy for long.
+    if file.ok() && is_local(link_url(text(file))) { let _ = Rt.b_oo(copy, Rt.sel(c"setString:forType:"), file, ns(FILE_URL)) } else {
+        for k in kinds(entry) {
+            if is_promise(k) || !takes_kind(k) { continue }
+            let d = Rt.o_o(entry, Rt.sel(c"dataForType:"), ns(k))
+            if d.ok() { let _ = Rt.b_oo(copy, Rt.sel(c"setData:forType:"), d, ns(k)) }
+        }
+    }
+    if kinds(copy).is_empty() { return [] }
+    let own = Rt.o(Rt.cls(c"NSPasteboard"), Rt.sel(c"pasteboardWithUniqueName"))
+    let out: Vec<core.shelf.Item> = if Rt.b_o(own, Rt.sel(c"writeObjects:"), array([copy])) { things_of(own) } else { [] }
+    Rt.v(own, Rt.sel(c"releaseGlobally"))
+    out
+}
+fn takes_kind(k: str) -> bool needs { Rt } { texts(drop_kinds()).contains(k) || is_any(uttype(k), [FILE_URL, "public.image", URL, "public.text"]) }
+pub fn things_on(b: Obj) -> Vec<core.shelf.Item> needs { Rt } {
+    let all = Rt.o(b, Rt.sel(c"pasteboardItems"))
+    if !all.ok() || count(all) < 2 { return things_of(b) }
+    let out: Vec<core.shelf.Item> = []
+    for i in 0..count(all) { for t in things_in(at(all, i)) { out.push(t.clone()) } }
+    out
+}
+
+/// Files on their way from another app, with what came along with them. `places` and `promised` count clipboard entries.
+@derive(std.Json)
+pub struct Parcel { pub token: str, pub folder: str, pub items: str = "[]", pub places: Vec<u64> = [], pub promised: Vec<u64> = [], pub names: Vec<Vec<str>> = [], pub expected: u64 = 0, pub ready: Vec<Arrived> = [] }
+/// A promised file that came, and which promise it belongs to.
+@derive(std.Json)
+pub struct Arrived { pub of: u64, pub path: str }
+/// Asks for the promised files, or gives nothing when none are promised. `.Some` with no names means they were refused.
+fn ask_for_files(b: Obj, room: u64, target: Obj) -> Option<Parcel> needs { Rt, Drops } {
+    let who = receivers(b)
+    let n = if who.ok() { count(who).to_u64() } else { 0 }
+    if n == 0 { return .None }
+    let p = Parcel { token: new_id(), folder: "" }
+    let all = Rt.o(b, Rt.sel(c"pasteboardItems"))
+    let mine: Vec<core.shelf.Item> = []
+    let owed: Vec<Obj> = []
+    if all.ok() { for i in 0..count(all) {
+        let e = at(all, i)
+        let promise = false
+        for k in kinds(e) { if is_promise(k) { promise = true } }
+        if promise {
+            p.promised.push(i.to_u64())
+            owed.push(e)
+        } else { for t in things_in(e) {
+            mine.push(t.clone())
+            p.places.push(i.to_u64())
+        } }
+    } }
+    let took = core.shelf.count(mine)
+    p.items = core.shelf.Shelf { items: mine }.write()
+    if n + took > room { return .Some(p) }
+    p.folder = joined(text(Rt.o(ns(temp_folder()), Rt.sel(c"stringByResolvingSymlinksInPath"))), p.token)
+    let store = shelf_store()
+    if !private_folder(p.folder) { return .Some(p) }
+    let from = up_for()
+    let left = PICTURE_MOST
+    for i in 0..n {
+        let r = at(who, i.to_i64())
+        // A browser holds the whole picture already, which is quicker than waiting for its file.
+        if owed.len() == n {
+            if picture_now(owed[i], r, from, mut left) is .Some(path) {
+                p.names.push([core.shelf.last_part(path)])
+                p.ready.push(Arrived { of: i, path: path.clone() })
+                p.expected += 1
+                continue
+            }
+        }
+        provide { std.mem.Arena } { Drops.receive(r, std.ffi.CStr.from_str(p.folder) ?? c"", std.ffi.CStr.from_str(store) ?? c"", target, std.ffi.CStr.from_str("shelf|came|${p.token}|$i|") ?? c"") }
+        let names = texts(Rt.o(r, Rt.sel(c"fileNames")))
+        p.expected += std.num.max(names.len(), 1)
+        p.names.push(names)
+    }
+    .Some(p)
+}
+fn temp_folder() -> str needs { Rt } { text(Rt.o(Rt.o(files(), Rt.sel(c"temporaryDirectory")), Rt.sel(c"path"))) }
+fn picture_now(e: Obj, r: Obj, from: f64, mut left: i64) -> Option<str> needs { Rt, Drops } {
+    let kind = core.shelf.whole_picture(kinds(e), texts(Rt.o(r, Rt.sel(c"fileTypes"))))
+    let wait = 0.04 - (up_for() - from)
+    if kind == "" || wait <= 0.0 { return .None }
+    let said = Drops.soon(e, ns(PROMISE_KIND), wait)
+    if !said.ok() || Rt.i(said, Rt.sel(c"length")) > 1024 { return .None }
+    let word = Rt.o_oi(alloc(Rt.cls(c"NSString")), Rt.sel(c"initWithData:encoding:"), said, 4)
+    if text(word) != kind {
+        let list = Rt.o_oiie(Rt.cls(c"NSPropertyListSerialization"), Rt.sel(c"propertyListWithData:options:format:error:"), said, 0, 0, 0)
+        if !list.ok() || !Rt.b_o(list, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSString")) || text(list) != kind { return .None }
+    }
+    let d = Drops.soon(e, ns(kind), 0.04 - (up_for() - from))
+    if !d.ok() || Rt.i(d, Rt.sel(c"length")) > left || !whole_file(d, kind) { return .None }
+    let path = keep_named(d, core.shelf.picture_name(page_name(text(Rt.o_o(e, Rt.sel(c"stringForType:"), ns(URL)))), kind, "Image"))
+    if path == "" { return .None }
+    left -= Rt.i(d, Rt.sel(c"length"))
+    .Some(path)
+}
+fn whole_file(d: Obj, kind: str) -> bool needs { Rt, Drops } {
+    let n = Rt.i(d, Rt.sel(c"length")).to_u64()
+    if n == 0 { return false }
+    let all: Vec<u8> = Vec.filled(n, 0)
+    Drops.bytes(d, Rt.sel(c"getBytes:length:"), mut all[..], n)
+    core.shelf.all_there(all[..], kind)
+}
+/// The last part of a web page's address, "" when it is no plain one.
+fn page_name(url: str) -> str needs { Rt } {
+    if url == "" || url.len() > 8192 { return "" }
+    let u = Rt.o_ob(Rt.cls(c"NSURLComponents"), Rt.sel(c"componentsWithURL:resolvingAgainstBaseURL:"), link_url(url), false)
+    let scheme = std.text.lower(text(Rt.o(u, Rt.sel(c"scheme"))))
+    if (scheme != "http" && scheme != "https") || text(Rt.o(u, Rt.sel(c"host"))) == "" || Rt.o(u, Rt.sel(c"user")).ok() || Rt.o(u, Rt.sel(c"password")).ok() { return "" }
+    let parts = text(Rt.o(u, Rt.sel(c"percentEncodedPath"))).split("/")
+    text(Rt.o(ns(parts[parts.len() - 1]), Rt.sel(c"stringByRemovingPercentEncoding")))
+}
+/// Runs on the queue the promised files come on, while their app still keeps its hands off this one. Copies it to a folder of
+/// its own and gives its path, or nil when it isn't a plain arrival in `folder`.
+@c_fn("bl_keep_promise")
+pub fn keep_promise(url: Obj, folder: std.ffi.CStr, store: std.ffi.CStr) -> Obj {
+    provide { Rt } {
+        if !is_local(url) { return NIL }
+        let from = Rt.o(url, Rt.sel(c"URLByStandardizingPath"))
+        let name = text(Rt.o(from, Rt.sel(c"lastPathComponent")))
+        let real = text(Rt.o(Rt.o(from, Rt.sel(c"URLByResolvingSymlinksInPath")), Rt.sel(c"path")))
+        let link = Rt.o_oe(from, Rt.sel(c"resourceValuesForKeys:error:"), array([ns("NSURLIsSymbolicLinkKey")]), 0)
+        let within = real_path(file_url(folder.to_str() ?? ""))
+        if !real.starts_with("$within/") || name == "" || name == "." || name == ".." || !link.ok() || is_true(field(link, "NSURLIsSymbolicLinkKey")) { return NIL }
+        let to = joined(store.to_str() ?? "", new_id())
+        if !private_folder(to) { return NIL }
+        let path = joined(to, name)
+        if Rt.b_ooe(files(), Rt.sel(c"copyItemAtPath:toPath:error:"), Rt.o(from, Rt.sel(c"path")), ns(path), 0) { return ns(path) }
+        let _ = Rt.b_oe(files(), Rt.sel(c"removeItemAtPath:error:"), ns(to), 0)
+        NIL
+    }
+}
+/// Takes away what the shelf keeps itself, each with the folder made for it. Anything elsewhere is left alone.
+pub fn drop_kept(paths: Vec<str>) needs { Rt } {
+    let root = shelf_store()
+    for p in paths {
+        if !p.starts_with("$root/") { continue }
+        let rest = p[root.len() + 1..p.len()].clone()
+        let parts = rest.split("/")
+        if parts.contains("..") || !core.radial.is_uuid(parts[0].split(".")[0].clone()) { continue }
+        let _ = Rt.b_oe(files(), Rt.sel(c"removeItemAtPath:error:"), ns(joined(root, parts[0])), 0)
+    }
+}
+/// Takes away what is kept but no longer on the shelf, if it is older than `before`, in seconds since 2001.
+pub fn sweep_kept(wanted: Vec<str>, before: f64) needs { Rt } {
+    let root = shelf_store()
+    for n in texts(Rt.o_oe(files(), Rt.sel(c"contentsOfDirectoryAtPath:error:"), ns(root), 0)) {
+        let path = joined(root, n)
+        if core.shelf.keeps(path, wanted) || !core.radial.is_uuid(n.split(".")[0].clone()) { continue }
+        let about = Rt.o_oe(files(), Rt.sel(c"attributesOfItemAtPath:error:"), ns(path), 0)
+        let made = field(about, "NSFileModificationDate")
+        if !made.ok() || Rt.f(made, Rt.sel(c"timeIntervalSinceReferenceDate")) >= before { continue }
+        let _ = Rt.b_oe(files(), Rt.sel(c"removeItemAtPath:error:"), ns(path), 0)
+    }
+}

@@ -51,7 +51,7 @@ pub fn shade(color: str, dark: bool) -> str {
 pub const TOOLS: [(str, str, str, str); 15] = [
     ("screenshot", "Picture of an area", "camera.viewfinder", "shot|-i|copy"), ("screenRecorder", "Screen recorder", "record.circle", ""), ("colorPicker", "Pick a color", "eyedropper", "color")
     ("screenOCR", "Copy text from the screen", "text.viewfinder", "scan"), ("micMute", "Mute microphones", "mic.slash", "mic"), ("clipboardHistory", "Clipboard history", "doc.on.clipboard", "history")
-    ("quickLauncher", "Tools", "square.grid.2x2", "tools"), ("cameraPreview", "Camera", "web.camera", "camera"), ("scratchpad", "Scratchpad", "note.text", "pad"), ("shelf", "Shelf", "tray.full", "")
+    ("quickLauncher", "Tools", "square.grid.2x2", "tools"), ("cameraPreview", "Camera", "web.camera", "camera"), ("scratchpad", "Scratchpad", "note.text", "pad"), ("shelf", "Shelf", "tray.full", "shelf|toggle")
     ("cleaner", "Clean up", "sparkles", "room|Clean up"), ("uninstaller", "Remove apps", "trash.square", "room|Remove apps"), ("appUpdates", "App updates", "arrow.down.app", "room|App updates"), ("cleaningMode", "Clean the keyboard", "keyboard", "wipe"), ("keepAwake", "Keep awake", "cup.and.saucer", "awake|toggle")
 ]
 pub const TOGGLES: [(str, str, str, str); 9] = [

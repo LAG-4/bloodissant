@@ -1,24 +1,950 @@
-/// The shelf: things dropped on a small panel, to be dragged somewhere else later.
+/// The shelf: things dropped on a small panel, to be dragged somewhere else later. The rules are in `core.shelf`, the panel and
+/// its drags in `mac/shelf.blood`. Here is what is on it, when it shows, and what its buttons and drags do.
 namespace app
 
+const SHELF: str = "Shelf"
+const SHELF_ON: str = "shelfEnabled"
+const SHELF_SHAKE: str = "shelfShakeToOpen"
+const SHELF_SHIFT: str = "shelfShiftToOpen"
+const SHELF_HANGS: str = "shelfDropZoneEnabled"
+const SHELF_PLACE: str = "shelfDockPlacement"
+const SHELF_EDGE: str = "shelfEdgeDragEnabled"
+const SHELF_CLOSES: str = "shelfCloseAfterDrop"
+const SHELF_REMOVES: str = "shelfRemoveAfterDrop"
+const SHELF_CLEARS: str = "shelfClearOnClose"
+const SHELF_FINDER: str = "shelfShortcutAddsFinderSelection"
+const SHELF_NOT: str = "shelfAutomaticExclusions"
+/// How long an empty shelf stays, a tick shows, and a file taken off is still kept for whoever is reading it.
+const SHELF_IDLE: f64 = 5.0
+const SHELF_TICK: f64 = 0.9
+const SHELF_LATER: f64 = 600.0
+const GONE: str = "That file is no longer there"
+
+/// Promised files being waited for. `on` names the tile they go on, "" for the shelf itself.
+struct Waiting { p: mac.Parcel, on: str, came: Vec<mac.Arrived> = [], n: u64 = 0, bad: bool = false }
+/// A question about files that another thread is answering. Only the last one matters.
+struct ShelfAsk { serial: i64 = 0, why: str = "", place: u64 = 0, id: str = "", items: Vec<core.shelf.Item> = [], chosen: Vec<str> = [] }
+struct Seen { path: str, picture: mac.Obj = mac.NIL, kind: str = "", words: str = "" }
+struct Shelves {
+    s: core.shelf.Shelf = core.shelf.Shelf {}
+    float: mac.Rack = mac.Rack {}
+    hang: mac.Rack = mac.Rack {}
+    looks: Vec<Seen> = []
+    /// The saved list was read, and it could be read whole.
+    read: bool = false
+    whole: bool = true
+    saving: bool = false
+    /// Kept open by its pin, and what else holds it open right now.
+    held: bool = false
+    inside: bool = false
+    over: bool = false
+    busy: bool = false
+    idle: i64 = 0
+    serial: i64 = 0
+    asked: ShelfAsk = ShelfAsk {}
+    waiting: Vec<Waiting> = []
+    /// The tile a first click chose, which a second one opens.
+    first: str = ""
+    /// Its own things being dragged, where from, and whether they landed on another tile.
+    own: Vec<str> = []
+    from: u64 = 0
+    landed: bool = false
+    /// Hanging: opened by hand, opened though it is empty, a drag is about, that drag is near, and since when it has been.
+    open: bool = false
+    forced: bool = false
+    drag: bool = false
+    near: bool = false
+    since: f64 = -1.0
+    ticks: i64 = 0
+    ending: bool = false
+    /// Looking in from the side of a screen, and the side a drag is resting at.
+    edge: Option<core.shelf.Edge> = .None
+    side: Option<core.shelf.Edge> = .None
+    side_since: f64 = 0.0
+    g: core.shelf.Gesture = core.shelf.Gesture {}
+    shake: core.shelf.Shake = core.shelf.Shake {}
+    watch: mac.Obj = mac.NIL
+    pulse: Timer = Timer {}
+    /// The drag clipboard's count when it was last looked at, and whether it held anything to keep.
+    counted: i64 = -1
+    holds: bool = false
+}
+
+fn shelf_on() -> bool needs { mac.Mac } { core.settings.on(SHELF_ON) }
+fn shelf_room(a: App) -> u64 { core.shelf.MOST - std.num.min(core.shelf.MOST, a.shelf.s.count()) }
+fn read_items(s: str) -> Vec<core.shelf.Item> { match core.shelf.read(.Some(s.clone())) { .All { items, .. } => items, .Part { items, .. } => items, .Unreadable => [] } }
+fn shelf_text(items: Vec<core.shelf.Item>) -> str { core.shelf.Shelf { items: items.clone() }.write() }
 /// What a job starting at the `n`th word carries as JSON.
 fn tail(job: str, f: Vec<str>, n: u64) -> str {
     let at: u64 = 0
     for k in 0..n { at += f[k].len() + 1 }
-    job[at..job.len()].clone()
+    if at > job.len() { "" } else { job[at..job.len()].clone() }
 }
-fn read_items(s: str) -> Vec<core.shelf.Item> { match core.shelf.read(.Some(s.clone())) { .All { items, .. } => items, .Part { items, .. } => items, .Unreadable => [] } }
+
+/// What the background finds out for a menu.
+@derive(std.Json)
+struct Choices { files: mac.Shelved, apps: Vec<mac.Opener> }
 /// Runs on another thread, as anything that asks the disk can take its time.
 fn shelf_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
     match f[1] {
-        // Where the files are now: a serial number, what for, whether each must be the very file, and whether packages matter.
-        "find" => "shelf|found|${f[2]}|${f[3]}|${std.json.encode(mac.shelved_files(read_items(tail(job, f, 6)), f[4] == "1", f[5] == "1"))}"
-        "mark" => mac.shelf_mark(tail(job, f, 2))
-        "new" => {
-            let all = read_items(tail(job, f, 3))
-            let n: Option<mac.Living> = if all.is_empty() { .None } else { mac.newcomer(all[0]) }
-            "shelf|newer|${f[2]}|${if n is .Some(n) { std.json.encode(n) } else { "" }}"
+        // Where the files are now: a serial number, whether each must be the very file, and whether packages matter.
+        "find" => "shelf|found|${f[2]}|${std.json.encode(mac.shelved_files(read_items(tail(job, f, 5)), f[3] == "1", f[4] == "1"))}"
+        "menu" => {
+            let files = mac.shelved_files(read_items(tail(job, f, 3)), true, false)
+            let paths: Vec<str> = []
+            for l in files.living { paths.push(l.path.clone()) }
+            "shelf|choices|${f[2]}|${std.json.encode(Choices { files, apps: mac.openers(paths) })}"
         }
+        // Opens or shows files, each only when it is surely the one on its tile.
+        "do" => {
+            let files = mac.shelved_files(read_items(tail(job, f, 4)), true, false)
+            let refs: Vec<mac.Obj> = []
+            for l in files.living { if l.ref != 0 { refs.push(mac.from_ref(l.ref)) } }
+            if !refs.is_empty() { if f[2] == "reveal" { mac.reveal_refs(refs) } else { mac.open_refs(refs, f[3]) } }
+            "shelf|did|${std.json.encode(files)}"
+        }
+        // A double click. A file that may be a newer save of what was put here is asked about first.
+        "open" => {
+            let all = read_items(tail(job, f, 3))
+            if all.is_empty() { return "" }
+            let files = mac.shelved_files(all, false, false)
+            for l in files.living {
+                let r = mac.way_to(all[0], l)
+                if r.ok() {
+                    mac.open_refs([r], "")
+                    return "shelf|did|${std.json.encode(files)}"
+                }
+            }
+            if mac.newcomer(all[0]) is .Some(n) { return if f[2] == "yes" { newcomer_opened(all[0], n) } else { "shelf|newer|${all[0].id}|${n.path}" } }
+            "shelf|did|${std.json.encode(files)}"
+        }
+        "restore" => {
+            let was = mac.now()
+            let saved = mac.saved_shelf()
+            let fresh: Vec<str> = []
+            for _ in 0u64..500 { fresh.push(mac.new_id()) }
+            let kind = "all"
+            let items: Vec<core.shelf.Item> = []
+            let pins: Vec<str> = []
+            match core.shelf.read(saved) {
+                .All { items: i, pins: p } => {
+                    items = i
+                    pins = p
+                }
+                .Part { items: i, pins: p } => {
+                    kind = "part"
+                    items = i
+                    pins = p
+                }
+                .Unreadable => { kind = "none" }
+            }
+            let s = core.shelf.Shelf {}
+            s.restore(provide { mac.ShelfDisk } { core.shelf.sound(items, mut pins) }, pins, mut fresh)
+            "shelf|restored|$kind|$was|${s.write()}"
+        }
+        "sweep" => {
+            mac.sweep_kept(tail(job, f, 3).split("\n"), real(f[2]))
+            ""
+        }
+        // What files look like, one after another.
+        "looks" => {
+            for p in tail(job, f, 2).split("\n") {
+                let (i, kind) = mac.look_of(p)
+                mac.on_main(target, c"pictured:", mac.array(if i.ok() { [mac.ns("shelf|$p"), mac.ns(kind), i] } else { [mac.ns("shelf|$p"), mac.ns(kind)] }))
+            }
+            ""
+        }
+        "finder" => "shelf|selected|${f[2]}|${std.text.join(mac.finder_selection(), "\n")}"
         _ => ""
     }
+}
+fn newcomer_opened(i: core.shelf.Item, n: mac.Living) -> str needs { mac.Mac } {
+    mac.open_refs([mac.from_ref(n.ref)], "")
+    "shelf|did|${std.json.encode(mac.Shelved { living: [n.clone()] })}"
+}
+
+/// Turns the shelf's parts on and off as its settings say.
+fn sync_shelf(mut a: App) needs { mac.Mac } {
+    let on = shelf_on()
+    if on && !a.shelf.read && a.shelf.serial == 0 {
+        a.shelf.serial = 1
+        send(a, "shelf|restore")
+    }
+    let follows = on && (core.settings.on(SHELF_SHAKE) || core.settings.on(SHELF_SHIFT) || core.settings.on(SHELF_HANGS) || core.settings.on(SHELF_EDGE))
+    if follows != a.shelf.watch.ok() {
+        if follows { a.shelf.watch = mac.follow_drags(a.target) } else {
+            mac.leave_drags(a.shelf.watch)
+            a.shelf.watch = mac.NIL
+        }
+        a.shelf.g.end(mac.copies(mac.drag_board()))
+        a.shelf.shake.clear()
+        a.shelf.drag = false
+        a.shelf.near = false
+        a.shelf.pulse.set(0.0, 0.0, a.target, c"pulse:")
+    }
+    if !on {
+        for w in a.shelf.waiting { mac.drop_arrivals(w.p) }
+        a.shelf.waiting = []
+        hide_shelf(mut a)
+    }
+    if a.shelf.edge.is_some() && !core.settings.on(SHELF_EDGE) { end_edge(mut a) }
+    hang_shelf(mut a)
+}
+fn shelf_visible(a: App) -> bool needs { mac.Mac } { a.shelf.float.shown() }
+
+/// What the views may answer by themselves.
+fn tell_views(a: App) needs { mac.Mac } { mac.shelf_says(a.target, shelf_room(a), !a.shelf.own.is_empty(), if a.shelf.s.may_move(a.shelf.own, core.settings.on(SHELF_REMOVES), false) && !a.shelf.landed { 17 } else { 1 }) }
+fn look_at(a: App, path: str) -> Option<Seen> {
+    for l in a.shelf.looks { if l.path == path { return .Some(l.clone()) } }
+    .None
+}
+fn first_leaf(i: core.shelf.Item) -> core.shelf.Item {
+    let x = i.clone()
+    while x.kind == .Pile && !x.inside.is_empty() { x = x.inside[0].clone() }
+    x
+}
+fn count_kinds(i: core.shelf.Item) -> str needs { mac.Mac } {
+    let n: [u64; 4] = [0, 0, 0, 0]
+    for l in core.shelf.leaves([i.clone()]) { n[match l.kind { .File => if mac.is_picture(l.path) { 0 } else { 1 }, .Text => 2, _ => 3 }] += 1 }
+    core.shelf.pile_tip(n[0], n[1], n[2], n[3])
+}
+fn rackful(a: App, form: mac.Form, fresh: bool) -> mac.Rackful needs { mac.Mac } {
+    let s = a.shelf.s.clone()
+    let l = mac.Rackful { form, count: s.count(), chosen: s.chosen.len(), held: a.shelf.held, files: s.has_files(), newest: s.newest(), fresh, caught: a.shelf.ticks > 0 }
+    if form == .Card { for i in s.shown() {
+        let first = first_leaf(i)
+        let seen = look_at(a, first.path) ?? Seen { path: "" }
+        l.tiles.push(mac.Tile { i: i.clone(), chosen: s.chosen.contains(i.id), pinned: s.pins.contains(i.id), open: s.open.contains(i.id), picture: seen.picture, words: seen.words, tip: if i.kind == .Pile { count_kinds(i) } else { i.tip(seen.kind, { _p => false }) } })
+    } } else {
+        let n = s.items.len()
+        for k in 0..n { if k + 3 >= n { l.faces.push(face_of(a, first_leaf(s.items[k]))) } }
+    }
+    l
+}
+fn face_of(a: App, i: core.shelf.Item) -> mac.Obj needs { mac.Mac } {
+    if i.kind == .File { if look_at(a, i.path) is .Some(l) { if l.picture.ok() { return l.picture } } }
+    mac.face(i)
+}
+/// Draws again whichever shelf shows.
+fn draw_shelf(mut a: App, fresh: bool) needs { mac.Mac } {
+    tell_views(a)
+    if a.shelf.float.shown() {
+        a.shelf.float.fill(a.target, rackful(a, .Card, fresh))
+        a.shelf.float.fit()
+    }
+    hang_shelf(mut a)
+    if fresh && a.shelf.hang.shown() && a.shelf.open { a.shelf.hang.fill(a.target, rackful(a, .Card, true)) }
+}
+/// Asks what new files look like.
+fn look_up(mut a: App) needs { mac.Mac } {
+    let kept: Vec<Seen> = []
+    let want: Vec<str> = []
+    for i in core.shelf.leaves(a.shelf.s.items) {
+        if i.kind != .File { continue }
+        if look_at(a, i.path) is .Some(l) { kept.push(l.clone()) } else {
+            kept.push(Seen { path: i.path.clone() })
+            want.push(i.path.clone())
+        }
+    }
+    for l in a.shelf.looks {
+        let still = false
+        for k in kept { if k.path == l.path { still = true } }
+        if !still { mac.let_picture(l.picture) }
+    }
+    a.shelf.looks = kept
+    if !want.is_empty() { send(a, "shelf|looks|${std.text.join(want, "\n")}") }
+}
+fn shelf_pictured(mut a: App, list: mac.Obj) needs { mac.Mac } {
+    let path = mac.list_text(list, 0)
+    path = path[6..path.len()].clone()
+    let found = false
+    for k in 0..a.shelf.looks.len() { if a.shelf.looks[k].path == path {
+        let said = mac.list_text(list, 1)
+        let end = std.text.find(said, "\n") ?? said.len()
+        a.shelf.looks[k].kind = said[0..end].clone()
+        a.shelf.looks[k].words = if end < said.len() { said[end + 1..said.len()].clone() } else { "" }
+        mac.let_picture(a.shelf.looks[k].picture)
+        a.shelf.looks[k].picture = mac.kept_third(list)
+        found = true
+    } }
+    if found { draw_shelf(mut a, false) }
+}
+
+/// Something was done with the shelf, so an empty one waits anew before it goes. A peek from the side comes in whole.
+fn touched(mut a: App) needs { mac.Mac } {
+    a.shelf.idle += 1
+    if !shelf_visible(a) { return }
+    a.shelf.float.wake()
+    if a.shelf.edge is .Some(e) {
+        let e = e
+        a.shelf.edge = .None
+        let f = a.shelf.float.frame()
+        a.shelf.float.move_to(e.place(f.w, f.h, free_of(e.screen), f.y, true), true)
+    }
+    mac.later_with(a.target, c"command:", mac.ns("shelf|idle|${a.shelf.idle}"), SHELF_IDLE)
+}
+fn free_of(screen: core.layout.Rect) -> core.layout.Rect needs { mac.Mac } {
+    let (all, free) = mac.displays()
+    for k in 0..all.len() { if all[k] == screen { return free[k] } }
+    screen
+}
+fn holds_open(a: App) -> bool { a.shelf.held || a.shelf.s.count() > 0 || a.shelf.inside || a.shelf.over || a.shelf.busy || a.shelf.edge.is_some() || !a.shelf.waiting.is_empty() }
+fn summon(mut a: App) needs { mac.Mac } {
+    if !shelf_on() { return }
+    a.shelf.edge = .None
+    a.shelf.float.make(a.target, 0)
+    tell_views(a)
+    a.shelf.float.fill(a.target, rackful(a, .Card, true))
+    let (x, y) = mac.mouse_at()
+    a.shelf.float.move_to(core.shelf.at_pointer(x, y, a.shelf.float.w, a.shelf.float.h, mac.pointer_screen()), false)
+    a.shelf.inside = false
+    touched(mut a)
+    hang_shelf(mut a)
+}
+fn hide_shelf(mut a: App) needs { mac.Mac } {
+    a.shelf.float.hide()
+    a.shelf.held = false
+    a.shelf.inside = false
+    a.shelf.over = false
+    a.shelf.edge = .None
+    a.shelf.idle += 1
+}
+/// Saves soon, so that a run of changes saves once.
+fn keep_shelf(mut a: App) needs { mac.Mac } {
+    if !a.shelf.read || a.shelf.saving { return }
+    a.shelf.saving = true
+    mac.later_with(a.target, c"command:", mac.ns("shelf|save"), 0.05)
+}
+fn save_shelf(mut a: App) needs { mac.Mac } {
+    if !a.shelf.saving { return }
+    a.shelf.saving = false
+    mac.save_shelf(a.shelf.s.write(), !a.shelf.whole)
+    a.shelf.whole = true
+}
+fn shelf_changed(mut a: App, fresh: bool) needs { mac.Mac } {
+    look_up(mut a)
+    draw_shelf(mut a, fresh)
+    keep_shelf(mut a)
+    touched(mut a)
+}
+fn own_paths(items: Vec<core.shelf.Item>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in core.shelf.leaves(items) { if i.kind == .File { out.push(i.path.clone()) } }
+    out
+}
+/// Takes things off. What the shelf made itself for them stays a while, as another app may still be reading it.
+fn take_off(mut a: App, ids: Vec<str>) needs { mac.Mac } {
+    let gone = a.shelf.s.remove(ids)
+    let paths = own_paths(gone)
+    if !paths.is_empty() { mac.later_with(a.target, c"command:", mac.ns("shelf|purge|${std.text.join(paths, "\n")}"), SHELF_LATER) }
+    // Files on their way to a tile that is gone have nowhere to go.
+    let left: Vec<Waiting> = []
+    for w in a.shelf.waiting { if w.on == "" || a.shelf.s.item(w.on).is_some() { left.push(w.clone()) } else { mac.drop_arrivals(w.p) } }
+    a.shelf.waiting = left
+    shelf_changed(mut a, false)
+}
+/// Puts things on the shelf or on one of its tiles.
+fn take_in(mut a: App, items: Vec<core.shelf.Item>, on: str) -> bool needs { mac.Mac } {
+    if items.is_empty() { return false }
+    let ok = if on != "" { a.shelf.s.drop_on(items, on, mac.new_id()) } else { a.shelf.s.add(if items.len() == 1 { items[0].clone() } else { core.shelf.pile(mac.new_id(), items) }) }
+    if !ok {
+        mac.drop_kept(own_paths(items))
+        return false
+    }
+    shelf_changed(mut a, true)
+    true
+}
+/// A drop was taken: the hanging shelf folds up and shows a tick.
+fn caught(mut a: App, place: u64) needs { mac.Mac } {
+    if place == 1 {
+        a.shelf.ticks += 1
+        a.shelf.open = false
+        a.shelf.forced = false
+        a.shelf.near = false
+        a.shelf.since = -1.0
+        mac.later_with(a.target, c"command:", mac.ns("shelf|tick"), SHELF_TICK)
+    }
+    draw_shelf(mut a, false)
+    touched(mut a)
+}
+/// Adds files another part of the app has, such as a new picture of the screen.
+fn shelve(mut a: App, paths: Vec<str>) -> bool needs { mac.Mac } {
+    let all: Vec<core.shelf.Item> = []
+    for p in paths { all.push(mac.shelf_file(p)) }
+    shelf_on() && take_in(mut a, all, "")
+}
+
+/// Everything promised in one drop has come, or won't.
+fn parcel_done(mut a: App, k: u64) needs { mac.Mac } {
+    let w = a.shelf.waiting[k].clone()
+    if w.n < w.p.expected { return }
+    let left: Vec<Waiting> = []
+    for j in 0..a.shelf.waiting.len() { if j != k { left.push(a.shelf.waiting[j].clone()) } }
+    a.shelf.waiting = left
+    mac.drop_arrivals(w.p)
+    let came = core.shelf.arrived_in_order(names_and_places(w.came), w.p.names)
+    let all = read_items(w.p.items)
+    let of: Vec<u64> = []
+    for c in came {
+        all.push(mac.shelf_file(w.came[c].path))
+        of.push(w.came[c].of)
+    }
+    let out: Vec<core.shelf.Item> = []
+    for i in core.shelf.in_order(w.p.places, of, w.p.promised) { out.push(all[i].clone()) }
+    if out.is_empty() || take_in(mut a, out, w.on) { if w.bad { say(mut a, "Some files didn't arrive") } } else { say(mut a, "The shelf is full") }
+}
+fn names_and_places(all: Vec<mac.Arrived>) -> Vec<(u64, str)> {
+    let out: Vec<(u64, str)> = []
+    for c in all { out.push((c.of, core.shelf.last_part(c.path))) }
+    out
+}
+
+/// Where the hanging shelf is and whether it is there at all: only with something on it, something being dragged, or opened by
+/// hand, and never beside the floating one.
+fn hang_shelf(mut a: App) needs { mac.Mac } {
+    let on = shelf_on() && core.settings.on(SHELF_HANGS)
+    if !on || shelf_visible(a) || a.shelf.s.count() == 0 && !a.shelf.drag && !a.shelf.forced {
+        a.shelf.forced = false
+        if a.shelf.hang.shown() { a.shelf.hang.hide() }
+        return
+    }
+    let middle = core.settings.Store.text(SHELF_PLACE) == .Some("topCenter")
+    let card = if a.shelf.drag { a.shelf.near } else { a.shelf.open }
+    a.shelf.hang.make(a.target, 1)
+    a.shelf.hang.fill(a.target, rackful(a, if card { .Card } else if middle { .Named } else { .Tab }, false))
+    let (free, safe, icon) = mac.icon_place(a.item)
+    let h = a.shelf.hang.h
+    a.shelf.hang.move_to(core.shelf.hung(middle, a.shelf.hang.w, h, free, safe, icon), false)
+    a.shelf.hang.wake()
+}
+fn expand(mut a: App) needs { mac.Mac } {
+    if !core.settings.on(SHELF_HANGS) {
+        summon(mut a)
+        return
+    }
+    if shelf_visible(a) { hide_shelf(mut a) }
+    a.shelf.forced = a.shelf.s.count() == 0
+    a.shelf.open = true
+    hang_shelf(mut a)
+}
+fn fold(mut a: App) needs { mac.Mac } {
+    a.shelf.open = false
+    a.shelf.forced = false
+    hang_shelf(mut a)
+}
+
+/// Whether a drag of something the shelf could take is going on, from an app it may open for.
+fn carries(mut a: App) -> bool needs { mac.Mac } {
+    let b = mac.drag_board()
+    let n = mac.copies(b)
+    if !a.shelf.g.carries(n) { return false }
+    if n != a.shelf.counted {
+        a.shelf.counted = n
+        a.shelf.holds = mac.may_hold(b)
+    }
+    a.shelf.holds && !core.settings.Store.list(SHELF_NOT).contains(a.shelf.g.from)
+}
+fn begin_drag(mut a: App, d: mac.Dragged) needs { mac.Mac } {
+    let owner = mac.window_bundle(d.window)
+    let dock = owner == "com.apple.dock" || mac.bundle_of(d.pid) == "com.apple.dock"
+    a.shelf.g.begin(mac.copies(mac.drag_board()), dock, if owner != "" { owner } else if dock { "com.apple.dock" } else { mac.bundle_of(mac.front_app()) })
+}
+/// The left button did something in another app.
+fn shelf_drag(mut a: App, e: mac.Obj) needs { mac.Mac } {
+    let d = mac.dragged(e)
+    if !a.shelf.watch.ok() { return }
+    if d.kind == 1 {
+        begin_drag(mut a, d)
+        a.shelf.shake.clear()
+        return
+    }
+    if d.kind == 2 {
+        drag_ended(mut a)
+        return
+    }
+    if !a.shelf.g.on { begin_drag(mut a, d) } else if !a.shelf.g.dock && mac.bundle_of(d.pid) == "com.apple.dock" { a.shelf.g.dock = true }
+    a.shelf.pulse.set(core.shelf.REST, 0.05, a.target, c"pulse:")
+    let real_drag = carries(mut a)
+    if core.settings.on(SHELF_SHAKE) && a.shelf.shake.step(d.at, d.x) && real_drag {
+        a.shelf.shake.done(d.at)
+        summon(mut a)
+    }
+    if core.settings.on(SHELF_SHIFT) && a.shelf.g.shifted(d.shift, real_drag) {
+        a.shelf.shake.done(d.at)
+        summon(mut a)
+    }
+    if !real_drag || !a.shelf.own.is_empty() { return }
+    if core.settings.on(SHELF_HANGS) && !shelf_visible(a) {
+        a.shelf.ending = false
+        let was = a.shelf.drag
+        a.shelf.drag = true
+        if comes_near(mut a, d.at) || !was { hang_shelf(mut a) }
+    }
+    if core.settings.on(SHELF_EDGE) { drag_to_side(mut a, d.at) }
+}
+/// Follows whether a drag rests by the hanging shelf. True when that changes how it shows.
+fn comes_near(mut a: App, t: f64) -> bool needs { mac.Mac } {
+    let (x, y) = mac.mouse_at()
+    let (_, _, icon) = mac.icon_place(a.item)
+    let middle = core.settings.Store.text(SHELF_PLACE) == .Some("topCenter")
+    let near = core.shelf.reaches(x, y, a.shelf.near, if a.shelf.hang.shown() { .Some(a.shelf.hang.frame()) } else { .None }, if middle { .None } else { icon })
+    if !near {
+        a.shelf.since = -1.0
+        let was = a.shelf.near
+        a.shelf.near = false
+        return was
+    }
+    if a.shelf.near { return false }
+    if a.shelf.since < 0.0 { a.shelf.since = t }
+    a.shelf.near = t - a.shelf.since >= core.shelf.REST
+    a.shelf.near
+}
+/// Looks in from the side of the screen when a drag rests there, and leaves when it goes away again.
+fn drag_to_side(mut a: App, t: f64) needs { mac.Mac } {
+    let (x, y) = mac.mouse_at()
+    if a.shelf.edge is .Some(e) {
+        if !e.still(x, y, core.shelf.FAR) { end_edge(mut a) }
+        return
+    }
+    if shelf_visible(a) { return }
+    let (all, free) = mac.displays()
+    let screens: Vec<core.shelf.Area> = []
+    for k in 0..all.len() { screens.push(core.shelf.Area { all: all[k], free: free[k] }) }
+    let at = core.shelf.edge_at(x, y, screens, core.shelf.NEAR)
+    if at != a.shelf.side {
+        a.shelf.side = at
+        a.shelf.side_since = t
+    }
+    if at is .Some(e) { if t - a.shelf.side_since >= core.shelf.REST {
+        a.shelf.edge = .Some(e)
+        a.shelf.side = .None
+        a.shelf.float.make(a.target, 0)
+        tell_views(a)
+        a.shelf.float.fill(a.target, rackful(a, .Card, false))
+        a.shelf.idle += 1
+        let h = a.shelf.float.h
+        let to = e.place(a.shelf.float.w, h, free_of(e.screen), y - h / 2.0, false)
+        a.shelf.float.move_to(to, false)
+        hang_shelf(mut a)
+    } }
+}
+fn end_edge(mut a: App) needs { mac.Mac } {
+    if a.shelf.edge.is_none() { return }
+    hide_shelf(mut a)
+    hang_shelf(mut a)
+}
+/// The button is up. What was dropped here may still be on its way, so what opened for the drag goes a moment later.
+fn drag_ended(mut a: App) needs { mac.Mac } {
+    a.shelf.g.end(mac.copies(mac.drag_board()))
+    a.shelf.pulse.set(0.0, 0.0, a.target, c"pulse:")
+    a.shelf.since = -1.0
+    a.shelf.side = .None
+    if (a.shelf.drag || a.shelf.edge.is_some()) && !a.shelf.ending {
+        a.shelf.ending = true
+        mac.later_with(a.target, c"command:", mac.ns("shelf|settle"), 0.15)
+    }
+}
+/// While a drag goes on: whether the button is still down, as its release isn't always told, and whether the pointer rests.
+fn shelf_pulse(mut a: App) needs { mac.Mac } {
+    if !mac.button_down() {
+        drag_ended(mut a)
+        return
+    }
+    if !a.shelf.own.is_empty() || !carries(mut a) { return }
+    let t = mac.up_for()
+    if a.shelf.drag && comes_near(mut a, t) { hang_shelf(mut a) }
+    if core.settings.on(SHELF_EDGE) { drag_to_side(mut a, t) }
+}
+
+/// Asks where files are before something is done with them.
+fn ask_files(mut a: App, why: str, place: u64, id: str, items: Vec<core.shelf.Item>, job: str) needs { mac.Mac } {
+    a.shelf.serial += 1
+    a.shelf.asked = ShelfAsk { serial: a.shelf.serial, why: why.clone(), place, id: id.clone(), items: items.clone(), chosen: a.shelf.s.chosen.clone() }
+    let only: Vec<core.shelf.Item> = []
+    for i in items { if i.kind == .File { only.push(i.clone()) } }
+    let head = if job == "menu" { "shelf|menu|${a.shelf.serial}" } else { "shelf|find|${a.shelf.serial}|0|${if why == "lift" { "1" } else { "0" }}" }
+    send(a, "$head|${shelf_text(only)}")
+}
+/// The answer is still wanted: the same things are there, chosen as they were.
+fn still_asked(a: App, serial: str) -> bool {
+    if number(serial) != a.shelf.asked.serial || a.shelf.asked.why == "" || a.shelf.s.chosen != a.shelf.asked.chosen { return false }
+    let now = if a.shelf.asked.id == "" { a.shelf.s.meant() } else { a.shelf.s.taken(a.shelf.asked.id) }
+    now == a.shelf.asked.items
+}
+/// Puts files that moved in their new places.
+fn heal(mut a: App, was: Vec<core.shelf.Item>, found: mac.Shelved) needs { mac.Mac } {
+    let changed = false
+    for l in found.living { if l.mark != "" { for i in was { if i.id == l.id && a.shelf.s.moved(l.id, i, l.path, l.mark) { changed = true } } } }
+    if changed {
+        look_up(mut a)
+        draw_shelf(mut a, false)
+        keep_shelf(mut a)
+    }
+}
+fn missing(mut a: App, found: mac.Shelved) needs { mac.Mac } {
+    say(mut a, GONE)
+    if !found.gone.is_empty() { take_off(mut a, found.gone) }
+}
+/// Starts a drag of these things from their tile.
+fn carry_out(mut a: App, place: u64, id: str, items: Vec<core.shelf.Item>, packed: bool) needs { mac.Mac } {
+    let pictures: Vec<mac.Obj> = []
+    let ids: Vec<str> = []
+    for i in items {
+        ids.push(i.id.clone())
+        pictures.push((look_at(a, i.path) ?? Seen { path: "" }).picture)
+    }
+    a.shelf.own = ids.clone()
+    a.shelf.from = place
+    a.shelf.landed = false
+    a.shelf.busy = true
+    mac.shelf_says(a.target, shelf_room(a), true, if a.shelf.s.may_move(ids, core.settings.on(SHELF_REMOVES), packed) { 17 } else { 1 })
+    let went = if place == 1 { a.shelf.hang.carry(id, items, pictures) } else { a.shelf.float.carry(id, items, pictures) }
+    if !went {
+        a.shelf.own = []
+        a.shelf.busy = false
+        tell_views(a)
+    }
+}
+
+fn shelf_done(mut a: App, r: str) -> bool needs { mac.Mac, Hooks } {
+    if !r.starts_with("shelf|") { return false }
+    let f = r.split("|")
+    match f[1] {
+        "restored" => {
+            let kind = f[2].clone()
+            let was = a.shelf.s.count()
+            a.shelf.read = true
+            a.shelf.whole = kind == "all"
+            match core.shelf.read(.Some(tail(r, f, 4))) {
+                .All { items, pins } | .Part { items, pins } => {
+                    let fresh: Vec<str> = []
+                    for _ in 0u64..260 { fresh.push(mac.new_id()) }
+                    a.shelf.s.restore(items, pins, mut fresh)
+                }
+                .Unreadable => {}
+            }
+            // A list that could not be read whole stays as it is until something changes, and its files stay too.
+            if kind == "all" {
+                if was > 0 || a.shelf.s.count() > 0 { keep_shelf(mut a) }
+                send(a, "shelf|sweep|${f[3]}|${std.text.join(own_paths(a.shelf.s.items), "\n")}")
+            }
+            look_up(mut a)
+            draw_shelf(mut a, false)
+        }
+        "found" => {
+            if !still_asked(a, f[2]) { return true }
+            let q = a.shelf.asked.clone()
+            a.shelf.asked = ShelfAsk {}
+            let got: Option<mac.Shelved> = try std.json.decode<mac.Shelved>(tail(r, f, 3))
+            let found: mac.Shelved = if got is .Some(g) { g.clone() } else { return true }
+            let living: Vec<core.shelf.Item> = []
+            for i in q.items {
+                if i.kind != .File { living.push(i.clone()) }
+                for l in found.living { if l.id == i.id {
+                    let n = i.clone()
+                    n.path = l.path.clone()
+                    living.push(n)
+                } }
+            }
+            if q.why == "share" {
+                let paths = own_paths(living)
+                if paths.is_empty() { missing(mut a, found) } else if q.place == 1 { a.shelf.hang.offer(paths) } else { a.shelf.float.offer(paths) }
+            } else if living.is_empty() { missing(mut a, found) } else { carry_out(mut a, q.place, q.id, living, found.packed) }
+            heal(mut a, q.items, found)
+        }
+        "choices" => {
+            if !still_asked(a, f[2]) { return true }
+            let q = a.shelf.asked.clone()
+            a.shelf.asked = ShelfAsk {}
+            let got: Option<Choices> = try std.json.decode<Choices>(tail(r, f, 3))
+            if got is .Some(c) {
+                open_tile_menu(mut a, q.id, q.items, c.files, c.apps)
+                heal(mut a, q.items, c.files)
+            }
+        }
+        "did" => {
+            let got: Option<mac.Shelved> = try std.json.decode<mac.Shelved>(tail(r, f, 2))
+            if got is .Some(g) {
+                let g = g.clone()
+                if g.living.is_empty() { missing(mut a, g) } else { heal(mut a, core.shelf.leaves(a.shelf.s.items), g) }
+            }
+        }
+        "newer" => mac.on_main(a.target, c"command:", mac.ns("shelf|ask|${f[2]}|${tail(r, f, 3)}"))
+        "selected" => {
+            if number(f[2]) != a.shelf.serial { return true }
+            let had = own_paths(a.shelf.s.items)
+            let add: Vec<str> = []
+            for p in tail(r, f, 3).split("\n") { if p != "" && !had.contains(p) && !add.contains(p) { add.push(p.clone()) } }
+            if add.is_empty() { toggle_shelf(mut a) } else if !core.shelf.fits(a.shelf.s.count(), add.len()) {
+                mac.beep()
+                toggle_shelf(mut a)
+            } else {
+                let _ = shelve(mut a, add)
+                summon(mut a)
+            }
+        }
+        _ => {}
+    }
+    true
+}
+fn toggle_shelf(mut a: App) needs { mac.Mac } {
+    if shelf_visible(a) { close_shelf(mut a) } else { summon(mut a) }
+}
+fn close_shelf(mut a: App) needs { mac.Mac } {
+    hide_shelf(mut a)
+    hang_shelf(mut a)
+}
+/// The menu of a tile. Notes and links can only be pinned.
+fn open_tile_menu(mut a: App, id: str, items: Vec<core.shelf.Item>, found: mac.Shelved, apps: Vec<mac.Opener>) needs { mac.Mac } {
+    let t = a.target
+    let m = mac.menu(SHELF)
+    let pinned = a.shelf.s.pins.contains(id)
+    mac.menu_icon(mac.menu_item(m, if pinned { "Unpin" } else { "Pin" }, t, "shelf|pin|$id", false), "", if pinned { "pin.slash" } else { "pin" })
+    let paths: Vec<str> = []
+    for l in found.living { paths.push(l.path.clone()) }
+    if !paths.is_empty() {
+        mac.menu_line(m)
+        let _ = mac.menu_item(m, "Open", t, "shelf|do|open||$id", false)
+        let with = mac.menu_item(m, "Open With", mac.NIL, "", false)
+        if apps.is_empty() { mac.menu_enable(with, false) } else {
+            let sub = mac.menu("Open With")
+            for o in apps { mac.menu_icon(mac.menu_item(sub, o.name, t, "shelf|do|open|${o.path}|$id", false), o.path, "") }
+            mac.menu_sub(with, sub)
+        }
+        mac.menu_share(m, paths)
+        mac.menu_line(m)
+        let _ = mac.menu_item(m, "Show in Finder", t, "shelf|do|reveal||$id", false)
+    }
+    a.shelf.busy = true
+    mac.on_main(t, c"popup:", m)
+}
+
+fn shelf_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac, Hooks } {
+    if !shelf_on() && f.len() > 1 && !(f[1] == "came" || f[1] == "try") { return }
+    if f.len() == 1 {
+        // The shortcut. In the Finder it can bring what is selected there along.
+        if core.settings.on(SHELF_FINDER) && mac.bundle_of(mac.front_app()) == mac.FINDER_ID {
+            a.shelf.serial += 1
+            send(a, "shelf|finder|${a.shelf.serial}")
+        } else { toggle_shelf(mut a) }
+        return
+    }
+    let word = if f.len() > 2 { f[2].clone() } else { "" }
+    let place = number(word).to_u64()
+    // A click anywhere ends what a first click began.
+    if f[1] == "menu" || f[1] == "lift" || f[1] == "off" || f[1] == "unfold" { a.shelf.first = "" }
+    match f[1] {
+        "toggle" => toggle_shelf(mut a)
+        "show" => summon(mut a)
+        "expand" => expand(mut a)
+        "fold" => fold(mut a)
+        "close" => {
+            if core.settings.on(SHELF_CLEARS) { clear_shelf(mut a) }
+            close_shelf(mut a)
+        }
+        "hold" => {
+            a.shelf.held = !a.shelf.held
+            draw_shelf(mut a, false)
+            touched(mut a)
+        }
+        "touch" => touched(mut a)
+        "in" => {
+            a.shelf.inside = f[3] == "1" && place == 0
+            touched(mut a)
+        }
+        "over" => {
+            a.shelf.over = f[3] == "1"
+            if a.shelf.edge.is_none() { touched(mut a) }
+        }
+        "idle" => if number(word) == a.shelf.idle && shelf_visible(a) && !holds_open(a) {
+            a.shelf.float.fade()
+            mac.later_with(a.target, c"command:", mac.ns("shelf|gone|$word"), 0.24)
+        }
+        "gone" => if number(word) == a.shelf.idle { close_shelf(mut a) }
+        "tick" => {
+            a.shelf.ticks -= 1
+            if a.shelf.ticks <= 0 {
+                a.shelf.ticks = 0
+                hang_shelf(mut a)
+            }
+        }
+        "settle" => {
+            if !a.shelf.ending { return }
+            a.shelf.ending = false
+            a.shelf.drag = false
+            a.shelf.near = false
+            if a.shelf.ticks == 0 { a.shelf.open = false }
+            end_edge(mut a)
+            hang_shelf(mut a)
+        }
+        "save" => save_shelf(mut a)
+        "purge" => {
+            let kept = own_paths(a.shelf.s.items)
+            let gone: Vec<str> = []
+            for p in tail(command, f, 2).split("\n") { if !kept.contains(p) { gone.push(p.clone()) } }
+            mac.drop_kept(gone)
+        }
+        // A drop on the shelf or, with a name, on one of its tiles.
+        "got" => {
+            let ok = take_in(mut a, read_items(tail(command, f, 4)), f[3])
+            mac.shelf_ok(a.target, ok)
+            if ok { caught(mut a, place) }
+        }
+        "parcel" => {
+            let got: Option<mac.Parcel> = try std.json.decode<mac.Parcel>(tail(command, f, 4))
+            if got is .Some(p) {
+                let w = Waiting { p: p.clone(), on: f[3].clone() }
+                w.came = w.p.ready.clone()
+                w.n = w.came.len()
+                a.shelf.waiting.push(w)
+                mac.shelf_ok(a.target, true)
+                caught(mut a, place)
+                parcel_done(mut a, a.shelf.waiting.len() - 1)
+            }
+        }
+        "came" => {
+            let path = tail(command, f, 4)
+            for k in 0..a.shelf.waiting.len() { if a.shelf.waiting[k].p.token == word {
+                a.shelf.waiting[k].n += 1
+                if path == "" { a.shelf.waiting[k].bad = true } else { a.shelf.waiting[k].came.push(mac.Arrived { of: number(f[3]).to_u64(), path }) }
+                parcel_done(mut a, k)
+                return
+            } }
+            // Nobody waits for it any more.
+            if path != "" { mac.drop_kept([path]) }
+        }
+        "onto" => mac.shelf_ok(a.target, a.shelf.s.may_stack(a.shelf.own, word))
+        "stack" => {
+            let ok = a.shelf.s.move_on(a.shelf.own, word, mac.new_id())
+            mac.shelf_ok(a.target, ok)
+            if ok {
+                a.shelf.landed = true
+                shelf_changed(mut a, false)
+            }
+        }
+        "lift" => {
+            let items = a.shelf.s.taken(f[3])
+            if items.is_empty() { return }
+            touched(mut a)
+            if own_paths(items).is_empty() { carry_out(mut a, place, f[3], items, false) } else { ask_files(mut a, "lift", place, f[3], items, "find") }
+        }
+        "ended" => {
+            let ids = a.shelf.own.clone()
+            let took = word != "0" && !a.shelf.landed
+            a.shelf.own = []
+            a.shelf.busy = false
+            a.shelf.g.own(mac.copies(mac.drag_board()))
+            let (goes, closes) = a.shelf.s.dropped(ids, took, core.settings.on(SHELF_REMOVES), core.settings.on(SHELF_CLOSES), a.shelf.held)
+            tell_views(a)
+            if goes.is_empty() { touched(mut a) } else { take_off(mut a, goes) }
+            if closes { if a.shelf.from == 1 { fold(mut a) } else { close_shelf(mut a) } }
+        }
+        "click" => {
+            let i = if a.shelf.s.item(f[3]) is .Some(i) { i.clone() } else { return }
+            let first = a.shelf.first.clone()
+            a.shelf.first = ""
+            match core.shelf.clicked(number(f[4]), i.kind == .Pile, i.kind == .File, f[5] == "true", f[6] == "true") {
+                .Open => if first == i.id { send(a, "shelf|open|no|${shelf_text([i])}") }
+                .Unfold => a.shelf.s.unfold(i.id)
+                .Reach => a.shelf.s.choose_to(i.id)
+                .Choose => {
+                    if number(f[4]) == 1 && f[6] == "false" && i.kind == .File { a.shelf.first = i.id.clone() }
+                    a.shelf.s.choose(i.id)
+                }
+                .Nothing => {}
+            }
+            draw_shelf(mut a, false)
+            touched(mut a)
+        }
+        "unfold" => {
+            a.shelf.s.unfold(word)
+            draw_shelf(mut a, false)
+            touched(mut a)
+        }
+        "all" | "none" => {
+            if f[1] == "all" { a.shelf.s.choose_all() } else { a.shelf.s.choose_none() }
+            draw_shelf(mut a, false)
+            touched(mut a)
+        }
+        "off" => take_off(mut a, [word])
+        "trash" => if a.shelf.s.chosen.is_empty() { clear_shelf(mut a) } else { take_off(mut a, a.shelf.s.chosen.clone()) }
+        "pin" => {
+            a.shelf.s.pin(word)
+            shelf_changed(mut a, false)
+        }
+        "menu" => {
+            touched(mut a)
+            let items = a.shelf.s.taken(f[3])
+            if own_paths(items).is_empty() { open_tile_menu(mut a, f[3], items, mac.Shelved {}, []) } else { ask_files(mut a, "menu", place, f[3], items, "menu") }
+        }
+        "menu-done" => {
+            a.shelf.busy = false
+            touched(mut a)
+        }
+        "do" => send(a, "shelf|do|$word|${f[3]}|${shelf_text(files_only(a.shelf.s.taken(f[4])))}")
+        // The question about a newer save was answered with yes.
+        "newer" => if a.shelf.s.item(word) is .Some(i) { send(a, "shelf|open|yes|${shelf_text([i.clone()])}") }
+        "share" => {
+            touched(mut a)
+            ask_files(mut a, "share", if a.shelf.hang.shown() { 1 } else { 0 }, "", a.shelf.s.meant(), "find")
+        }
+        // Trials only: puts these on the shelf as a drop would.
+        "try" => {
+            a.shelf.read = true
+            for p in tail(command, f, 2).split("\n") { let _ = take_in(mut a, try_items(p), "") }
+        }
+        "tell" => {
+            let names: Vec<str> = []
+            for i in a.shelf.s.shown() { names.push("${if a.shelf.s.chosen.contains(i.id) { "*" } else { "" }}${if a.shelf.s.pins.contains(i.id) { "^" } else { "" }}${i.title}") }
+            mac.print("shelf ${a.shelf.s.count()} [${std.text.join(names, ", ")}] float ${a.shelf.float.shown()} hang ${a.shelf.hang.shown()} waiting ${a.shelf.waiting.len()} own ${a.shelf.own.len()} busy ${a.shelf.busy} note ${a.shelf.held}")
+        }
+        _ => {}
+    }
+}
+fn files_only(all: Vec<core.shelf.Item>) -> Vec<core.shelf.Item> {
+    let out: Vec<core.shelf.Item> = []
+    for i in all { if i.kind == .File { out.push(i.clone()) } }
+    out
+}
+fn try_items(s: str) -> Vec<core.shelf.Item> needs { mac.Mac } {
+    let out: Vec<core.shelf.Item> = []
+    for p in s.split("+") {
+        let host = p.split("/")
+        if p.starts_with("/") { out.push(mac.shelf_file(p)) } else if p.starts_with("https://") { out.push(core.shelf.link(mac.new_id(), p, if host.len() > 2 { host[2].clone() } else { "" })) } else if core.shelf.text(mac.new_id(), p) is .Some(t) { out.push(t) }
+    }
+    out
+}
+fn clear_shelf(mut a: App) needs { mac.Mac } {
+    a.shelf.serial += 1
+    for w in a.shelf.waiting { mac.drop_arrivals(w.p) }
+    a.shelf.waiting = []
+    let paths = own_paths(a.shelf.s.clear())
+    if !paths.is_empty() { mac.later_with(a.target, c"command:", mac.ns("shelf|purge|${std.text.join(paths, "\n")}"), SHELF_LATER) }
+    shelf_changed(mut a, false)
+}
+
+fn fill_shelf(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_ON, title: "Use the shelf" })
+    if !shelf_on() {
+        p.note("Drop files, pictures, links or text on a small panel, and drag them out again somewhere else.")
+        return
+    }
+    p.heading("Open it")
+    for h in core.shortcut.hotkeys() { if h.command == "shelf" { p.row("With a shortcut", [mac.recorder(t, "keys|hot|${h.key}|${h.on}", if core.settings.on(h.on) { core.settings.hotkey(h).title() } else { "" }), mac.button(t, "shelf|toggle", "Open")], false) } }
+    if core.settings.on("shelfShortcutEnabled") { p.row("In the Finder, bring what is selected", [mac.switch_(t, "toggle|$SHELF_FINDER", core.settings.on(SHELF_FINDER), "In the Finder, bring what is selected")], true) }
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_SHAKE, title: "Shake while dragging" })
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_SHIFT, title: "Press Shift while dragging" })
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_EDGE, title: "Drag to the side of the screen" })
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_HANGS, title: "Keep it at the menu bar" })
+    if core.settings.on(SHELF_HANGS) {
+        let middle = core.settings.Store.text(SHELF_PLACE) == .Some("topCenter")
+        p.row("Place", [mac.popup(t, [("Under the icon", "set|$SHELF_PLACE|menuBar", !middle), ("Top middle", "set|$SHELF_PLACE|topCenter", middle)], 150.0)], true)
+    }
+    p.row("Never open for drags from", [pick_apps(t, SHELF_NOT)], false)
+    p.heading("After dragging something out")
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_REMOVES, title: "Take it off the shelf" })
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_CLOSES, title: "Close the shelf" })
+    p.heading("When I close it")
+    add_row(mut p, a, core.settings.Toggle { key: SHELF_CLEARS, title: "Take everything off, but not what is pinned" })
 }

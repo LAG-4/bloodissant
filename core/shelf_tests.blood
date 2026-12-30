@@ -89,7 +89,7 @@ test "a saved shelf reads back the same" {
     match read(.Some(s.write())) {
         .All { items, pins } => {
             let back = Shelf {}
-            back.restore(items, pins, { => "none" })
+            back.restore(items, pins, mut fresh("none"))
             assert back.items == s.items
             assert back.pins.len() == 2
             assert back.write() == s.write()
@@ -105,14 +105,14 @@ test "nothing saved is an empty shelf, and what can't be read is left alone" {
 test "restoring gives every thing a name of its own" {
     let s = some_shelf("now")
     let old: Vec<Item> = [pile("a", [note("a"), note("b")]), note("?1"), note("?2"), note("now")]
-    s.restore(old, ["a", "?2"], { => "new" })
+    s.restore(old, ["a", "?2"], mut fresh("new"))
     assert names(s.items) == "a(new b) new new new now"
     assert std.text.join(s.pins, " ") == "a new"
 }
 test "restoring keeps to the room there is" {
     let s = Shelf {}
     assert s.add(pile("p", notes(198)))
-    s.restore([pile("q", [note("a"), note("b"), note("c")]), note("d")], [], { => "f" })
+    s.restore([pile("q", [note("a"), note("b"), note("c")]), note("d")], [], mut fresh("f"))
     assert s.items.len() == 2
     assert s.items[0].id == "d"
 }
@@ -178,4 +178,10 @@ test "a panel at the side shows a third, then all" {
     assert e.place(304.0, 280.0, free, 900.0, false) == core.layout.Rect { x: 899.0, y: 482.0, w: 304.0, h: 280.0 }
     assert e.place(304.0, 280.0, free, 0.0, true) == core.layout.Rect { x: 688.0, y: 48.0, w: 304.0, h: 280.0 }
     assert at_pointer(10.0, 60.0, 304.0, 280.0, free) == core.layout.Rect { x: 8.0, y: 48.0, w: 304.0, h: 280.0 }
+}
+
+fn fresh(name: str) -> Vec<str> { Vec.filled(40, name.clone()) }
+test "a long name keeps its start and its end" {
+    assert two_lines("map.png") == "map.png"
+    assert two_lines("Screenshot 2026-12-30 at 10.22.33.png") == "Screenshot 2026…33.png"
 }

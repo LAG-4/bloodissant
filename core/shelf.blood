@@ -523,8 +523,8 @@ fn sift(all: Vec<Item>, deep: u64, mut room: u64, mut pins: Vec<str>) -> Vec<Ite
     }
     out
 }
-/// Puts the saved things in front of what came since the start. Names that are missing or used twice are replaced.
-pub fn Shelf.restore(mut s: Shelf, items: Vec<Item>, pins: Vec<str>, fresh: fn() -> str) {
+/// Puts the saved things in front of what came since the start. Names that are missing or used twice are replaced by `fresh` ones.
+pub fn Shelf.restore(mut s: Shelf, items: Vec<Item>, pins: Vec<str>, mut fresh: Vec<str>) {
     let room = MOST - std.num.min(MOST, s.count())
     let seen: Vec<str> = []
     ids_in(s.items, mut seen)
@@ -535,20 +535,20 @@ pub fn Shelf.restore(mut s: Shelf, items: Vec<Item>, pins: Vec<str>, fresh: fn()
         if n > room { continue }
         room -= n
         let c = i.clone()
-        rename(mut c, pins, mut seen, mut kept, fresh)
+        rename(mut c, pins, mut seen, mut kept, mut fresh)
         out.push(c)
     }
     for i in s.items { out.push(i.clone()) }
     s.items = out
     for p in kept { if !s.pins.contains(p) { s.pins.push(p.clone()) } }
 }
-fn rename(mut i: Item, pins: Vec<str>, mut seen: Vec<str>, mut kept: Vec<str>, fresh: fn() -> str) {
+fn rename(mut i: Item, pins: Vec<str>, mut seen: Vec<str>, mut kept: Vec<str>, mut fresh: Vec<str>) {
     // Vorssaint gives a pile the name of its first thing, and then the pin was the pile's.
     let pinned = pins.contains(i.id) && !seen.contains(i.id)
-    if i.id.starts_with("?") || seen.contains(i.id) { i.id = fresh() }
+    if i.id.starts_with("?") || seen.contains(i.id) { i.id = fresh.pop() ?? i.id }
     seen.push(i.id.clone())
     if pinned { kept.push(i.id.clone()) }
-    for k in 0..i.inside.len() { rename(mut i.inside[k], pins, mut seen, mut kept, fresh) }
+    for k in 0..i.inside.len() { rename(mut i.inside[k], pins, mut seen, mut kept, mut fresh) }
 }
 pub fn absolute(path: str) -> bool { path.starts_with("/") && !path.contains("\0") }
 /// The folder of the disk a path is on, for disks that can be taken out.
@@ -563,6 +563,17 @@ pub fn keeps(path: str, kept: Vec<str>) -> bool {
     false
 }
 
+/// A name that fits two short lines, keeping its start and its end.
+pub fn two_lines(name: str) -> str {
+    let at: Vec<u64> = []
+    let k = 0u64
+    while k < name.len() {
+        at.push(k)
+        k = std.text.next_grapheme(name, k)
+    }
+    if at.len() <= 24 { return name.clone() }
+    "${name[0..at[15]]}…${name[at[at.len() - 6]..name.len()]}"
+}
 /// Tiles in rows. `at` counts from the upper left.
 pub struct Grid { pub w: f64 = 78.0, pub h: f64 = 88.0, pub gap: f64 = 10.0, pub edge: f64 = 4.0 }
 fn whole(x: f64) -> u64 { if x < 1.0 { 1 } else { std.f64.trunc(x).to_u64() } }
