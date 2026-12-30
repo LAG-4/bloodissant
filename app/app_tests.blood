@@ -1,0 +1,73 @@
+namespace app
+
+/// The app without any window.
+fn bare() -> App needs { mac.Mac } { App { menu: mac.NIL, item: mac.NIL, target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), turn: new_turn(), marks: mac.number_marks() } }
+fn drop_bare(move a: App) needs { mac.Mac } {
+    let App { input, .. } = move a
+    stop_input(move input)
+}
+
+test "a copy made while the list of copies is open doesn't change what is chosen" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.history = ["first", "second", "third"]
+    a.picking = "clips"
+    a.offers = clips(a, "")
+    a.picked = 1
+    remember(mut a, "new", true)
+    let after_new = (a.offers[0].title.clone(), a.history[clip_at(a.offers[a.picked])].clone())
+    // One that was there already moves to the top.
+    remember(mut a, "third", true)
+    let after_old = (a.offers[0].title.clone(), a.history[clip_at(a.offers[a.picked])].clone())
+    remember(mut a, "second", true)
+    let itself = a.history[clip_at(a.offers[a.picked])].clone()
+    drop_bare(move a)
+    assert after_new == ("new", "second")
+    assert after_old == ("third", "second")
+    assert itself == "second"
+} }
+test "files found for a longer text don't stay under one letter" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.files = [mac.Offer { title: "report.pdf", section: "Files", command: "file|/x/report.pdf" }]
+    a.files_for = "report"
+    let there = false
+    for o in bar(mut a, "x") { if o.title == "report.pdf" { there = true } }
+    let sought = a.files_for.clone()
+    drop_bare(move a)
+    assert !there && sought == ""
+} }
+test "only the search that is on can fail" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 2
+    a.brew.seeking = true
+    a.brew.loading = true
+    let _ = brew_done(mut a, "brew|bad|1|Error: older search")
+    let older = a.brew.seeking && a.brew.problem == ""
+    let _ = brew_done(mut a, "brew|bad|list|Error: no list")
+    let list = a.brew.seeking && !a.brew.loading && a.brew.problem != ""
+    let _ = brew_done(mut a, "brew|bad|2|Error: this search")
+    let this = !a.brew.seeking
+    drop_bare(move a)
+    assert older
+    assert list
+    assert this
+} }
+test "an answer is gone on with only where it was worked out" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    let _ = answers(mut a, "2+2")
+    let had = a.again != ""
+    a.picking = "clips"
+    refresh_picker(mut a)
+    let left = a.again.clone()
+    drop_bare(move a)
+    assert had && left == ""
+} }
+test "a new file's name may have bars in it" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    let was = core.settings.Store.text(NEW_FILES)
+    let id = new_files()[0].id.clone()
+    new_file_command(mut a, "newfile|title|$id|A | B | C".split("|"))
+    let got = new_files()[0].title.clone()
+    if was is .Some(s) { mac.save_text(NEW_FILES, s) } else { mac.drop_key(NEW_FILES) }
+    drop_bare(move a)
+    assert got == "A | B | C"
+} }

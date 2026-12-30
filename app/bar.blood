@@ -153,7 +153,13 @@ fn ends(typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
 /// Asks for files once the last search is back.
 fn seek(mut a: App, typed: str) needs { mac.Mac } {
     let q = std.text.trim(typed).clone()
-    if core.settings.Store.list(PLACES).is_empty() || q == a.files_for || std.text.char_count(q) < 2 { return }
+    if core.settings.Store.list(PLACES).is_empty() || std.text.char_count(q) < 2 {
+        // Nothing is looked for, so what the last search found has no place here.
+        a.files = []
+        a.files_for = ""
+        return
+    }
+    if q == a.files_for { return }
     if a.seeking { return }
     a.seeking = true
     send(a, "files|$q")

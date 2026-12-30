@@ -19,6 +19,8 @@ fn open_picker(mut a: App, kind: str) needs { mac.Mac } {
 fn across(kind: str) -> u64 { match kind { "tools" => 4, "emoji" => 10, _ => 1 } }
 fn refresh_picker(mut a: App) needs { mac.Mac } {
     let typed = a.picker.typed()
+    // Only the list that works sums out has an answer to go on with.
+    a.again = ""
     let fresh = match a.picking { "tools" => ranked(tools(a), typed), "clips" => clips(a, typed), "snippets" => snippet_offers(typed), "emoji" => emoji_offers(a, typed), _ => bar(mut a, typed) }
     a.offers = fresh
     if a.picked >= a.offers.len() { a.picked = 0 }
@@ -119,6 +121,18 @@ fn all_tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
         mac.Offer { title: "Settings", symbol: "gearshape.fill", tint: "gray", command: "settings" }
     ]
 }
+/// Adds a copy to the history. An open list of copies shows it, and what was selected there stays selected.
+fn remember(mut a: App, s: str, open: bool) needs { mac.Mac } {
+    let chosen = if open && a.picked < a.offers.len() { a.history.get_cloned(clip_at(a.offers[a.picked])) ?? "" } else { "" }
+    core.history.add(mut a.history, s, core.settings.history_limit())
+    if !open { return }
+    let rows = clips(a, a.picker.typed())
+    a.picked = 0
+    for i in 0..rows.len() { if a.history[clip_at(rows[i])] == chosen { a.picked = i } }
+    refresh_picker(mut a)
+}
+/// Which copy a row stands for.
+fn clip_at(o: mac.Offer) -> u64 { std.num.parse_u64(o.command.split("|")[1]) ?? 0 }
 fn clips(a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
     let out: Vec<mac.Offer> = []
     let q = core.search.normal(typed)
