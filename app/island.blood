@@ -1,0 +1,145 @@
+namespace app
+
+const ISLAND: str = "Dynamic Island"
+struct Island {
+    panel: mac.Island = mac.Island {}
+    open: bool = false
+    pinned: bool = false
+    timer: bool = false
+    over: bool = false
+    tick: Timer = Timer {}
+    clock: core.timer.Session = core.timer.Session {}
+    alert_until: f64 = 0.0
+    next_ring: f64 = 0.0
+    track: Option<core.playing.Playing> = .None
+    asking: bool = false
+    refresh_at: f64 = 0.0
+}
+fn island_enabled(a: App) -> bool needs { mac.Mac } { core.settings.on("notchEnabled") && a.here && !a.asleep && !a.awake.locked && !a.wiping }
+fn minutes() -> i64 needs { mac.Mac } { core.timer.limit(core.settings.Store.int("notchTimerMinutes") ?? 15,180) }
+fn timer_mode() -> str needs { mac.Mac } {
+    match core.settings.Store.text("notchTimerMode") ?? "" { "pomodoro" => "pomodoro", "stopwatch" => "stopwatch", _ => "timer" }
+}
+fn pomodoro() -> core.timer.Plan needs { mac.Mac } {
+    core.timer.Plan { focus: core.settings.Store.int("notchPomodoroFocusMinutes") ?? 25,
+        short: core.settings.Store.int("notchPomodoroShortBreakMinutes") ?? 5,
+        long: core.settings.Store.int("notchPomodoroLongBreakMinutes") ?? 15,
+        interval: core.settings.Store.int("notchPomodoroLongBreakInterval") ?? 4,
+        total: core.settings.Store.int("notchPomodoroTotalSessions") ?? 4 }.clean()
+}
+fn phase_title(phase: str) -> str {
+    match phase { "focus" => "Focus", "shortBreak" => "Short break", "longBreak" => "Long break", "stopwatch" => "Stopwatch", _ => "Timer" }
+}
+fn clock_text(c: core.timer.Session, now: f64) -> str needs { mac.Mac } {
+    if c.state != .Idle { return core.timer.digits(c.reading(now), c.up()) }
+    let n = match timer_mode() { "stopwatch" => 0, "pomodoro" => pomodoro().focus, _ => minutes() }
+    core.timer.digits(n.to_f64() * 60.0,false)
+}
+fn paint_island(mut a: App) needs { mac.Mac } {
+    if !island_enabled(a) { a.isle.panel.hide(); return }
+    let c = a.isle.clock
+    let done = c.state == .Done
+    let action = match c.state {
+        .Idle => "Start", .Running => "Pause", .Paused => "Resume"
+        .Done => if c.next() == "" { "" } else { phase_title(c.next()) }
+    }
+    let phase = phase_title(c.phase)
+    if c.phase == "focus" { phase.push("  ${c.finished + (if done { 0 } else { 1 })} of ${c.plan.total}") }
+    if done { phase.push(" complete") }
+    let hidden = !a.isle.open && !done && core.settings.on("notchHideTimerCountdown")
+    let reading = if hidden { "" } else { clock_text(c,mac.elapsed_clock()) }
+    let v = mac.IslandView { open: a.isle.open, glass: core.settings.on("notchLiquidGlassEnabled"),
+        timer: a.isle.timer, pinned: a.isle.pinned, has_timer: core.settings.on("notchTimerEnabled"),
+        mode: timer_mode(), reading, phase, action, active: c.state != .Idle, done, track: a.isle.track.clone() }
+    a.isle.panel.show(a.target,v)
+}
+fn island_tick(mut a: App, redraw_all: bool) needs { mac.Mac } {
+    if !core.settings.on("notchEnabled") || !core.settings.on("notchTimerEnabled") { a.isle.clock = core.timer.Session {}; a.isle.timer = false }
+    if !island_enabled(a) {
+        a.isle.open = false
+        a.isle.pinned = false
+        a.isle.over = false
+        a.isle.panel.hide()
+        a.isle.tick.set(0.0,0.0,a.target,c"island:")
+        return
+    }
+    let now = mac.elapsed_clock()
+    let completed = a.isle.clock.finish(now)
+    if completed {
+        a.isle.timer = true
+        a.isle.alert_until = now + 300.0
+        a.isle.next_ring = now
+    }
+    let alarm = a.isle.clock.state == .Done && now < a.isle.alert_until && core.settings.on("notchTimerSoundEnabled")
+    if alarm && now >= a.isle.next_ring { mac.timer_chime(); a.isle.next_ring = now + 1.95 }
+    let music = a.isle.open && !a.isle.timer
+    if music && now >= a.isle.refresh_at && !a.isle.asking {
+        a.isle.asking = true
+        a.isle.refresh_at = now + 3.0
+        send(a,"isle-track")
+    }
+    let running = a.isle.clock.state == .Running
+    a.isle.tick.set(if running || alarm || music { 1.0 } else { 0.0 },0.035,a.target,c"island:")
+    if completed || redraw_all { paint_island(mut a) }
+    else if running { a.isle.panel.time(clock_text(a.isle.clock,now)) }
+}
+fn island_hover(mut a: App) needs { mac.Mac } {
+    if !core.settings.on("notchEnabled") { return }
+    let inside = a.isle.panel.over()
+    if inside == a.isle.over { return }
+    a.isle.over = inside
+    if inside && !a.isle.open && core.settings.on("notchHoverExpands") { mac.later(a.target,c"isleHover:",0.2) }
+    if !inside && a.isle.open && !a.isle.pinned { mac.later(a.target,c"isleHover:",0.4) }
+}
+fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    if !island_enabled(a) { return }
+    let now = mac.elapsed_clock()
+    let mode = timer_mode()
+    match f[1] {
+        "touch" => if mac.argument(1) == "--settings" {
+            a.isle.panel.touch((real(f[2]),real(f[3])))
+            return
+        }
+        "open" => { a.isle.open = true; a.isle.timer = a.isle.clock.state != .Idle }
+        "close" => { a.isle.open = false; a.isle.pinned = false }
+        "pin" => a.isle.pinned = !a.isle.pinned
+        "timer" => { a.isle.open = true; a.isle.timer = true }
+        "music" => { a.isle.open = true; a.isle.timer = false; a.isle.refresh_at = 0.0 }
+        "mode" => mac.save_text("notchTimerMode",f[2])
+        "less" | "more" => mac.save_int("notchTimerMinutes",core.timer.limit(minutes() + (if f[1] == "more" { 1 } else { -1 }),180))
+        "run" => match a.isle.clock.state {
+            .Idle => a.isle.clock.start(mode,minutes(),now,pomodoro())
+            .Running => if !a.isle.clock.finish(now) { a.isle.clock.pause(now) } else { a.isle.alert_until = now + 300.0; a.isle.next_ring = now }
+            .Paused => a.isle.clock.resume(now)
+            .Done => a.isle.clock.advance(now)
+        }
+        "cancel" => a.isle.clock = core.timer.Session {}
+        "player" => if a.isle.track is .Some(t) { mac.open_player(t) }
+        "play" | "back" | "forward" => {
+            mac.press_media(match f[1] { "play" => 16, "back" => 20, _ => 19 })
+            a.isle.refresh_at = now + 0.4
+        }
+        _ => {}
+    }
+    island_tick(mut a,true)
+}
+fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    add_row(mut p,a,core.settings.Toggle { key: "notchEnabled", title: "Show Dynamic Island" })
+    if !core.settings.on("notchEnabled") { p.note("Open a compact player and timer from the centre of the menu bar."); return }
+    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer")] {
+        add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() })
+    }
+    if !core.settings.on("notchTimerEnabled") { p.row("Open",[mac.button(t,"isle|music","Now playing")],false); return }
+    p.row("Open", [mac.button(t,"isle|music","Now playing"),mac.button(t,"isle|timer","Timer")],false)
+    p.heading("Timer")
+    add_row(mut p,a,core.settings.Toggle { key: "notchTimerSoundEnabled", title: "Play a sound when finished" })
+    add_row(mut p,a,core.settings.Toggle { key: "notchHideTimerCountdown", title: "Hide countdown when collapsed" })
+    p.heading("Pomodoro")
+    let plan = pomodoro()
+    for (key,title,n,top) in [("FocusMinutes","Focus minutes",plan.focus,180i64),("ShortBreakMinutes","Short break minutes",plan.short,60),("LongBreakMinutes","Long break minutes",plan.long,60),("LongBreakInterval","Long break every",plan.interval,24),("TotalSessions","Focus sessions",plan.total,24)] {
+        let items: Vec<(str,str,bool)> = []
+        for i in 1..(top+1).to_u64() { items.push(("$i","set|notchPomodoro$key|$i",i.to_i64() == n)) }
+        p.row(title,[mac.popup(t,items,100.0)],false)
+    }
+}

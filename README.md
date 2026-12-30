@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only [four C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 65 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 67 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -53,6 +53,16 @@ Everything is set in one window:
 | ![Mouse wheel settings](docs/images/wheel.png) | ![Button settings](docs/images/pointer.png) |
 | ![Window and Dock settings](docs/images/windows.png) | ![Window layout shortcuts](docs/images/layouts.png) |
 | ![Text snippet settings](docs/images/snippets.png) | ![Per-app volume and output](docs/images/mixer.png) |
+
+### Dynamic Island
+
+Turn on **Dynamic Island** in Settings. Hover over the centre of the menu bar or click the capsule.
+The music note opens playback controls. The timer supports countdowns, a stopwatch and Pomodoro sessions.
+A break starts only when you choose it. Pin the panel to keep it open.
+
+| Pomodoro | Completed timer |
+|---|---|
+| ![Pomodoro](docs/images/isle-pomo.png) | ![Completed countdown](docs/images/isle-done.png) |
 
 ### Record a window, app or display
 

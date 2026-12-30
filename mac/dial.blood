@@ -688,12 +688,15 @@ fn square(i: Obj, side: i64) -> Obj needs { Rt, Dials } {
 /// Presses the mouse in a window of this app's own and lets go somewhere else in it, without the pointer. Counts from the top
 /// left. For trials.
 pub fn Settings.touch(s: Settings, from: (f64, f64), to: (f64, f64)) needs { Rt, Win, Dials } {
-    let tall = Win.rect(s.window, Rt.sel(c"frame")).h
+    touch_window(s.window,from,to)
+}
+fn touch_window(window: Obj, from: (f64, f64), to: (f64, f64)) needs { Rt, Win, Dials } {
+    let tall = Win.rect(window, Rt.sel(c"frame")).h
     let kinds = [1u64, 6, 6, 2]
     for k in 0..4u64 {
         let f = std.f64.min(k.to_f64() / 2.0, 1.0)
         if kinds[k] == 6 && from == to { continue }
-        let e = Dials.mouse(Rt.cls(c"NSEvent"), Rt.sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), kinds[k], from.0 + (to.0 - from.0) * f, tall - from.1 - (to.1 - from.1) * f, 0, up_for(), Rt.i(s.window, Rt.sel(c"windowNumber")), NIL, 0, 1, 1.0)
+        let e = Dials.mouse(Rt.cls(c"NSEvent"), Rt.sel(c"mouseEventWithType:location:modifierFlags:timestamp:windowNumber:context:eventNumber:clickCount:pressure:"), kinds[k], from.0 + (to.0 - from.0) * f, tall - from.1 - (to.1 - from.1) * f, 0, up_for(), Rt.i(window, Rt.sel(c"windowNumber")), NIL, 0, 1, 1.0)
         Rt.v_ob(shared_app(), Rt.sel(c"postEvent:atStart:"), e, false)
     }
 }

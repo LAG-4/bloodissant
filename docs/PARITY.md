@@ -158,3 +158,10 @@ It records only its own Settings window, with audio disabled and isolated prefer
 It checks that cancellation produces no file and that Stop and Quit both finish a decodable
 H.264 track with increasing presentation times. Run one at a time. In simultaneous trials,
 ScreenCaptureKit interrupted one stream with error -3805.
+
+### Dynamic Island timer
+
+The timer replay compares 200,000 consecutive operations with the Swift session extracted
+from NotchTimerSupport.swift. It checks the phase, running state, completed focuses,
+remaining time to an eighth of a second and the displayed digits. The live test clicked
+through Pomodoro start and pause, then ran a one-minute countdown to completion with sound off.
