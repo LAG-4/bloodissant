@@ -107,3 +107,21 @@ test "the calendar follows the date until a day is picked" { provide { mac.Mac, 
     assert followed == today
     assert stayed == today - 86400.0
 } }
+test "another page or filter doesn't lose a wallpaper on its way" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.text("wallpaperFilter")
+    let a = bare()
+    a.walls.fresh = true
+    a.walls.busy = true
+    let turn = a.walls.turn
+    wall_command(mut a, "wall|page|1", "wall|page|1".split("|"))
+    wall_command(mut a, "wall|filter|own", "wall|filter|own".split("|"))
+    // It couldn't be fetched, which also ends the wait.
+    let _ = wall_done(mut a, "wall|fetched|$turn|")
+    let busy = a.walls.busy
+    wall_command(mut a, "wall|page|0", "wall|page|0".split("|"))
+    let next = a.walls.turn
+    drop_bare(move a)
+    if was is .Some(s) { mac.save_text("wallpaperFilter", s) } else { mac.drop_key("wallpaperFilter") }
+    assert !busy
+    assert next == turn + 1
+} }
