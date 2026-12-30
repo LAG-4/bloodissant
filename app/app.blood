@@ -235,17 +235,31 @@ fn stop_input(move w: Option<mac.Input>) needs { mac.Mac } {
     if move w is .Some(i) { mac.input_stop(move i) }
 }
 
+/// Registers one shortcut, or says who has it. macOS gives the same keys to an app only once.
+fn take_keys(mut a: App, mut mine: Vec<(core.shortcut.Shortcut, str)>, s: core.shortcut.Shortcut, id: u32, title: str) needs { mac.Mac } {
+    for (keys, who) in mine { if keys == s {
+        a.note = "${s.title()} is already used by “$who”"
+        return
+    } }
+    let k = mac.hotkey(s, id)
+    if !k.ok() {
+        a.note = "Another app already uses ${s.title()}"
+        return
+    }
+    a.keys.push(k)
+    mine.push((s, title.clone()))
+}
 /// Registers the shortcuts that are on. One that another app holds is mentioned in the menu.
 fn sync_keys(mut a: App) needs { mac.Mac } {
     for k in a.keys { mac.hotkey_drop(k) }
     a.keys = []
     let id: u32 = 0
+    let mine: Vec<(core.shortcut.Shortcut, str)> = []
     for h in core.shortcut.hotkeys() {
         // The history's shortcut starts on, but means nothing while the history is off.
         if core.settings.on(h.on) && (h.command != "history" || core.settings.on(HISTORY_ON)) && (h.command != "shelf" || shelf_on()) {
             let s = core.settings.hotkey(h)
-            let k = mac.hotkey(s, id)
-            if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+            take_keys(mut a, mut mine, s, id, h.title)
         }
         id += 1
     }
@@ -253,8 +267,7 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
         id = LAYOUT_KEYS
         for l in core.layout.actions() {
             if core.settings.layout_key(l) is .Some(s) {
-                let k = mac.hotkey(s, id)
-                if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+                take_keys(mut a, mut mine, s, id, l.title)
             }
             id += 1
         }
@@ -264,8 +277,7 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
         id = DIAL_KEYS
         for w in a.dial.wheels {
             if core.shortcut.parse(w.shortcut) is .Some(s) {
-                let k = mac.hotkey(s, id)
-                if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+                take_keys(mut a, mut mine, s, id, w.title())
             }
             id += 1
         }

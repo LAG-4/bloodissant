@@ -154,3 +154,16 @@ test "a selected row stays selected when others come in late" { provide { mac.Ma
     assert moved == 2
     assert top == 0
 } }
+test "the same keys twice name the feature that has them" { provide { mac.Mac, Hooks } {
+    let s = core.shortcut.Shortcut { code: 105, control: true, option: true, shift: true, command: true }
+    let a = bare()
+    let mine: Vec<(core.shortcut.Shortcut, str)> = []
+    take_keys(mut a, mut mine, s, 1, "Pick a color")
+    take_keys(mut a, mut mine, s, 2, "Camera")
+    let note = a.note.clone()
+    let n = a.keys.len()
+    for k in a.keys { mac.hotkey_drop(k) }
+    drop_bare(move a)
+    assert n == 1
+    assert note == "${s.title()} is already used by “Pick a color”"
+} }
