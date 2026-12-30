@@ -1,0 +1,27 @@
+namespace app
+
+/// The app without any window.
+fn bare() -> App needs { mac.Mac } { App { menu: mac.NIL, item: mac.NIL, target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), turn: new_turn(), marks: mac.number_marks() } }
+fn drop_bare(move a: App) needs { mac.Mac } {
+    let App { input, .. } = move a
+    stop_input(move input)
+}
+
+test "a copy made while the list of copies is open doesn't change what is chosen" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.history = ["first", "second", "third"]
+    a.picking = "clips"
+    a.offers = clips(a, "")
+    a.picked = 1
+    remember(mut a, "new", true)
+    let after_new = (a.offers[0].title.clone(), a.history[clip_at(a.offers[a.picked])].clone())
+    // One that was there already moves to the top.
+    remember(mut a, "third", true)
+    let after_old = (a.offers[0].title.clone(), a.history[clip_at(a.offers[a.picked])].clone())
+    remember(mut a, "second", true)
+    let itself = a.history[clip_at(a.offers[a.picked])].clone()
+    drop_bare(move a)
+    assert after_new == ("new", "second")
+    assert after_old == ("third", "second")
+    assert itself == "second"
+} }

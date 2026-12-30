@@ -291,6 +291,6 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
         let n = result.split("|")[1].clone()
         a.copies = std.num.parse_i64(n) ?? a.copies
         a.cleaning = false
-        if core.settings.on(HISTORY_ON) { core.history.add(mut a.history, result[8 + n.len()..result.len()].clone(), core.settings.history_limit()) }
+        if core.settings.on(HISTORY_ON) { remember(mut a, result[8 + n.len()..result.len()].clone(), a.picker.shown() && a.picking == "clips") }
     }
 }
