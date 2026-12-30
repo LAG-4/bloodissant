@@ -165,3 +165,8 @@ test "function keys and the keypad have names" {
     assert core.shortcut.Shortcut { code: 111, option: true }.title() == "⌥F12"
     assert core.shortcut.Shortcut { code: 82, option: true }.title() == "⌥0"
 }
+layer Lower: core.search.Folding { fn fold(s: str) -> str { std.text.lower(s) } }
+test "any blank parts a link's name from what follows" { provide { Lower } {
+    for gap in [" ", "\t", "\u{3000}", "\u{A0}"] { assert core.quick.rest("wiki${gap}blood  type", "Wiki") == .Some("blood type") }
+    assert core.quick.rest("wiki\u{3000}", "Wiki") == .None
+} }

@@ -11,8 +11,7 @@ pub fn write(list: Vec<Quick>) -> str { std.json.encode(list) }
 pub fn rest(typed: str, name: str) -> Option<str> needs { core.search.Folding } {
     let n = core.search.normal(name)
     if n == "" || !core.search.normal(typed).starts_with("$n ") { return .None }
-    let words: Vec<str> = []
-    for w in std.text.replace(typed, "\t", " ").split(" ") { if w != "" { words.push(w.clone()) } }
+    let words = core.search.words(typed)
     let k = n.split(" ").len()
     if words.len() <= k { return .None }
     let out = ""
