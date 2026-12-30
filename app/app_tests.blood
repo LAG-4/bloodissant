@@ -73,9 +73,9 @@ test "a new file's name may have bars in it" { provide { mac.Mac, Hooks } {
 } }
 test "files with bars in their names stay whole on their way" { provide { mac.Mac, Hooks } {
     let paths: Vec<str> = ["/x/Report | 2026.pdf", "/x/b \"c\".txt"]
-    assert unpacked(joined_from("move|${packed(paths)}".split("|"), 1)) == paths
+    assert unpacked(joined_from("move|0|${packed(paths)}".split("|"), 2)) == paths
     let a = bare()
-    let _ = finder_done(mut a, "moved|0|0|${packed(paths)}")
+    let _ = finder_done(mut a, "moved|0|0|0|${packed(paths)}")
     let left = a.cut.clone()
     drop_bare(move a)
     assert left == paths
@@ -245,4 +245,17 @@ test "looking at the last recording leaves the countdown alone" { provide { mac.
     drop_bare(move a)
     assert shown && converted
     assert !left
+} }
+test "an older move that ends leaves a newer cut alone" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.cut = ["/new.txt"]
+    a.cut_turn = 2
+    a.moving = true
+    let _ = finder_done(mut a, "moved|1|1|0|[\"/old.txt\"]")
+    let after_old = (a.cut.clone(), a.moving)
+    let _ = finder_done(mut a, "moved|2|0|0|[\"/new.txt\"]")
+    let after_new = (a.cut.clone(), a.moving)
+    drop_bare(move a)
+    assert after_old == (["/new.txt"], true)
+    assert after_new == (["/new.txt"], false)
 } }

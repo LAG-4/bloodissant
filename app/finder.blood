@@ -68,10 +68,10 @@ fn finder_work(f: Vec<str>) -> Option<str> needs { mac.Mac } {
             }
         }
         "move" => {
-            let paths = unpacked(joined_from(f, 1))
-            let to = if mac.finder_folder() is .Some(t) { t } else { return .Some("moved|0|${paths.len()}|[]") }
+            let paths = unpacked(joined_from(f, 2))
+            let to = if mac.finder_folder() is .Some(t) { t } else { return .Some("moved|${f[1]}|0|${paths.len()}|[]") }
             let m = mac.move_files(paths, to)
-            .Some("moved|${m.done}|${m.failed}|${packed(m.left)}")
+            .Some("moved|${f[1]}|${m.done}|${m.failed}|${packed(m.left)}")
         }
         "picture" => {
             let saved = mac.paste_picture()
@@ -134,13 +134,15 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
             a.cut = unpacked(joined_from(f, 1))
             if a.cut.is_empty() { return true }
             a.cut_count = mac.copy_files(a.cut)
+            a.cut_turn += 1
+            a.moving = false
             tell(mut a, "${items(a.cut.len().to_i64())} ready to move")
         }
         "paste-files" => {
             if !a.cut.is_empty() && mac.copies(mac.clipboard()) == a.cut_count {
                 if a.moving { return true }
                 a.moving = true
-                send(a, "move|${packed(a.cut)}")
+                send(a, "move|${a.cut_turn}|${packed(a.cut)}")
                 return true
             }
             // Something else was copied since.
@@ -148,10 +150,14 @@ fn finder_done(mut a: App, result: str) -> bool needs { mac.Mac } {
             send(a, if core.settings.on("finderPasteImageAsFile") { "picture|${f[1]}|${f[2]}|${f[3]}" } else { "key|${f[1]}|${f[2]}|${f[3]}" })
         }
         "moved" => {
-            a.moving = false
-            a.cut = unpacked(joined_from(f, 3))
-            let bad = number(f[2])
-            if number(f[1]) + bad > 0 { tell(mut a, if bad == 0 { "${items(number(f[1]))} moved" } else { "${items(number(f[1]))} moved, $bad could not be" }) }
+            // Other files may have been cut since.
+            if number(f[1]) == a.cut_turn {
+                a.moving = false
+                a.cut = unpacked(joined_from(f, 4))
+            }
+            let done = number(f[2])
+            let bad = number(f[3])
+            if done + bad > 0 { tell(mut a, if bad == 0 { "${items(done)} moved" } else { "${items(done)} moved, $bad could not be" }) }
         }
         "ordered" => {
             a.ordering = false

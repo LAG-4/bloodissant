@@ -92,6 +92,8 @@ linear struct App {
     cut: Vec<str> = []
     cut_count: i64 = 0
     moving: bool = false
+    /// Which cut this is, so that an older move that ends leaves it alone.
+    cut_turn: i64 = 0
     /// The click on the Dock being followed: what it will do, and whether the button is up.
     dock_turn: i64 = 0
     /// What quits apps without windows, while that is on.
