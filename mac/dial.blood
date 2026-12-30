@@ -1,0 +1,515 @@
+/// The radial menu on screen: a glass disc with a button for each action, a highlight that sweeps round to the slice under the
+/// pointer, and a middle that names it. Keys and clicks on it arrive as `dial|…`.
+namespace mac
+
+pub extern service Dials {
+    @c_symbol("bl_dial") fn touched() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>;
+    fn path() -> Obj = "CGPathCreateMutable";
+    fn arc(p: Obj, m: u64, x: f64, y: f64, r: f64, from: f64, to: f64, back: bool) -> () = "CGPathAddArc";
+    fn close(p: Obj) -> () = "CGPathCloseSubpath";
+    fn round(x: f64, y: f64, w: f64, h: f64, m: u64) -> Obj = "CGPathCreateWithEllipseInRect";
+    fn now() -> f64 = "CACurrentMediaTime";
+    fn spot(r: Obj, s: Sel, x: f64, y: f64) -> () = "objc_msgSend";
+    fn beep() -> () = "NSBeep";
+    fn other(r: Obj, s: Sel, kind: u64, x: f64, y: f64, flags: u64, at: f64, window: i64, context: Obj, sub: i64, a: i64, b: i64) -> Obj = "objc_msgSend";
+}
+
+/// macOS's reading of a link. NSURL also takes nothing at all, a first part with a colon that is no scheme, and a space in the
+/// host, none of which can be opened.
+pub layer WebLinks: core.radial.Web needs { Rt } {
+    fn host(url: str) -> Option<str> {
+        let u = link_url(url)
+        let h = if u.ok() { Rt.o(u, Rt.sel(c"host")) } else { NIL }
+        if h.ok() { .Some(text(h)) } else { .None }
+    }
+    fn opens(url: str) -> bool { link_url(url).ok() }
+}
+fn link_url(s: str) -> Obj needs { Rt } {
+    if s == "" { return NIL }
+    let u = Rt.o_o(Rt.cls(c"NSURL"), Rt.sel(c"URLWithString:"), ns(s))
+    if !u.ok() || text(Rt.o(u, Rt.sel(c"host"))).contains(" ") { return NIL }
+    if Rt.o(u, Rt.sel(c"scheme")).ok() { return u }
+    for k in 0..s.len() { match s.byte(k) {
+        58 => { return NIL }
+        47 | 63 | 35 | 64 => { return u }
+        _ => {}
+    } }
+    u
+}
+
+/// What a button shows: its name, and a picture from Base64, a file's icon or a symbol, in that order.
+pub struct Blade { pub name: str, pub symbol: str = "", pub path: str = "", pub icon: str = "", pub image: Obj = NIL }
+@derive(Copy)
+struct Chip { layer: Obj, plain: Obj, lit: Obj, view: Obj }
+pub struct Dial {
+    pub window: Obj = NIL
+    root: Obj = NIL
+    disc: Obj = NIL
+    art: Obj = NIL
+    ring: Obj = NIL
+    wedge: Obj = NIL
+    hub: Obj = NIL
+    watch: Obj = NIL
+    chips: Vec<Chip> = []
+    names: Vec<str> = []
+    at: Option<u64> = .None
+    angle: f64 = 0.0
+    tint: str = "accent"
+    dark: bool = true
+    /// Dark or light whatever the screen is, for pictures.
+    pub look: Option<bool> = .None
+    /// Where the way back leads, on a wheel inside another.
+    back: Option<str> = .None
+}
+const HALF: f64 = 200.0
+
+pub fn calm() -> bool needs { Rt } { Rt.b(workspace(), Rt.sel(c"accessibilityDisplayShouldReduceMotion")) }
+pub fn flags_now() -> u64 needs { Hand } { Hand.held(0) }
+/// Whether the super key is down, as the keyboard says.
+pub fn super_down() -> bool needs { Keys } { Keys.down(1, core.hyper.F18_CODE.to_u16()) }
+
+fn dial_view() -> Obj needs { Rt, Draw, Dials } {
+    let c = Rt.cls(c"BLDial")
+    if c.ok() { return c }
+    c = Rt.alloc_class(Rt.cls(c"NSView"), c"BLDial", 0)
+    for m in [c"mouseDown:", c"rightMouseDown:", c"otherMouseDown:", c"keyDown:"] { let _ = Rt.add_method(c, Rt.sel(m), Dials.touched(), c"v@:@") }
+    let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstResponder"), Draw.flipped(), c"c@:")
+    let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstMouse:"), Draw.flipped(), c"c@:@")
+    Rt.register_class(c)
+    c
+}
+@c_fn("bl_dial")
+pub fn dial_touched(this: Obj, cmd: Sel, e: Obj) {
+    provide { Rt } {
+        let to = Obj { raw: Rt.attached(this, Rt.sel(c"bl-to")) }
+        match selector(cmd) {
+            "mouseDown:" => Rt.v_o(to, Rt.sel(c"command:"), ns("dial|click"))
+            "keyDown:" => {
+                let s = text(Rt.o(e, Rt.sel(c"charactersIgnoringModifiers")))
+                let c: u8 = if s == "" { 0 } else { s.byte(0) }
+                Rt.v_o(to, Rt.sel(c"command:"), ns("dial|key|${Rt.i32(e, Rt.sel(c"keyCode")) & 0xFFFF}|${if c >= 49 && c <= 57 { "${c - 48}" } else { "0" }}"))
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Changes a layer without the animation Core Animation would add.
+fn at_once(on: bool) needs { Rt } {
+    if on {
+        Rt.v(Rt.cls(c"CATransaction"), Rt.sel(c"begin"))
+        Rt.v_b(Rt.cls(c"CATransaction"), Rt.sel(c"setDisableActions:"), true)
+    } else { Rt.v(Rt.cls(c"CATransaction"), Rt.sel(c"commit")) }
+}
+fn decimal(n: f64) -> Obj needs { Rt } { Rt.o_f(Rt.cls(c"NSNumber"), Rt.sel(c"numberWithDouble:"), n) }
+fn paint(name: str) -> Obj needs { Rt } { Rt.o(color(name), Rt.sel(c"CGColor")) }
+fn faded(name: str, alpha: f64) -> Obj needs { Rt } { Rt.o(Rt.o_f(color(name), Rt.sel(c"colorWithAlphaComponent:"), alpha), Rt.sel(c"CGColor")) }
+/// Numbers Core Animation keeps as 32 bits.
+fn strength(l: Obj, key: str, v: f64) needs { Rt } { Rt.v_oo(l, Rt.sel(c"setValue:forKey:"), decimal(v), ns(key)) }
+/// How something moves: a spring by its response and damping, or a plain curve when the response is 0.
+@derive(Copy)
+struct Move { spring: f64 = 0.0, damp: f64 = 1.0, seconds: f64 = 0.12, wait: f64 = 0.0, ease_in: bool = false }
+/// Takes one number of a layer to a new value from wherever it is right now.
+fn go(l: Obj, key: str, from: Option<f64>, to: f64, m: Move, moves: bool) needs { Rt, Dials } {
+    let shown = Rt.o(l, Rt.sel(c"presentationLayer"))
+    let start = if from is .Some(f) { decimal(f) } else { Rt.o_o(if shown.ok() { shown } else { l }, Rt.sel(c"valueForKeyPath:"), ns(key)) }
+    at_once(true)
+    Rt.v_oo(l, Rt.sel(c"setValue:forKeyPath:"), decimal(to), ns(key))
+    at_once(false)
+    if !moves {
+        Rt.v_o(l, Rt.sel(c"removeAnimationForKey:"), ns(key))
+        return
+    }
+    let a = Rt.o_o(Rt.cls(if m.spring > 0.0 { c"CASpringAnimation" } else { c"CABasicAnimation" }), Rt.sel(c"animationWithKeyPath:"), ns(key))
+    if m.spring > 0.0 {
+        let w = 6.283185307179586 / m.spring
+        Rt.v_f(a, Rt.sel(c"setMass:"), 1.0)
+        Rt.v_f(a, Rt.sel(c"setStiffness:"), w * w)
+        Rt.v_f(a, Rt.sel(c"setDamping:"), 2.0 * m.damp * w)
+        Rt.v_f(a, Rt.sel(c"setDuration:"), Rt.f(a, Rt.sel(c"settlingDuration")))
+    } else {
+        Rt.v_f(a, Rt.sel(c"setDuration:"), m.seconds)
+        Rt.v_o(a, Rt.sel(c"setTimingFunction:"), Rt.o_o(Rt.cls(c"CAMediaTimingFunction"), Rt.sel(c"functionWithName:"), ns(if m.ease_in { "easeIn" } else { "easeOut" })))
+    }
+    Rt.v_o(a, Rt.sel(c"setFromValue:"), start)
+    Rt.v_o(a, Rt.sel(c"setToValue:"), decimal(to))
+    if m.wait > 0.0 {
+        Rt.v_f(a, Rt.sel(c"setBeginTime:"), Dials.now() + m.wait)
+        Rt.v_o(a, Rt.sel(c"setFillMode:"), ns("backwards"))
+    }
+    Rt.v_oo(l, Rt.sel(c"addAnimation:forKey:"), a, ns(key))
+}
+
+fn layer(kind: std.ffi.CStr, parent: Obj, x: f64, y: f64, w: f64, h: f64) -> Obj needs { Rt, Draw } {
+    let l = Rt.o(Rt.cls(kind), Rt.sel(c"layer"))
+    Draw.frame(l, Rt.sel(c"setFrame:"), x, y, w, h)
+    Rt.v_f(l, Rt.sel(c"setContentsScale:"), 2.0)
+    if parent.ok() { Rt.v_o(parent, Rt.sel(c"addSublayer:"), l) }
+    l
+}
+fn circle(parent: Obj, side: f64, middle: f64, fill: str) -> Obj needs { Rt, Draw } {
+    let l = layer(c"CALayer", parent, middle - side / 2.0, middle - side / 2.0, side, side)
+    Rt.v_f(l, Rt.sel(c"setCornerRadius:"), side / 2.0)
+    if fill != "" { Rt.v_o(l, Rt.sel(c"setBackgroundColor:"), paint(fill)) }
+    l
+}
+fn picture_layer(parent: Obj, image: Obj, side: f64) -> Obj needs { Rt, Draw, Win } {
+    let middle = core.radial.CHIP / 2.0
+    let z = Win.size(image, Rt.sel(c"size"))
+    let k = if side > 0.0 && z.x > 0.0 && z.y > 0.0 { std.f64.min(side / z.x, side / z.y) } else { 1.0 }
+    let l = layer(c"CALayer", parent, middle - z.x * k / 2.0, middle - z.y * k / 2.0, z.x * k, z.y * k)
+    Rt.v_o(l, Rt.sel(c"setContents:"), Rt.o_f(image, Rt.sel(c"layerContentsForContentsScale:"), 2.0))
+    l
+}
+fn symbol_picture(name: str, size: f64, tint: str) -> Obj needs { Rt, Draw } {
+    let look = Rt.o_o(Draw.font(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPointSize:weight:scale:"), size, 0.3, 2), Rt.sel(c"configurationByApplyingConfiguration:"), Rt.o_o(Rt.cls(c"NSImageSymbolConfiguration"), Rt.sel(c"configurationWithPaletteColors:"), array([color(tint)])))
+    let i = Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(name), NIL)
+    if i.ok() { Rt.o_o(i, Rt.sel(c"imageWithSymbolConfiguration:"), look) } else if name == "circle.dashed" { NIL } else { symbol_picture("circle.dashed", size, tint) }
+}
+/// A picture kept as Base64, nil when it isn't one.
+pub fn small_picture(s: str) -> Obj needs { Rt } {
+    if s == "" { return NIL }
+    let d = Rt.o(Rt.o_oi(alloc(Rt.cls(c"NSData")), Rt.sel(c"initWithBase64EncodedString:options:"), ns(s), 0), Rt.sel(c"autorelease"))
+    if !d.ok() { return NIL }
+    Rt.o(Rt.o_o(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithData:"), d), Rt.sel(c"autorelease"))
+}
+pub fn full_path(s: str) -> str needs { Rt } { text(Rt.o(ns(s), Rt.sel(c"stringByExpandingTildeInPath"))) }
+/// The name the Finder shows for a file.
+pub fn shown_name(path: str) -> str needs { Rt } { text(Rt.o_o(files(), Rt.sel(c"displayNameAtPath:"), ns(full_path(path)))) }
+/// The picture a button has, nil when only its symbol stands for it.
+fn Blade.picture(b: Blade) -> Obj needs { Rt } {
+    if b.image.ok() { return b.image }
+    let own = small_picture(b.icon)
+    if own.ok() { return own }
+    if b.path != "" { Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), ns(full_path(b.path))) } else { NIL }
+}
+
+fn Dial.make(mut d: Dial, target: Obj) needs { Rt, Draw, Win, Dials } {
+    let w = Win.panel(alloc(panel_class()), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, HALF * 2.0, HALF * 2.0, 128, 2, false)
+    for (s, on) in [(c"setOpaque:", false), (c"setHidesOnDeactivate:", false), (c"setReleasedWhenClosed:", false), (c"setHasShadow:", false), (c"setAcceptsMouseMovedEvents:", true)] { Rt.v_b(w, Rt.sel(s), on) }
+    Rt.v_i(w, Rt.sel(c"setLevel:"), 25)
+    Rt.v_o(w, Rt.sel(c"setBackgroundColor:"), color("clear"))
+    Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 8 | 64 | 256)
+    Rt.v_i(w, Rt.sel(c"setAnimationBehavior:"), 2)
+    Rt.v_o(w, Rt.sel(c"setTitle:"), ns("Radial menu"))
+    let root = Rt.o(Win.framed(alloc(dial_view()), Rt.sel(c"initWithFrame:"), 0.0, 0.0, HALF * 2.0, HALF * 2.0), Rt.sel(c"autorelease"))
+    Rt.v_b(root, Rt.sel(c"setWantsLayer:"), true)
+    Rt.attach(root, Rt.sel(c"bl-to"), target.raw, 0)
+    Rt.v_o(w, Rt.sel(c"setContentView:"), root)
+    d.window = w
+    d.root = root
+    on_app("NSWindowDidResignKeyNotification", target, c"pick-away:")
+}
+/// Draws the disc for the look of the screen right now.
+fn Dial.lay_disc(mut d: Dial) needs { Ev, Rt, Draw, Win, Dials } {
+    for v in [d.disc, d.art, d.hub] { if v.ok() { Rt.v(v, Rt.sel(c"removeFromSuperview")) } }
+    let edge = core.radial.DISC
+    let from = HALF - edge / 2.0
+    let art = Rt.o(Win.framed(alloc(Rt.cls(c"NSView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, HALF * 2.0, HALF * 2.0), Rt.sel(c"autorelease"))
+    let glass = Rt.o(Win.framed(alloc(Rt.cls(c"NSVisualEffectView")), Rt.sel(c"initWithFrame:"), from, from, edge, edge), Rt.sel(c"autorelease"))
+    Rt.v_i(glass, Rt.sel(c"setMaterial:"), 6)
+    Rt.v_i(glass, Rt.sel(c"setState:"), 1)
+    for v in [glass, art] { Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true) }
+    let g = Rt.o(glass, Rt.sel(c"layer"))
+    Rt.v_f(g, Rt.sel(c"setCornerRadius:"), edge / 2.0)
+    Rt.v_b(g, Rt.sel(c"setMasksToBounds:"), true)
+    Rt.v_o(d.root, Rt.sel(c"addSubview:"), glass)
+    Rt.v_o(d.root, Rt.sel(c"addSubview:"), art)
+    d.disc = glass
+    d.art = art
+    let l = Rt.o(art, Rt.sel(c"layer"))
+    // Only outside the disc, or the glass would look dirty.
+    let shade = layer(c"CALayer", l, 0.0, 0.0, HALF * 2.0, HALF * 2.0)
+    let round = Dials.round(from, from, edge, edge, 0)
+    Rt.v_o(shade, Rt.sel(c"setShadowPath:"), round)
+    Rt.v_o(shade, Rt.sel(c"setShadowColor:"), paint("black"))
+    strength(shade, "shadowOpacity", if d.dark { 0.55 } else { 0.22 })
+    Rt.v_f(shade, Rt.sel(c"setShadowRadius:"), 24.0)
+    Draw.size(shade, Rt.sel(c"setShadowOffset:"), 0.0, -8.0)
+    let hole = layer(c"CAShapeLayer", NIL, 0.0, 0.0, HALF * 2.0, HALF * 2.0)
+    let cut = Dials.path()
+    Dials.arc(cut, 0, HALF, HALF, HALF * 1.5, 0.0, 6.2831853, false)
+    Dials.close(cut)
+    Dials.arc(cut, 0, HALF, HALF, edge / 2.0, 0.0, 6.2831853, false)
+    Rt.v_o(hole, Rt.sel(c"setPath:"), cut)
+    Rt.v_o(hole, Rt.sel(c"setFillRule:"), ns("even-odd"))
+    Rt.v_o(shade, Rt.sel(c"setMask:"), hole)
+    // A thin veil evens out what is behind, and the edge catches light at the top.
+    let _ = circle(l, edge, HALF, if d.dark { "#1C1C1E66" } else { "#FFFFFF66" })
+    let rim = circle(l, edge, HALF, "")
+    Rt.v_f(rim, Rt.sel(c"setBorderWidth:"), 0.8)
+    Rt.v_o(rim, Rt.sel(c"setBorderColor:"), paint(if d.dark { "#FFFFFF24" } else { "#0000001A" }))
+    let light = layer(c"CAGradientLayer", l, from, from, edge, edge)
+    Rt.v_o(light, Rt.sel(c"setColors:"), array([paint("#FFFFFF00"), paint(if d.dark { "#FFFFFF66" } else { "#FFFFFFE6" })]))
+    let line = circle(NIL, edge, edge / 2.0, "")
+    Rt.v_f(line, Rt.sel(c"setBorderWidth:"), 1.2)
+    Rt.v_o(line, Rt.sel(c"setBorderColor:"), paint("black"))
+    Rt.v_o(light, Rt.sel(c"setMask:"), line)
+    // The highlight: strongest at the edge, nearly gone at the middle. It turns as a whole.
+    let wedge = layer(c"CAGradientLayer", l, from, from, edge, edge)
+    Rt.v_o(wedge, Rt.sel(c"setType:"), ns("radial"))
+    Dials.spot(wedge, Rt.sel(c"setStartPoint:"), 0.5, 0.5)
+    Dials.spot(wedge, Rt.sel(c"setEndPoint:"), 1.0, 1.0)
+    Rt.v_o(wedge, Rt.sel(c"setLocations:"), array([decimal(core.radial.DEAD * 2.0 / edge), decimal(1.0)]))
+    strength(wedge, "opacity", 0.0)
+    d.wedge = wedge
+    // The middle can be aimed at too: it leads back.
+    let _ = circle(l, core.radial.HUB, HALF, if d.dark { "#FFFFFF13" } else { "#0000000B" })
+    let hub = Rt.o(Win.framed(alloc(flipped_class()), Rt.sel(c"initWithFrame:"), HALF - core.radial.HUB / 2.0, HALF - core.radial.HUB / 2.0, core.radial.HUB, core.radial.HUB), Rt.sel(c"autorelease"))
+    Rt.v_b(hub, Rt.sel(c"setWantsLayer:"), true)
+    Rt.v_o(d.root, Rt.sel(c"addSubview:"), hub)
+    d.hub = hub
+    d.ring = NIL
+    Ev.release(round)
+    Ev.release(cut)
+}
+fn Dial.tinted(d: Dial) -> str { core.radial.shade(d.tint, d.dark) }
+/// Puts a set of buttons on the disc. They fly out of the middle one after another.
+fn Dial.lay_ring(mut d: Dial, all: Vec<Blade>, moves: bool) needs { Ev, Rt, Draw, Win, Dials } {
+    let l = Rt.o(d.art, Rt.sel(c"layer"))
+    if d.ring.ok() { Rt.v(d.ring, Rt.sel(c"removeFromSuperlayer")) }
+    for c in d.chips { Rt.v(c.view, Rt.sel(c"removeFromSuperview")) }
+    d.chips = []
+    d.names = []
+    d.at = .None
+    let ring = layer(c"CALayer", l, 0.0, 0.0, HALF * 2.0, HALF * 2.0)
+    d.ring = ring
+    let n = all.len()
+    let edge = core.radial.DISC / 2.0
+    // A hairline between slices, so the whole slice reads as the target.
+    if n > 1 { for k in 0..n {
+        let a = 6.283185307179586 * (k.to_f64() + 0.5) / n.to_f64()
+        let long = edge - core.radial.DEAD - 14.0
+        let g = layer(c"CALayer", ring, HALF - 0.5, HALF - long / 2.0, 1.0, long)
+        let r = core.radial.DEAD + long / 2.0 + 7.0
+        Dials.spot(g, Rt.sel(c"setPosition:"), HALF + r * std.f64.sin(a), HALF + r * std.f64.cos(a))
+        Rt.v_o(g, Rt.sel(c"setBackgroundColor:"), paint(if d.dark { "#FFFFFF17" } else { "#00000012" }))
+        Rt.v_oo(g, Rt.sel(c"setValue:forKeyPath:"), decimal(-a), ns("transform.rotation.z"))
+    } }
+    let turn = if n == 0 { 1.0 } else { 6.283185307179586 / n.to_f64() }
+    let shape = layer(c"CAShapeLayer", NIL, 0.0, 0.0, edge * 2.0, edge * 2.0)
+    let p = Dials.path()
+    let top = 1.5707963267948966
+    Dials.arc(p, 0, edge, edge, core.radial.DEAD, top + turn / 2.0, top - turn / 2.0, true)
+    Dials.arc(p, 0, edge, edge, edge - 4.0, top - turn / 2.0, top + turn / 2.0, false)
+    Dials.close(p)
+    Rt.v_o(shape, Rt.sel(c"setPath:"), p)
+    Ev.release(p)
+    at_once(true)
+    Rt.v_o(d.wedge, Rt.sel(c"setMask:"), shape)
+    Rt.v_o(d.wedge, Rt.sel(c"setColors:"), array([faded(d.tinted(), if d.dark { 0.08 } else { 0.05 }), faded(d.tinted(), if d.dark { 0.30 } else { 0.20 })]))
+    strength(d.wedge, "opacity", 0.0)
+    at_once(false)
+    for k in 0..n {
+        let b = all[k].clone()
+        d.names.push(b.name.clone())
+        let (dx, dy) = core.radial.spot(k, n)
+        let side = core.radial.CHIP
+        let chip = layer(c"CALayer", ring, HALF + dx * core.radial.RING - side / 2.0, HALF + dy * core.radial.RING - side / 2.0, side, side)
+        let made = Chip { layer: chip, plain: NIL, lit: NIL, view: NIL }
+        dress(chip, "", d.dark)
+        let i = b.picture()
+        if i.ok() { made.plain = picture_layer(chip, i, 34.0) } else {
+            made.plain = picture_layer(chip, symbol_picture(b.symbol, 20.0, if d.dark { "#FFFFFFD9" } else { "#000000D9" }), 0.0)
+            made.lit = picture_layer(chip, symbol_picture(b.symbol, 20.0, "white"), 0.0)
+            Rt.v_b(made.lit, Rt.sel(c"setHidden:"), true)
+        }
+        // Something for VoiceOver to read.
+        let v = Rt.o(Win.framed(alloc(Rt.cls(c"NSView")), Rt.sel(c"initWithFrame:"), HALF + dx * core.radial.RING - side / 2.0, HALF + dy * core.radial.RING - side / 2.0, side, side), Rt.sel(c"autorelease"))
+        Rt.v_b(v, Rt.sel(c"setAccessibilityElement:"), true)
+        Rt.v_o(v, Rt.sel(c"setAccessibilityRole:"), ns("AXButton"))
+        Rt.v_o(v, Rt.sel(c"setAccessibilityLabel:"), ns(b.name))
+        Rt.v_o(d.root, Rt.sel(c"addSubview:"), v)
+        made.view = v
+        d.chips.push(made)
+        if moves { d.throw_chip(k, n, true) }
+    }
+    d.name_middle(false)
+}
+/// One button on its way out of the middle, or back into it.
+fn Dial.throw_chip(d: Dial, k: u64, n: u64, out: bool) needs { Rt, Dials } {
+    let c = d.chips[k].layer
+    let (dx, dy) = core.radial.spot(k, n)
+    let wait = if n > 1 { 0.17 * k.to_f64() / (n - 1).to_f64() } else { 0.0 }
+    let m = if out { Move { spring: 0.36, damp: 0.75, wait } } else { Move { seconds: 0.1, wait: wait * 0.25, ease_in: true } }
+    let near = core.radial.DEAD * 0.2
+    let far = core.radial.RING
+    let (a, b) = if out { (near, far) } else { (far, near) }
+    go(c, "position.x", if out { .Some(HALF + dx * a) } else { .None }, HALF + dx * b, m, true)
+    go(c, "position.y", if out { .Some(HALF + dy * a) } else { .None }, HALF + dy * b, m, true)
+    go(c, "transform.scale", if out { .Some(0.35) } else { .None }, if out { 1.0 } else { 0.35 }, m, true)
+    go(c, "opacity", if out { .Some(0.0) } else { .None }, if out { 1.0 } else { 0.0 }, if out { Move { seconds: 0.16, wait } } else { m }, true)
+}
+/// The look of a button: raised glass, or filled with the wheel's color.
+fn dress(l: Obj, tint: str, dark: bool) needs { Rt, Draw } {
+    Rt.v_f(l, Rt.sel(c"setCornerRadius:"), core.radial.CHIP / 2.0)
+    let on = tint != ""
+    Rt.v_o(l, Rt.sel(c"setBackgroundColor:"), paint(if on { tint } else if dark { "#5A5A5EB3" } else { "#FFFFFFE6" }))
+    Rt.v_f(l, Rt.sel(c"setBorderWidth:"), if on { 0.0 } else { 0.8 })
+    Rt.v_o(l, Rt.sel(c"setBorderColor:"), paint(if dark { "#FFFFFF1F" } else { "#00000014" }))
+    Rt.v_o(l, Rt.sel(c"setShadowColor:"), paint(if on { tint } else { "black" }))
+    strength(l, "shadowOpacity", if on { 0.45 } else if dark { 0.35 } else { 0.16 })
+    Rt.v_f(l, Rt.sel(c"setShadowRadius:"), if on { 13.0 } else { 5.0 })
+    Draw.size(l, Rt.sel(c"setShadowOffset:"), 0.0, if on { -4.0 } else { -2.0 })
+}
+
+/// Shows a wheel around a point of the screen, ready for keys. `back` names where the middle leads.
+pub fn Dial.open(mut d: Dial, target: Obj, all: Vec<Blade>, tint: str, x: f64, y: f64) needs { Ev, Rt, Draw, Win, Dl, Dials, Tool } {
+    if !d.window.ok() { d.make(target) }
+    let moves = !calm()
+    d.dark = d.look ?? (dark() ?? true)
+    Rt.v_o(d.window, Rt.sel(c"setAppearance:"), Rt.o_o(Rt.cls(c"NSAppearance"), Rt.sel(c"appearanceNamed:"), ns(if d.dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })))
+    d.tint = tint.clone()
+    d.back = .None
+    d.lay_disc()
+    d.lay_ring(all, moves)
+    Win.v_rect(d.window, Rt.sel(c"setFrame:display:"), x - HALF, y - HALF, HALF * 2.0, HALF * 2.0, true)
+    Rt.v_b(d.window, Rt.sel(c"setIgnoresMouseEvents:"), false)
+    let l = Rt.o(d.root, Rt.sel(c"layer"))
+    at_once(true)
+    Dials.spot(l, Rt.sel(c"setAnchorPoint:"), 0.5, 0.5)
+    Dials.spot(l, Rt.sel(c"setPosition:"), HALF, HALF)
+    at_once(false)
+    if moves { go(l, "transform.scale", .Some(0.9), 1.0, Move { spring: 0.27, damp: 0.86 }, true) }
+    d.fade(if moves { 0.0 } else { 1.0 }, 1.0, if moves { 0.18 } else { 0.0 })
+    Rt.v(d.window, Rt.sel(c"orderFrontRegardless"))
+    Rt.v(d.window, Rt.sel(c"makeKeyWindow"))
+    let _ = Rt.b_o(d.window, Rt.sel(c"makeFirstResponder:"), d.root)
+    if !d.watch.ok() { d.watch = Rt.o(Rt.o_io(Rt.cls(c"NSEvent"), Rt.sel(c"addGlobalMonitorForEventsMatchingMask:handler:"), 2 | 8 | 1 << 25, Tool.block(target, Rt.sel(c"outside:"))), Rt.sel(c"retain")) }
+}
+fn Dial.fade(d: Dial, from: f64, to: f64, seconds: f64) needs { Rt } {
+    Rt.v_f(d.window, Rt.sel(c"setAlphaValue:"), from)
+    if seconds <= 0.0 {
+        Rt.v_f(d.window, Rt.sel(c"setAlphaValue:"), to)
+        return
+    }
+    Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"beginGrouping"))
+    Rt.v_f(Rt.o(Rt.cls(c"NSAnimationContext"), Rt.sel(c"currentContext")), Rt.sel(c"setDuration:"), seconds)
+    Rt.v_f(Rt.o(d.window, Rt.sel(c"animator")), Rt.sel(c"setAlphaValue:"), to)
+    Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"endGrouping"))
+}
+/// Another set of buttons on the same disc.
+pub fn Dial.fill(mut d: Dial, all: Vec<Blade>, back: Option<str>) needs { Ev, Rt, Draw, Win, Dials } {
+    d.back = back.clone()
+    d.lay_ring(all, !calm())
+}
+/// Changes one button after it was shown.
+pub fn Dial.change(mut d: Dial, k: u64, b: Blade) needs { Rt, Draw, Win, Dials } {
+    if k >= d.chips.len() { return }
+    d.names[k] = b.name.clone()
+    let c = d.chips[k]
+    Rt.v_o(c.view, Rt.sel(c"setAccessibilityLabel:"), ns(b.name))
+    let i = b.picture()
+    if i.ok() {
+        for l in [c.plain, c.lit] { if l.ok() { Rt.v(l, Rt.sel(c"removeFromSuperlayer")) } }
+        d.chips[k].plain = picture_layer(c.layer, i, 34.0)
+        d.chips[k].lit = NIL
+    }
+    if d.at == .Some(k) { d.name_middle(true) }
+}
+/// Moves the highlight to a slice, or away.
+pub fn Dial.choose(mut d: Dial, at_: Option<u64>) needs { Rt, Draw, Win, Dials } {
+    if d.at == at_ { return }
+    let moves = !calm()
+    let was = d.at
+    d.at = at_
+    for (which, on) in [(was, false), (at_, true)] { if which is .Some(k) { if k < d.chips.len() {
+        let c = d.chips[k]
+        dress(c.layer, if on { d.tinted() } else { "" }, d.dark)
+        if c.lit.ok() {
+            Rt.v_b(c.lit, Rt.sel(c"setHidden:"), !on)
+            Rt.v_b(c.plain, Rt.sel(c"setHidden:"), on)
+        }
+        if moves { go(c.layer, "transform.scale", .None, if on { 1.14 } else { 1.0 }, Move { spring: 0.24, damp: 0.72 }, true) }
+    } } }
+    if at_ is .Some(k) {
+        let to = 6.283185307179586 * k.to_f64() / d.chips.len().to_f64()
+        // Appears where it is first needed, then goes the short way round.
+        let slides = was.is_some()
+        d.angle = if slides { core.radial.sweep(d.angle, to) } else { to }
+        go(d.wedge, "transform.rotation.z", .None, -d.angle, Move { spring: 0.2, damp: 0.86 }, moves && slides)
+    }
+    if was.is_some() != at_.is_some() { go(d.wedge, "opacity", .None, if at_.is_some() { 1.0 } else { 0.0 }, Move {}, moves) }
+    d.name_middle(moves)
+}
+/// What the middle says: the slice, the way back, or the app's own mark.
+fn Dial.name_middle(d: Dial, moves: bool) needs { Rt, Draw, Win } {
+    let old = Rt.o(Rt.o(d.hub, Rt.sel(c"subviews")), Rt.sel(c"copy"))
+    for i in 0..count(old) { Rt.v(at(old, i), Rt.sel(c"removeFromSuperview")) }
+    Rt.v(old, Rt.sel(c"release"))
+    if moves {
+        let t = Rt.o(Rt.cls(c"CATransition"), Rt.sel(c"animation"))
+        Rt.v_f(t, Rt.sel(c"setDuration:"), 0.14)
+        Rt.v_oo(Rt.o(d.hub, Rt.sel(c"layer")), Rt.sel(c"addAnimation:forKey:"), t, ns("face"))
+    }
+    let side = core.radial.HUB
+    let p = Page { view: d.hub, w: side, target: NIL }
+    if d.at is .Some(k) { if k < d.names.len() {
+        middle_words(p, d.names[k], 11.0, true, "", 3, 0.0, side)
+        return
+    } }
+    if d.back is .Some(b) {
+        place(p, sign_view("chevron.backward", 12.0, "dim"), 0.0, 15.0, side, 16.0)
+        middle_words(p, if b == "" { "More" } else { b }, 9.0, false, "dim", 2, 32.0, side - 38.0)
+        return
+    }
+    place(p, sign_view("drop.fill", 26.0, ""), 0.0, 0.0, side, side)
+}
+/// Words centered in the middle, on as many lines as fit.
+fn middle_words(p: Page, s: str, size: f64, bold: bool, tint: str, lines: i64, y: f64, h: f64) needs { Rt, Draw, Win } {
+    let w = p.w - 12.0
+    // Smaller letters before a word is broken in two.
+    let fits = size
+    for word in s.replace("\n", " ").split(" ") { while fits > size * 0.7 && label_width(label(word, fits, bold, "")) > w { fits -= 0.5 } }
+    let l = middled(s, fits, bold, tint)
+    Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 0)
+    Rt.v_i(l, Rt.sel(c"setMaximumNumberOfLines:"), lines)
+    Rt.v_b(l, Rt.sel(c"setUsesSingleLineMode:"), false)
+    for m in [c"setWraps:", c"setTruncatesLastVisibleLine:"] { Rt.v_b(Rt.o(l, Rt.sel(c"cell")), Rt.sel(m), true) }
+    Rt.v_f(l, Rt.sel(c"setPreferredMaxLayoutWidth:"), w)
+    let high = std.f64.min(Win.size(l, Rt.sel(c"intrinsicContentSize")).y, h)
+    place(p, l, 6.0, y + (if y == 0.0 { (h - high) / 2.0 } else { 0.0 }), w, high)
+}
+pub fn Dial.shown(d: Dial) -> bool needs { Rt } { d.window.ok() && Rt.b(d.window, Rt.sel(c"isVisible")) }
+pub fn Dial.is_(d: Dial, w: Obj) -> bool { d.window.ok() && d.window == w }
+/// Folds the wheel away. `gone` has to be called once it had `CLOSING` seconds.
+pub const CLOSING: f64 = 0.14
+pub fn Dial.close(mut d: Dial) needs { Rt, Dials } {
+    if d.watch.ok() {
+        Rt.v_o(Rt.cls(c"NSEvent"), Rt.sel(c"removeMonitor:"), d.watch)
+        Rt.v(d.watch, Rt.sel(c"release"))
+        d.watch = NIL
+    }
+    if !d.shown() { return }
+    if calm() {
+        d.gone()
+        return
+    }
+    // Gives the keys back to the app in front before it fades.
+    Rt.v_o(d.window, Rt.sel(c"orderOut:"), NIL)
+    Rt.v(d.window, Rt.sel(c"orderFrontRegardless"))
+    Rt.v_b(d.window, Rt.sel(c"setIgnoresMouseEvents:"), true)
+    for k in 0..d.chips.len() { d.throw_chip(k, d.chips.len(), false) }
+    go(Rt.o(d.root, Rt.sel(c"layer")), "transform.scale", .None, 0.9, Move { seconds: 0.13, ease_in: true }, true)
+    d.fade(1.0, 0.0, 0.13)
+}
+pub fn Dial.gone(d: Dial) needs { Rt } { if d.window.ok() { Rt.v_o(d.window, Rt.sel(c"orderOut:"), NIL) } }
+pub fn Dial.end(mut d: Dial) needs { Rt, Dials } {
+    d.close()
+    if d.window.ok() {
+        d.gone()
+        Rt.v(d.window, Rt.sel(c"release"))
+    }
+    d = Dial {}
+}
+
+pub fn beep() needs { Dials } { Dials.beep() }
+/// Presses and lets go of a media key, as a keyboard's own would be.
+pub fn press_media(key: i64) needs { Rt, Ev, Dials } {
+    for down in [true, false] {
+        let (state, flags): (i64, u64) = if down { (0xA, 0xA00) } else { (0xB, 0xB00) }
+        let e = Dials.other(Rt.cls(c"NSEvent"), Rt.sel(c"otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 14, 0.0, 0.0, flags, up_for(), 0, NIL, 8, key << 16 | state << 8, -1)
+        let c = if e.ok() { Rt.o(e, Rt.sel(c"CGEvent")) } else { NIL }
+        if c.ok() { Ev.post(STAGE_HID, c) }
+    }
+}

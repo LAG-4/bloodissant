@@ -50,6 +50,7 @@ fn color(name: str) -> Obj needs { Rt } {
         "green" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemGreenColor")), "red" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemRedColor"))
         "purple" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemPurpleColor")), "pink" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemPinkColor"))
         "teal" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemTealColor")), "indigo" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemIndigoColor"))
+        "mint" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemMintColor")), "cyan" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemCyanColor"))
         "yellow" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemYellowColor")), "gray" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"systemGrayColor"))
         "white" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"whiteColor")), "accent" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"controlAccentColor"))
         "dim" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"secondaryLabelColor")), "clear" => Rt.o(Rt.cls(c"NSColor"), Rt.sel(c"clearColor"))

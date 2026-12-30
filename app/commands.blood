@@ -33,6 +33,14 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "wall" => wall_command(mut a, command, f)
         "switch" => switch_command(mut a, command, f)
         "peek" => peek_command(mut a, f)
+        "dial" => dial_command(mut a, command, f)
+        // A page of the Tools window by its name, looking for updates at once.
+        "room" => {
+            act(mut a, "box|${room_of(f[1])}")
+            if f[1] == NEWS { look_for_news(mut a, false) }
+        }
+        // A setting of the Finder, turned over.
+        "flick" => send(a, "finder|${f[1]}|${if mac.finder_flag(f[1], f[2] == "1") { "0" } else { "1" }}")
         // The switcher's own keys can be recorded too.
         "recording" => if a.input is .Some(i) { i.switching(mac.SWITCH_WAITS) }
         "pad" => pad_command(mut a, command, f)

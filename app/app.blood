@@ -96,6 +96,7 @@ linear struct App {
     hyper: Hyper = Hyper {}
     turn: Turn
     peek: Peek = Peek {}
+    dial: Dials = Dials {}
     /// How often new mice have been seen to since the last one came; they take a moment to settle.
     mice_tries: u64 = 0
     asleep: bool = false
@@ -187,6 +188,9 @@ fn sync_input(mut a: App) needs { mac.Mac } {
     c.wipe = a.wiping
     if core.settings.on(PEEK) && !a.peek.held { a.peek.dock = mac.dock_now() }
     c.peek = peek_prefs(a)
+    c.hands.dial = dial_buttons(mut a)
+    c.hands.dial_tap = dial_taps(mut a)
+    c.hands.dial_asks = a.dial.testing
     c.hyper = engage(mut a, c.skip.hyper)
     a.hover_skip = c.skip.hover.ids.clone()
     let wanted = c.wanted()
@@ -248,6 +252,17 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
             id += 1
         }
     }
+    if core.settings.on(DIAL_ON) {
+        have_wheels(mut a)
+        id = DIAL_KEYS
+        for w in a.dial.wheels {
+            if core.shortcut.parse(w.shortcut) is .Some(s) {
+                let k = mac.hotkey(s, id)
+                if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+            }
+            id += 1
+        }
+    }
 }
 /// The first shortcut number that stands for a window layout.
 const LAYOUT_KEYS: u32 = 1000
@@ -283,6 +298,7 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
     plan_cleaning(mut a, false)
     plan_check(mut a)
     sync_trash(mut a)
+    sync_dial(mut a)
 }
 
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
@@ -451,9 +467,14 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 if w == a.picker.window { a.picker.close() }
                 // macOS's own question takes the keyboard too.
                 if a.pad.w.is_(w) { notes_outside(mut a) }
+                if a.dial.d.is_(w) && a.dial.fake.is_none() { close_dial(mut a) }
                 if w == a.mirror.window && !a.mirror.waiting() { a.mirror.close() }
             }
-            "outside:" => notes_outside(mut a)
+            "outside:" => {
+                notes_outside(mut a)
+                if a.dial.s.is_some() { act(mut a, "dial|outside") }
+            }
+            "dial:" => dial_tick(mut a)
             "camera:" => camera_answer(mut a)
             "mouseMoved:" | "mouseEntered:" | "mouseExited:" => {
                 turn_hovered(mut a)
@@ -533,7 +554,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             "hotkey:" => {
                 let list = core.shortcut.hotkeys()
                 let i = mac.unboxed(arg)
-                if i >= LAYOUT_KEYS.to_i64() {
+                if i >= DIAL_KEYS.to_i64() { toggle_dial(mut a, (i - DIAL_KEYS.to_i64()).to_u64(), true, 0) } else if i >= LAYOUT_KEYS.to_i64() {
                     let l = (i - LAYOUT_KEYS.to_i64()).to_u64()
                     let all = core.layout.actions()
                     if l < all.len() { arrange(mut a, all[l].id) }
@@ -573,6 +594,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         "NSWorkspaceSessionDidResignActiveNotification" => {
             a.here = false
             peek_end(mut a)
+            close_dial(mut a)
             // Nobody else should find the keyboard dead.
             if a.wiping { wipe(mut a) }
         }
@@ -693,7 +715,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
@@ -732,7 +754,7 @@ pub fn main() {
         } else if mac.argument(1) == "--tools" {
             mac.on_main(t, c"command:", mac.ns("box|${mac.argument(2)}"))
             if mac.argument(3) != "" { mac.on_main(t, c"command:", mac.ns("drop|${mac.argument(3)}")) }
-        } else if mac.argument(1) == TRIAL || mac.argument(1) == PEEK_TRIAL {
+        } else if mac.argument(1) == TRIAL || mac.argument(1) == PEEK_TRIAL || dial_trial() {
             try_turns(t)
         } else if mac.argument(1) == "--switcher" {
             mac.on_main(t, c"command:", mac.ns("switch|sample|${mac.argument(2)}|${mac.argument(3)}"))

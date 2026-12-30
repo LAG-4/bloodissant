@@ -1,0 +1,258 @@
+/// The radial menu at work: what opens a wheel, what its keys and clicks do, and running what was chosen.
+namespace app
+
+const DIAL: str = "Radial menu"
+const DIAL_ON: str = "radialMenuEnabled"
+const DIAL_AT: str = "radialMenuAtPointer"
+const DIAL_MODE: str = "radialMenuActivationMode"
+const DIAL_LIST: str = "radialMenuProfiles"
+/// The first shortcut number that stands for a wheel.
+const DIAL_KEYS: u32 = 1700
+/// Started with made-up pointer moves instead of the real pointer; nothing chosen is run.
+const DIAL_TRIAL: str = "--dials"
+/// A wheel looks at the pointer this often while it is open.
+const DIAL_PACE: f64 = 0.0166
+
+struct Dials {
+    d: mac.Dial = mac.Dial {}
+    s: Option<core.radial.Session> = .None
+    wheels: Vec<core.radial.Wheel> = []
+    timer: Timer = Timer {}
+    /// What has to stay down for the wheel to be held: modifiers, the super key, or a mouse button.
+    keys: u64 = 0
+    super_: bool = false
+    button: i64 = 0
+    /// Counts openings, so an old wish to put the window away doesn't hide a newer wheel.
+    turn: i64 = 0
+    asked: bool = false
+    /// The pointer and the modifiers of a trial.
+    fake: Option<(f64, f64, u64)> = .None
+    /// The settings page: which wheel, the wheel inside it, the action being edited, and what the button test saw.
+    picked: str = ""
+    inside: str = ""
+    edit: Option<core.radial.Item> = .None
+    fresh: bool = false
+    testing: bool = false
+    seen: i64 = 0
+    says: str = ""
+}
+
+fn new_ids(n: u64) -> Vec<str> needs { mac.Mac } {
+    let out: Vec<str> = []
+    for _ in 0..n { out.push(mac.new_id()) }
+    out
+}
+/// The stored wheels, or the ones a single older wheel turns into.
+fn read_wheels() -> Vec<core.radial.Wheel> needs { mac.Mac } {
+    let old = mac.stored_data("radialMenuItems")
+    provide { mac.WebLinks } { core.radial.read(mac.stored_data(DIAL_LIST), if old == "" { .None } else { .Some(old) }, core.settings.Store.text("radialMenuShortcut"), core.settings.Store.text("radialMenuMouseButton"), new_ids(core.radial.FRESH)) }
+}
+fn have_wheels(mut a: App) needs { mac.Mac } { if a.dial.wheels.is_empty() { a.dial.wheels = read_wheels() } }
+/// Mouse buttons that belong to wheels, one bit each.
+fn dial_buttons(mut a: App) -> u64 needs { mac.Mac } {
+    if !core.settings.on(DIAL_ON) { return 0 }
+    have_wheels(mut a)
+    let bits: u64 = 0
+    for w in a.dial.wheels {
+        let b = core.radial.button_of(w.button)
+        if b > 0 { bits = bits | 1 << b.to_u64() }
+    }
+    bits
+}
+/// Whether four fingers open a wheel. They don't while they stand for the middle button.
+fn dial_taps(mut a: App) -> bool needs { mac.Mac } {
+    if !core.settings.on(DIAL_ON) || core.settings.on("middleClickEnabled") && core.settings.tap_fingers() == 4 { return false }
+    have_wheels(mut a)
+    for w in a.dial.wheels { if w.tap { return true } }
+    false
+}
+/// Puts the wheel away with everything it needed once the feature is off.
+fn sync_dial(mut a: App) needs { mac.Mac } {
+    if core.settings.on(DIAL_ON) { have_wheels(mut a) } else if a.dial.s.is_some() && a.dial.fake.is_none() { close_dial(mut a) }
+}
+
+fn dial_pointer(a: App) -> (f64, f64, u64) needs { mac.Mac } {
+    if a.dial.fake is .Some(f) { return f }
+    let (x, y) = mac.mouse_at()
+    (x, y, mac.flags_now())
+}
+/// What the buttons of a wheel show.
+fn blades(all: Vec<core.radial.Item>) -> Vec<mac.Blade> needs { mac.Mac } {
+    let out: Vec<mac.Blade> = []
+    for i in all { out.push(blade(i)) }
+    out
+}
+fn blade(i: core.radial.Item) -> mac.Blade needs { mac.Mac } {
+    let file = i.kind == .App || i.kind == .File
+    let own = i.symbol == ""
+    mac.Blade { name: action_name(i), symbol: i.sign(), path: if own && file { i.payload.clone() } else { "" }, icon: if own { i.icon.clone() } else { "" } }
+}
+fn action_name(i: core.radial.Item) -> str needs { mac.Mac } {
+    let said = provide { mac.WebLinks } { i.title() }
+    if said == "" { mac.shown_name(i.payload) } else { said }
+}
+
+/// Opens a wheel. `keys` when a shortcut did it, `button` when a mouse button did.
+fn open_dial(mut a: App, w: core.radial.Wheel, keys: bool, button: i64) needs { mac.Mac } {
+    let items = core.radial.runnable(w.items)
+    if items.is_empty() {
+        mac.beep()
+        return
+    }
+    let mode = core.radial.mode(core.settings.Store.text(DIAL_MODE) ?? "")
+    let need: u64 = if core.shortcut.parse(w.shortcut) is .Some(s) { s.flags() & 0x1E0000 } else { 0 }
+    let held = core.radial.holds(mode, keys && need != 0, button != 0)
+    let (x, y, _) = dial_pointer(a)
+    let screen = mac.pointer_screen()
+    let at_pointer = core.settings.Store.flag(DIAL_AT) ?? true
+    let middle = core.radial.middle(if at_pointer { x } else { screen.x + screen.w / 2.0 }, if at_pointer { y } else { screen.y + screen.h / 2.0 }, screen)
+    a.dial.turn += 1
+    a.dial.keys = if button == 0 { need } else { 0 }
+    a.dial.super_ = held && button == 0 && a.hyper.on && mac.super_down()
+    a.dial.button = button
+    a.dial.s = .Some(core.radial.session(w, items, mode, held, middle, (x, y)))
+    a.dial.d.open(a.target, blades(items), w.color, middle.0, middle.1)
+    a.dial.timer.set(DIAL_PACE, 0.002, a.target, c"dial:")
+}
+fn close_dial(mut a: App) needs { mac.Mac } {
+    a.dial.timer.set(0.0, 0.0, a.target, c"dial:")
+    if a.dial.s.is_none() { return }
+    a.dial.s = .None
+    a.dial.d.close()
+    mac.later_with(a.target, c"command:", mac.ns("dial|gone|${a.dial.turn}"), mac.CLOSING)
+}
+/// Opens a wheel, or closes it when it is the one that is open.
+fn toggle_dial(mut a: App, k: u64, keys: bool, button: i64) needs { mac.Mac } {
+    if k >= a.dial.wheels.len() { return }
+    let w = a.dial.wheels[k].clone()
+    let same = false
+    if a.dial.s is .Some(s) { same = s.wheel.id == w.id }
+    close_dial(mut a)
+    if !same { open_dial(mut a, w, keys, button) }
+}
+
+/// Every frame of an open wheel: where the pointer is, and whether what opened it is still held.
+fn dial_tick(mut a: App) needs { mac.Mac } {
+    let (x, y, flags) = dial_pointer(a)
+    let s = if a.dial.s is .Some(s) { s.clone() } else { return }
+    let moved = s.point(x, y)
+    let held = s.held && a.dial.button == 0
+    a.dial.s = .Some(s)
+    dial_act(mut a, moved)
+    if held && flags & a.dial.keys != a.dial.keys && !(a.dial.super_ && mac.super_down()) { dial_release(mut a) }
+}
+fn dial_release(mut a: App) needs { mac.Mac } {
+    let (x, y, _) = dial_pointer(a)
+    let s = if a.dial.s is .Some(s) { s.clone() } else { return }
+    // The slice the pointer is on now, not a frame ago.
+    let _ = s.point(x, y)
+    let what = s.release(x, y)
+    a.dial.s = .Some(s)
+    dial_act(mut a, what)
+}
+fn dial_act(mut a: App, what: core.radial.Act) needs { mac.Mac } {
+    match what {
+        .Nothing => {}
+        .Look => if a.dial.s is .Some(s) { a.dial.d.choose(s.at) }
+        .Fill => if a.dial.s is .Some(s) {
+            let back: Option<str> = if s.trail.is_empty() { .None } else { .Some(s.trail[s.trail.len() - 1].clone()) }
+            a.dial.d.fill(blades(s.items()), back)
+            a.dial.d.choose(s.at)
+        }
+        .Close => close_dial(mut a)
+        .Run { item } => {
+            close_dial(mut a)
+            run_action(mut a, item)
+        }
+    }
+}
+
+/// Does what an action says.
+fn run_action(mut a: App, i: core.radial.Item) needs { mac.Mac } {
+    if a.dial.fake.is_some() {
+        mac.print("runs ${i.kind.id()} ${i.payload}${if i.command() == "" { "" } else { " by ${i.command()}" }}")
+        return
+    }
+    match i.kind {
+        .App | .File => if !mac.open_file(mac.full_path(i.payload)) { mac.beep() }
+        .Url => if provide { mac.WebLinks } { core.radial.link(i.payload) } is .Some(s) { mac.open_url(s) }
+        .Shortcut | .Media => {
+            if !may_press(mut a) { return }
+            mac.on_main(a.target, c"command:", mac.ns("dial|press|0|${i.kind.id()}|${i.payload}"))
+        }
+        .Layout => if may_press(mut a) { mac.later_with(a.target, c"command:", mac.ns("layout|${i.payload}"), 0.15) }
+        // Once the wheel is really gone, so nothing captures it.
+        .Tool | .Toggle => mac.later_with(a.target, c"command:", mac.ns(i.command()), 0.15)
+        .Wheel => {}
+    }
+}
+/// Asks for Accessibility once; after that a refusal only beeps.
+fn may_press(mut a: App) -> bool needs { mac.Mac } {
+    if mac.trusted() { return true }
+    if a.dial.asked { mac.beep() } else {
+        a.dial.asked = true
+        let _ = mac.ask_trust()
+    }
+    false
+}
+/// Presses a key once the fingers are off the modifiers, or they would become part of it.
+fn dial_press(a: App, f: Vec<str>) needs { mac.Mac } {
+    let tries = number(f[2])
+    if tries == -1 {
+        if f[3] == "media" { if core.radial.media(f[4]) is .Some((_, _, key)) { mac.press_media(key) } } else if core.shortcut.parse(f[4]) is .Some(s) { mac.press(s) }
+        return
+    }
+    let clear = mac.flags_now() & 0x1E0000 == 0 || tries >= 100
+    mac.later_with(a.target, c"command:", mac.ns("dial|press|${if clear { "-1" } else { "${tries + 1}" }}|${f[3]}|${f[4]}"), if clear { 0.06 } else { 0.015 })
+}
+
+fn dial_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
+    let (x, y, _) = dial_pointer(a)
+    match f[1] {
+        "click" | "outside" | "key" => {
+            let s = if a.dial.s is .Some(s) { s.clone() } else { return }
+            let what: core.radial.Act = if f[1] == "key" { s.key(number(f[2]), number(f[3]).to_u64(), x, y) } else {
+                let _ = s.point(x, y)
+                let far = std.f64.hypot(x - s.x, y - s.y) > core.radial.DISC / 2.0
+                if f[1] == "outside" && !far { core.radial.Act.Nothing } else { s.click(x, y) }
+            }
+            a.dial.s = .Some(s)
+            dial_act(mut a, what)
+        }
+        "down" => {
+            // While a wheel is held open another press means nothing.
+            if a.dial.s is .Some(s) {
+                if !s.held { close_dial(mut a) }
+                return
+            }
+            for k in 0..a.dial.wheels.len() { if core.radial.button_of(a.dial.wheels[k].button) == number(f[2]) {
+                toggle_dial(mut a, k, false, number(f[2]))
+                return
+            } }
+        }
+        "up" => if a.dial.button == number(f[2]) { dial_release(mut a) }
+        "tap" => for k in 0..a.dial.wheels.len() { if a.dial.wheels[k].tap {
+            toggle_dial(mut a, k, false, 0)
+            return
+        } }
+        "gone" => if number(f[2]) == a.dial.turn && a.dial.s.is_none() {
+            a.dial.d.gone()
+            if !core.settings.on(DIAL_ON) { a.dial.d.end() }
+        }
+        "press" => dial_press(a, f)
+        // Trials: a starter set to show, the pointer from the wheel's middle, and what is on show.
+        "sample" => {
+            a.dial.fake = .Some((x, y, 0x1C0000))
+            let kids: Vec<core.radial.Item> = [core.radial.Item { kind: .Layout, payload: "leftHalf" }, core.radial.Item { kind: .Layout, payload: "rightHalf" }, core.radial.Item { kind: .Layout, payload: "maximize" }]
+            let w = core.radial.Wheel { id: "sample", items: core.radial.preset(f[2]), color: f[3].clone(), shortcut: core.radial.FIRST.clone() }
+            if f.len() > 4 { w.items.push(core.radial.Item { kind: .Wheel, name: "Windows", children: kids }) }
+            a.dial.wheels = [w]
+            toggle_dial(mut a, 0, true, 0)
+        }
+        "look" => { a.dial.d.look = .Some(f[2] == "dark") }
+        "aim" => if a.dial.s is .Some(s) { a.dial.fake = .Some((s.x + real(f[2]), s.y + real(f[3]), if f.len() > 4 { number(f[4]).to_u64() } else { 0x1C0000 })) }
+        "tell" => mac.print(if a.dial.s is .Some(s) { "open, ${s.items().len()} actions, at ${if s.at is .Some(k) { action_name(s.items()[k]) } else { "none" }}, held ${s.held}, trail ${std.text.join(s.trail, "/")}, window ${a.dial.d.shown()}" } else { "closed, window ${a.dial.d.shown()}" })
+        _ => {}
+    }
+}
+fn dial_trial() -> bool needs { mac.Mac } { mac.argument(1) == DIAL_TRIAL }

@@ -44,13 +44,20 @@ pub struct HandPrefs {
     pub hover_ms: i64 = 0
     /// The key that types V, for text that has to be pasted.
     pub v_code: i64 = 9
+    /// Mouse buttons that open the radial menu, one bit each. Nothing else hears of them.
+    pub dial: u64 = 0
+    /// A light tap with four fingers opens it too.
+    pub dial_tap: bool = false
+    /// Every extra button pressed is told to the app, for the settings' button test.
+    pub dial_asks: bool = false
     /// The Accessibility Keyboard's process. Clicking its keys is typing.
     pub assist: i64 = 0
     pub to: Obj = NIL
 }
 fn HandPrefs.guards(p: HandPrefs) -> bool { p.quit.on || p.close.on }
 fn HandPrefs.clicks(p: HandPrefs) -> bool { p.green || p.dock != 0 || p.closes }
-fn HandPrefs.acts(p: HandPrefs) -> bool { p.middle || p.sides || p.guards() || p.finder != 0 || p.clicks() }
+fn HandPrefs.dials(p: HandPrefs) -> bool { p.dial != 0 || p.dial_asks }
+fn HandPrefs.acts(p: HandPrefs) -> bool { p.middle || p.dials() || p.dial_tap || p.sides || p.guards() || p.finder != 0 || p.clicks() }
 pub fn HandPrefs.wanted(p: HandPrefs) -> bool { p.acts() || p.hover_ms != 0 }
 
 /// What the trackpad last said, shared between its thread and the input thread. Times are in ns.
@@ -69,7 +76,7 @@ fn free_fingers(move f: Fingers) {
 }
 
 /// The trackpad thread's own state.
-linear struct Pad { f: Fingers, tap: core.touch.Tap = core.touch.Tap {}, wanted: i64, dragging: bool, base: core.stamp.Timebase }
+linear struct Pad { f: Fingers, tap: core.touch.Tap = core.touch.Tap {}, wanted: i64, dragging: bool, open: core.touch.Tap = core.touch.Tap {}, opens: bool, to: Obj, base: core.stamp.Timebase }
 
 fn post_middle(kind: u32, at: Point) needs { Ev, Hand } {
     let e = Hand.mouse(NIL, kind, Point { x: at.x, y: at.y }, 2)
@@ -92,7 +99,7 @@ const FINGER_X: u64 = 8
 /// One trackpad frame, on a thread of Apple's.
 @c_fn("bl_touch")
 pub fn touch_frame(_device: u64, data: u64, count: i32, _time: f64, _frame: i32, user: u64) -> i32 {
-    provide { Ev, Hand } {
+    provide { Rt, Ev, Hand } {
         let p = std.hot.box_take<Pad>(user)
         let now = clock(p.base)
         let n = count.to_i64()
@@ -101,7 +108,7 @@ pub fn touch_frame(_device: u64, data: u64, count: i32, _time: f64, _frame: i32,
             poke(p.f.count, n.to_u64())
         }
         poke(p.f.frame, now)
-        if p.wanted != 0 {
+        if p.wanted != 0 || p.opens {
             let at: Option<core.touch.Hand> = .None
             if n > 0 && n <= 5 && data != 0 {
                 let raw: [f32; 120] = [0.0; 120]
@@ -112,9 +119,11 @@ pub fn touch_frame(_device: u64, data: u64, count: i32, _time: f64, _frame: i32,
             }
             if peek(p.f.pressed) != 0 {
                 p.tap.spoil()
+                p.open.spoil()
                 poke(p.f.pressed, 0)
             }
-            if p.tap.follow(n, at, now, p.wanted, p.dragging) && Hand.quiet(0, KEY_DOWN) >= 0.5 {
+            if p.opens && p.open.follow(n, at, now, 4, false) && Hand.quiet(0, KEY_DOWN) >= 0.5 { tell_app(p.to, "dial|tap") }
+            if p.wanted != 0 && p.tap.follow(n, at, now, p.wanted, p.dragging) && Hand.quiet(0, KEY_DOWN) >= 0.5 {
                 let at = pointer()
                 post_middle(OTHER_DOWN, at)
                 post_middle(OTHER_UP, at)
@@ -254,6 +263,14 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Wi
         }
         OTHER_DOWN | OTHER_UP | OTHER_DRAG => {
             let button = Ev.get_i(e, F_BUTTON)
+            if button >= 0 && button <= 63 && h.p.dials() {
+                if h.p.dial_asks && kind == OTHER_DOWN { tell(h, c"command:", "dial|seen|$button") }
+                if h.p.dial & 1 << button.to_u64() != 0 {
+                    // Both halves of the click, so no app gets one of them.
+                    if kind != OTHER_DRAG { tell(h, c"command:", "dial|${if kind == OTHER_DOWN { "down" } else { "up" }}|$button") }
+                    return false
+                }
+            }
             if on_extra(mut h, kind, e, button, source, to) is .Some(pass) { return pass }
             let key = if core.sides.key(button) is .Some(k) { k } else { return true }
             let bit: u64 = 1 << button.to_u64()
@@ -268,6 +285,7 @@ fn on_hand(mut h: Hands, kind: u32, e: Obj) -> bool needs { Rt, Ev, Hand, Ax, Wi
             false
         }
         _ => {
+            if h.p.dial_tap && !h.p.middle && (kind == LEFT_DOWN || kind == RIGHT_DOWN) { poke(h.f.pressed, 1) }
             // A click moves the caret away from what was typed.
             if (kind == LEFT_DOWN || kind == RIGHT_DOWN) && to != h.p.assist { h.typed.forget() }
             if on_press(mut h, kind, e, to) is .Some(pass) { return pass }
@@ -512,7 +530,7 @@ fn set_hands(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Rt, Ev, Dl, H
     } }
     let tap = NIL
     if p.acts() || c.buttons.wanted() || !c.snippets.is_empty() {
-        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.sides || c.buttons.wanted() { SIDE_MASK } else { 0 }) | (if p.clicks() { LEFT_MASK } else { 0 }) | (if p.finder != 0 || !c.snippets.is_empty() { 1 << KEY_DOWN.to_u64() } else { 0 }) | (if c.snippets.is_empty() { 0 } else { 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
+        let mask = (if p.middle { MIDDLE_MASK | SIDE_MASK } else { 0 }) | (if p.dial_tap { 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() } else { 0 }) | (if p.sides || p.dials() || c.buttons.wanted() { SIDE_MASK } else { 0 }) | (if p.clicks() { LEFT_MASK } else { 0 }) | (if p.finder != 0 || !c.snippets.is_empty() { 1 << KEY_DOWN.to_u64() } else { 0 }) | (if c.snippets.is_empty() { 0 } else { 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() }) | (if p.guards() { KEY_MASK | 1 << FLAGS_CHANGED.to_u64() } else { 0 })
         tap = Ev.tap_create(STAGE_ANNOTATED, 0, 0, mask, Hand.hands_tap(), made)
         if !tap.ok() {
             end_hands(made)
@@ -524,8 +542,8 @@ fn set_hands(id: u64, c: Config, l: Obj, mode: Obj) -> u64 needs { Rt, Ev, Dl, H
     let h = std.hot.box_take<Hands>(made)
     h.tap = tap
     h.moves = moves
-    if p.middle {
-        let pad = Pad { f: h.f.share(), wanted: p.tap, dragging: p.dragging, base: h.base }
+    if p.middle || p.dial_tap {
+        let pad = Pad { opens: p.dial_tap, to: p.to, f: h.f.share(), wanted: p.tap, dragging: p.dragging, base: h.base }
         match std.hot.try_box_new<Pad>(move pad) { .Ok(n) => { h.pads = pads_start(n) }, .Err(x) => {
             let Pad { f, .. } = move x
             free_fingers(move f)

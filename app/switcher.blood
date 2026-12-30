@@ -701,7 +701,7 @@ fn try_turns(target: mac.Obj) needs { mac.Mac } {
     let at = 0.0
     for step in mac.argument(3).split(";") {
         let wait: Option<f64> = try std.num.parse_f64(step)
-        if wait is .Some(w) { at += w } else { mac.later_with(target, c"command:", mac.ns(if step == "tell" { if mac.argument(1) == PEEK_TRIAL { "peek|tell" } else { "switch|tell" } } else { step }), at) }
+        if wait is .Some(w) { at += w } else { mac.later_with(target, c"command:", mac.ns(if step == "tell" { if dial_trial() { "dial|tell" } else if mac.argument(1) == PEEK_TRIAL { "peek|tell" } else { "switch|tell" } } else { step }), at) }
     }
 }
 fn tell_turn(a: App) needs { mac.Mac } {
