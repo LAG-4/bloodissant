@@ -175,3 +175,13 @@ test "copied words of any language aren't taken for links" {
     for s in ["Pizză", "café au lait", "日本語", "httpă", "aaaa😀"] { assert !core.links.maybe(s) }
     assert core.links.maybe("https://example.com/ă")
 }
+test "a feed may hold any letter anywhere" {
+    let feed = "<?xml version=\"1.0\"?><!DOCTYPE rss><rss><!-- a --><channel><title>R</title><item><title>2.0</title><enclosure url=\"https://x.org/a.zip\" sparkle:version=\"2.0\"/><b><![CDATA[x]]></b></item></channel></rss>"
+    let flat = "version: 2.0\npath: a.zip\nreleaseName: 'x'\nnotes: \"y\" # z\n"
+    for letter in ["é", "日", "😀"] {
+        for i in 0..feed.len() + 1 { let _ = core.feeds.releases("${feed[0..i]}$letter${feed[i..feed.len()]}", false) }
+        for i in 0..flat.len() + 1 { let _ = core.feeds.releases("${flat[0..i]}$letter${flat[i..flat.len()]}", true) }
+    }
+    let named = core.feeds.releases("version: 2.0\npath: a.zip\nreleaseName: Été\n", true)
+    assert named is .Some(_)
+}
