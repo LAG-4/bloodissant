@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only [four C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 69 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 70 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -61,6 +61,10 @@ Open **System → Top Processes** to see the five busiest processes and the five
 Turn on **Dynamic Island** in Settings. Hover over the centre of the menu bar or click the capsule.
 The music note opens playback controls. The timer supports countdowns, a stopwatch and Pomodoro sessions.
 A break starts only when you choose it. Pin the panel to keep it open.
+
+The gauge shows how much of your Claude and Codex plans is left and when each limit renews. The mark on a bar is where
+even use would be by now. The tightest limit also rests beside the camera. The numbers come from the `claude` and `codex`
+tools on your Mac, which use their own sign-in; no message is sent. Turn it off in Settings → Dynamic Island.
 
 | Pomodoro | Completed timer |
 |---|---|

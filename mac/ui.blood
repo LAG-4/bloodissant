@@ -15,6 +15,7 @@ pub extern service Draw {
     fn sized(r: Obj, s: Sel, w: f64, h: f64) -> Obj = "objc_msgSend";
     fn pictured(r: Obj, s: Sel, image: Obj, w: f64, h: f64) -> Obj = "objc_msgSend";
     fn round(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64, a: f64, b: f64) -> Obj = "objc_msgSend";
+    fn arc(r: Obj, s: Sel, x: f64, y: f64, radius: f64, from: f64, to: f64, clockwise: bool) -> () = "objc_msgSend";
     fn reveal(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> bool = "objc_msgSend";
     fn gradient(r: Obj, s: Sel, path: Obj, angle: f64) -> () = "objc_msgSend";
     fn paint(r: Obj, s: Sel, x: f64, y: f64, w: f64, h: f64) -> () = "objc_msgSend";

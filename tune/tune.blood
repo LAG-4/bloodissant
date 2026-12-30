@@ -1,8 +1,9 @@
-/// Prints what is playing as one line of JSON.
+/// Prints what is playing as one line of JSON, and sends the player its commands.
 namespace tune
 
+// `pub`, not `priv`: Blood traps when C returns nil for a handle whose field is private, and a missing album is nil.
 @derive(Copy) @repr(transparent)
-struct Obj { priv raw: u64 }
+struct Obj { pub raw: u64 }
 @derive(Copy) @repr(transparent)
 struct Sel { priv raw: u64 }
 extern service Tune {
@@ -19,6 +20,7 @@ extern service Tune {
     fn open(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen";
     fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
     fn ask(f: u64, object: bool, seconds: f64) -> u64 = "bl_ask";
+    fn tell(f: u64, command: i32) -> bool = "bl_tell";
 }
 const SILENT: u64 = std.u64.MAX
 /// The largest cover handed over, in bytes.
@@ -61,3 +63,15 @@ fn answer() -> str needs { Tune } {
 pub fn now() {
     provide { Tune, std.sys.Host } { try { std.sys.Stdio.write_out("${answer()}\n")? } catch { _ => {} } }
 }
+/// Asks whatever plays to do something, without the keyboard, so no Accessibility permission is needed.
+fn tell(command: i32) needs { Tune } {
+    let lib = Tune.open(c"/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", 1)
+    let f = if lib == 0 { 0 } else { Tune.find(lib, c"MRMediaRemoteSendCommand") }
+    if f != 0 { let _ = Tune.tell(f, command) }
+}
+@export("bl_tune_toggle")
+pub fn toggle() { provide { Tune } { tell(2) } }
+@export("bl_tune_next")
+pub fn next() { provide { Tune } { tell(4) } }
+@export("bl_tune_back")
+pub fn back() { provide { Tune } { tell(5) } }
