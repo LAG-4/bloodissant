@@ -183,6 +183,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
     if f[0] == "wall" { return wall_work(mac.NIL, job, f) }
+    if f[0] == "shelf" { return shelf_work(mac.NIL, job, f) }
     if f[0] == "pad" { return mac.pieces_of(f[2], f[3]) }
     if f[0] == "media" { return reel_work(mac.NIL, job, f) }
     if f[0] == "leave" { return leave_work(mac.NIL, job, f) }

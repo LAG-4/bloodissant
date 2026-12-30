@@ -1,0 +1,231 @@
+/// Finding the shelf's files again: which one a tile stands for, where it went, and whether something else took its place.
+namespace mac
+
+pub extern service Kept {
+    fn whereabouts(near: std.ffi.CStr, id: u64, has: bool) -> Obj = "bl_whereabouts";
+    fn plain_file(path: std.ffi.CStr, id: u64) -> bool = "bl_plain_file";
+    fn follow(r: Obj, s: Sel, mark: Obj, options: i64, base: Obj, mut stale: u64, err: u64) -> Obj = "objc_msgSend";
+    fn reach(r: Obj, s: Sel, mut err: Obj) -> bool = "objc_msgSend";
+}
+
+@derive(Copy, Eq)
+pub enum There { Yes, No, Unknown }
+/// A file that is still there. `mark` is a fresh one when it moved or was saved over, and `ref` leads to this very file.
+@derive(std.Json)
+pub struct Living { pub id: str, pub path: str, pub mark: str = "", pub ref: u64 = 0 }
+/// What became of some tiles' files. `gone` ones won't come back, and `packed` says that one is inside a package.
+@derive(std.Json)
+pub struct Shelved { pub living: Vec<Living> = [], pub gone: Vec<str> = [], pub packed: bool = false }
+
+const FILE_ID: str = "NSURLFileIdentifierKey"
+const DISK_ID: str = "NSURLVolumeUUIDStringKey"
+const BORN: str = "NSURLCreationDateKey"
+const ADDED: str = "NSURLAddedToDirectoryDateKey"
+const DOCUMENT: str = "NSURLDocumentIdentifierKey"
+const PLAIN: str = "NSURLIsRegularFileKey"
+fn trail_keys(more: Vec<str>) -> Obj needs { Rt } {
+    let all: Vec<Obj> = []
+    for k in [FILE_ID, DISK_ID, BORN, ADDED, DOCUMENT, PLAIN, "NSURLIsDirectoryKey", "NSURLIsSymbolicLinkKey"] { all.push(ns(k)) }
+    for k in more { all.push(ns(k)) }
+    array(all)
+}
+/// Whether an address is a file on this Mac or a mounted disk, with a path that says all of it.
+fn is_local(url: Obj) -> bool needs { Rt } {
+    if !url.ok() || !Rt.b(url, Rt.sel(c"isFileURL")) { return false }
+    let parts = Rt.o_ob(Rt.cls(c"NSURLComponents"), Rt.sel(c"componentsWithURL:resolvingAgainstBaseURL:"), url, true)
+    if !parts.ok() || Rt.o(parts, Rt.sel(c"percentEncodedQuery")).ok() || Rt.o(parts, Rt.sel(c"percentEncodedFragment")).ok() { return false }
+    let s = text(Rt.o(Rt.o(url, Rt.sel(c"absoluteURL")), Rt.sel(c"absoluteString")))
+    let rest = if s.starts_with("file:") { s[5..s.len()].clone() } else { return false }
+    if rest.starts_with("//") {
+        if !rest.starts_with("///") && !rest.starts_with("//localhost/") { return false }
+    }
+    let path = std.text.lower(text(Rt.o(parts, Rt.sel(c"percentEncodedPath"))))
+    path.starts_with("/") && !path.contains("%2f") && !path.contains("%00") && text(Rt.o(url, Rt.sel(c"path"))) != ""
+}
+fn unmarked(s: str) -> Obj needs { Rt } {
+    if s == "" { return NIL }
+    let d = Rt.o_oi(alloc(Rt.cls(c"NSData")), Rt.sel(c"initWithBase64EncodedString:options:"), ns(s), 0)
+    if d.ok() { Rt.o(d, Rt.sel(c"autorelease")) } else { NIL }
+}
+/// What finds this file again later, in Base64. "" when the disk gives nothing.
+pub fn shelf_mark(path: str) -> str needs { Rt } {
+    let u = file_url(path)
+    if !is_local(u) { return "" }
+    let make = Rt.sel(c"bookmarkDataWithOptions:includingResourceValuesForKeys:relativeToURL:error:")
+    let d = Rt.o_iooi(u, make, 0, trail_keys([]), NIL, 0)
+    if !d.ok() { d = Rt.o_iooi(u, make, 0, NIL, NIL, 0) }
+    text(Rt.o_i(d, Rt.sel(c"base64EncodedStringWithOptions:"), 0))
+}
+/// Where a mark leads now, without mounting a disk or asking anyone.
+fn led(d: Obj, mut stale: bool) -> Obj needs { Rt, Kept } {
+    let old: u64 = 0
+    let u = Kept.follow(Rt.cls(c"NSURL"), Rt.sel(c"URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:"), d, 1 << 8 | 1 << 9, NIL, mut old, 0)
+    stale = old & 255 != 0
+    u
+}
+pub fn follow_mark(mark: str) -> Option<str> needs { Rt, Kept } {
+    let d = unmarked(mark)
+    if !d.ok() { return .None }
+    let stale = false
+    let u = led(d, mut stale)
+    if is_local(u) { .Some(text(Rt.o(u, Rt.sel(c"path")))) } else { .None }
+}
+/// Only a path that is really gone says no. One that may not be read, or a disk that doesn't answer, says nothing.
+pub fn there(path: str) -> There needs { Rt, Kept } {
+    let err = NIL
+    if Kept.reach(file_url(path), Rt.sel(c"checkResourceIsReachableAndReturnError:"), mut err) { return .Yes }
+    let code = if err.ok() { Rt.i(err, Rt.sel(c"code")) } else { 0 }
+    if err.ok() && text(Rt.o(err, Rt.sel(c"domain"))) == "NSCocoaErrorDomain" && (code == 260 || code == 4) { .No } else { .Unknown }
+}
+fn ref_to(path: str) -> Obj needs { Rt } {
+    let u = file_url(path)
+    if !is_local(u) { return NIL }
+    let r = Rt.o(u, Rt.sel(c"fileReferenceURL"))
+    if r.ok() && Rt.b(r, Rt.sel(c"isFileReferenceURL")) { r } else { NIL }
+}
+fn alike(a: Obj, b: Obj) -> bool needs { Rt } { if a.ok() && b.ok() { Rt.b_o(a, Rt.sel(c"isEqual:"), b) } else { a.ok() == b.ok() } }
+fn from_mark(d: Obj, keys: Obj) -> Obj needs { Rt } { Rt.o_oo(Rt.cls(c"NSURL"), Rt.sel(c"resourceValuesForKeys:fromBookmarkData:"), keys, d) }
+/// The number the file had when it was marked.
+fn numbered(d: Obj, saved: Obj) -> Obj needs { Rt } {
+    let n = field(saved, FILE_ID)
+    if n.ok() { return n }
+    field(from_mark(d, array([ns("_NSURLFileIDKey")])), "_NSURLFileIDKey")
+}
+/// Whether a mark can tell this file from another one. Some shared disks don't say enough for that.
+fn tells(mark: str) -> (bool, bool) needs { Rt } {
+    let d = unmarked(mark)
+    let v = if d.ok() { from_mark(d, array([ns(DISK_ID), ns(BORN)])) } else { NIL }
+    (v.ok(), v.ok() && field(v, DISK_ID).ok() && field(v, BORN).ok())
+}
+/// Some editors keep the old version beside the new one.
+fn is_backup(path: str, of: str) -> bool needs { Rt } {
+    let old = real_path(file_url(path))
+    let folder = real_path(Rt.o(file_url(of), Rt.sel(c"URLByDeletingLastPathComponent")))
+    let name = core.shelf.last_part(of)
+    old == joined(folder, "$name~") || old == joined(folder, "$name.bak")
+}
+fn is_true(v: Obj) -> bool needs { Rt } { v.ok() && Rt.b(v, Rt.sel(c"boolValue")) }
+
+/// The file at `target` when it is the one a tile stands for, and whether it is a newer save of it. `any` also takes a new file
+/// that may be a save, which only a person can tell.
+fn told_apart(was: core.shelf.Item, target: str, renewed: str, any: bool) -> Option<(Obj, bool)> needs { Rt, Kept } {
+    let mark = unmarked(was.mark)
+    let ref = ref_to(target)
+    if !mark.ok() || !ref.ok() { return .None }
+    let now = Rt.o_oe(ref, Rt.sel(c"resourceValuesForKeys:error:"), trail_keys([]), 0)
+    if !now.ok() { return .None }
+    let first = if how_same(mark, now, ref, was.path, target, any) is .Some(s) { s } else { return .None }
+    // Something may have been at the new path only while its mark was made.
+    if renewed != "" && renewed != was.mark { if how_same(unmarked(renewed), now, ref, was.path, target, any).is_none() { return .None } }
+    .Some((ref, first))
+}
+/// `.Some(true)` for a newer save, `.Some(false)` for the file itself.
+fn how_same(mark: Obj, now: Obj, ref: Obj, path: str, target: str, any: bool) -> Option<bool> needs { Rt, Kept } {
+    if !mark.ok() { return .None }
+    let saved = from_mark(mark, trail_keys(["_NSURLPathKey"]))
+    if !saved.ok() || !field(saved, BORN).ok() || !field(saved, DISK_ID).ok() || !alike(field(saved, DISK_ID), field(now, DISK_ID)) { return .None }
+    let id = numbered(mark, saved)
+    let mine = field(now, FILE_ID)
+    if alike(field(saved, BORN), field(now, BORN)) {
+        if id.ok() { if alike(id, mine) { return .Some(false) } } else {
+            // An old mark without a number leads there or it doesn't. A stale one that leads to the old path says nothing.
+            let stale = false
+            let u = led(mark, mut stale)
+            if u.ok() && alike(ref_to(text(Rt.o(u, Rt.sel(c"path")))), ref) {
+                let first = text(field(saved, "_NSURLPathKey"))
+                if !stale || (first != "" && first != text(Rt.o(u, Rt.sel(c"path")))) { return .Some(false) }
+            }
+        }
+    }
+    if target != path { return .None }
+    // An older date of change can move the day a file was made back.
+    if id.ok() && alike(id, mine) { return .Some(true) }
+    let plain = field(saved, PLAIN)
+    let number = if mine.ok() { Rt.i(mine, Rt.sel(c"unsignedLongLongValue")).to_u64() } else { return .None }
+    if (plain.ok() && !is_true(plain)) || is_true(field(saved, "NSURLIsDirectoryKey")) || is_true(field(saved, "NSURLIsSymbolicLinkKey")) || !is_true(field(now, PLAIN)) { return .None }
+    let went = provide { std.mem.Arena } {
+        let c = std.ffi.CStr.from_str(target) ?? c""
+        if !Kept.plain_file(c, number) { return .None }
+        text(Kept.whereabouts(c, if id.ok() { Rt.i(id, Rt.sel(c"unsignedLongLongValue")).to_u64() } else { 0 }, id.ok()))
+    }
+    let yes: Option<bool> = .Some(true)
+    if went == "-" || went == "?" {
+        let document = field(saved, DOCUMENT)
+        if document.ok() && Rt.i(document, Rt.sel(c"longLongValue")) > 0 { return if any || alike(document, field(now, DOCUMENT)) { yes } else { .None } }
+        let added = field(saved, ADDED)
+        if added.ok() && alike(added, field(now, ADDED)) && alike(field(saved, BORN), field(now, BORN)) { return yes }
+        return if any { yes } else { .None }
+    }
+    if went != "" && any && is_backup(went, target) { yes } else { .None }
+}
+
+/// Files on a disk that isn't connected come back with it.
+fn gone_for_good(path: str) -> bool needs { Rt, Kept } { if core.shelf.disk_of(path) is .Some(d) { there(d) == .Yes } else { true } }
+/// Whether a folder above is a package. One that can't be looked at counts as one.
+pub fn in_package(path: str) -> bool needs { Rt } {
+    let up = real_path(Rt.o(Rt.o(file_url(path), Rt.sel(c"URLByStandardizingPath")), Rt.sel(c"URLByDeletingLastPathComponent")))
+    while up != "/" && up != "" {
+        let v = Rt.o_oe(file_url(up), Rt.sel(c"resourceValuesForKeys:error:"), array([ns("NSURLIsPackageKey")]), 0)
+        if !v.ok() || is_true(field(v, "NSURLIsPackageKey")) { return true }
+        up = text(Rt.o(ns(up), Rt.sel(c"stringByDeletingLastPathComponent")))
+    }
+    false
+}
+/// Looks for the files of these things, for another thread. `bind` wants a way to each very file, and leaves out what can't be told.
+pub fn shelved_files(all: Vec<core.shelf.Item>, bind: bool, packages: bool) -> Shelved needs { Rt, Kept } {
+    let out = Shelved {}
+    for i in all {
+        if i.kind != .File || !is_local(file_url(i.path)) { continue }
+        let (known, sure) = tells(i.mark)
+        let ref = if bind && (i.mark == "" || known && !sure) { ref_to(i.path) } else { NIL }
+        let now = there(i.path)
+        if now == .Unknown { continue }
+        if now == .Yes {
+            let l = Living { id: i.id.clone(), path: i.path.clone(), ref: ref.raw }
+            if !ref.ok() && (bind || sure) {
+                let (r, newer) = if told_apart(i, i.path, "", false) is .Some(t) { t } else { continue }
+                l.ref = r.raw
+                if newer {
+                    l.mark = shelf_mark(i.path)
+                    l.ref = if told_apart(i, i.path, l.mark, false) is .Some((r, _)) { r.raw } else { continue }
+                }
+            }
+            if packages && !out.packed { out.packed = in_package(l.path) }
+            out.living.push(l)
+            continue
+        }
+        let to: Option<str> = if i.mark == "" { .None } else { follow_mark(i.mark) }
+        if to is .Some(p) {
+            let p = p.clone()
+            let at = there(p)
+            if at == .Unknown { continue }
+            if at == .Yes {
+                let fresh = shelf_mark(p)
+                if told_apart(i, p, fresh, false) is .Some((r, _)) {
+                    if packages && !out.packed { out.packed = in_package(p) }
+                    out.living.push(Living { id: i.id.clone(), path: p, mark: if fresh == "" { i.mark.clone() } else { fresh }, ref: r.raw })
+                }
+                continue
+            }
+        }
+        if gone_for_good(i.path) { out.gone.push(i.id.clone()) }
+    }
+    out
+}
+/// What leads to a file so that opening it opens that one. Nil when it can't be told.
+pub fn way_to(i: core.shelf.Item, l: Living) -> Obj needs { Rt, Kept } {
+    let (known, sure) = tells(i.mark)
+    if known && !sure && l.path == i.path { return ref_to(l.path) }
+    if told_apart(i, l.path, l.mark, false) is .Some((r, _)) { r } else { NIL }
+}
+/// A file at the tile's path that may be a newer save of it, for a person to say yes or no to.
+pub fn newcomer(i: core.shelf.Item) -> Option<Living> needs { Rt, Kept } {
+    if !tells(i.mark).1 { return .None }
+    let (r, newer) = if told_apart(i, i.path, "", true) is .Some(t) { t } else { return .None }
+    let mark = shelf_mark(i.path)
+    if !newer || mark == "" { return .None }
+    let again = i.clone()
+    again.mark = mark.clone()
+    if told_apart(again, i.path, "", false) is .Some((now, false)) { if alike(now, r) { return .Some(Living { id: i.id.clone(), path: i.path.clone(), mark, ref: r.raw }) } }
+    .None
+}

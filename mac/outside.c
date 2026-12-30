@@ -378,3 +378,79 @@ void *bl_pictures(const char *folder, word turn) {
     fts_close(f);
     return out;
 }
+
+#include <sys/mount.h>
+#include <sys/fsgetpath.h>
+#include <sys/param.h>
+// Where the disk of `near` keeps a file now, by its number: its path, "-" when it is gone, "?" when the disk can't say because it
+// has no such numbers, "" when it isn't known.
+void *bl_whereabouts(const char *near, word id, word has) {
+    struct statfs v;
+    if (statfs(near, &v) != 0) return text("");
+    char path[MAXPATHLEN] = "";
+    if (fsgetpath(path, sizeof path, &v.f_fsid, has ? id : 0) >= 0) return text(has ? path : "");
+    return text(errno == ENOENT && has ? "-" : errno == ENOTSUP ? "?" : "");
+}
+// Whether this is a plain file, not a link, with this number.
+word bl_plain_file(const char *path, word id) {
+    struct stat s;
+    return lstat(path, &s) == 0 && S_ISREG(s.st_mode) && s.st_ino == id;
+}
+
+// A promised file: `bl_keep_promise` copies it while the sender's hands are still off it, and `command:` hears where it is.
+void *bl_keep_promise(void *url, const char *folder, const char *store);
+void bl_receive(void *receiver, const char *folder, const char *store, void *target, const char *command) {
+    static void *queue;
+    if (!queue) {
+        queue = SEND(void *, void *, void *)(SEND(void *, void *, void *)(objc_getClass("NSOperationQueue"), SEL_("alloc")), SEL_("init"));
+        SEND(void, void *, void *, long)(queue, SEL_("setMaxConcurrentOperationCount:"), 1);
+        SEND(void, void *, void *, long)(queue, SEL_("setQualityOfService:"), 17);
+    }
+    char *f = strdup(folder), *s = strdup(store), *c = strdup(command);
+    void *to = SEND(void *, void *, void *, void *, signed char)(objc_getClass("NSURL"), SEL_("fileURLWithPath:isDirectory:"), text(folder), 1);
+    void *none = SEND(void *, void *, void *)(objc_getClass("NSDictionary"), SEL_("dictionary"));
+    // Called once for each file, so the words stay for good.
+    SEND(void, void *, void *, void *, void *, void *, void *)(receiver, SEL_("receivePromisedFilesAtDestination:options:operationQueue:reader:"), to, none, queue, (void *)^(void *url, void *bad) {
+        void *line = SEND(void *, void *, void *, void *)(objc_getClass("NSMutableString"), SEL_("stringWithString:"), text(c));
+        void *at = bad ? 0 : bl_keep_promise(url, f, s);
+        if (at) SEND(void, void *, void *, void *)(line, SEL_("appendString:"), at);
+        tell(target, "command:", line);
+    });
+}
+// What a clipboard item holds for a type, if its app answers in time. At most two apps are waited for at once.
+void *bl_data_soon(void *item, void *type, double seconds) {
+    static dispatch_semaphore_t room;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ room = dispatch_semaphore_create(2); });
+    if (seconds <= 0 || dispatch_semaphore_wait(room, DISPATCH_TIME_NOW)) return 0;
+    struct got { void *data; dispatch_semaphore_t done; int users; pthread_mutex_t lock; } *g = calloc(1, sizeof *g);
+    g->done = dispatch_semaphore_create(0);
+    g->users = 2;
+    pthread_mutex_init(&g->lock, 0);
+    SEND(void *, void *, void *)(item, SEL_("retain"));
+    SEND(void *, void *, void *)(type, SEL_("retain"));
+    void (^leave)(void) = ^{
+        pthread_mutex_lock(&g->lock);
+        int left = --g->users;
+        pthread_mutex_unlock(&g->lock);
+        if (left) return;
+        if (g->data) SEND(void, void *, void *)(g->data, SEL_("release"));
+        dispatch_release(g->done);
+        pthread_mutex_destroy(&g->lock);
+        free(g);
+    };
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        void *pool = objc_autoreleasePoolPush();
+        g->data = SEND(void *, void *, void *)(SEND(void *, void *, void *, void *)(item, SEL_("dataForType:"), type), SEL_("retain"));
+        SEND(void, void *, void *)(item, SEL_("release"));
+        SEND(void, void *, void *)(type, SEL_("release"));
+        objc_autoreleasePoolPop(pool);
+        dispatch_semaphore_signal(room);
+        dispatch_semaphore_signal(g->done);
+        leave();
+    });
+    void *data = 0;
+    if (!dispatch_semaphore_wait(g->done, dispatch_time(DISPATCH_TIME_NOW, (long long)(seconds * 1e9))) && g->data) data = SEND(void *, void *, void *)(SEND(void *, void *, void *)(g->data, SEL_("retain")), SEL_("autorelease"));
+    leave();
+    return data;
+}

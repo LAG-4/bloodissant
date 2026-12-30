@@ -1,0 +1,24 @@
+/// The shelf: things dropped on a small panel, to be dragged somewhere else later.
+namespace app
+
+/// What a job starting at the `n`th word carries as JSON.
+fn tail(job: str, f: Vec<str>, n: u64) -> str {
+    let at: u64 = 0
+    for k in 0..n { at += f[k].len() + 1 }
+    job[at..job.len()].clone()
+}
+fn read_items(s: str) -> Vec<core.shelf.Item> { match core.shelf.read(.Some(s.clone())) { .All { items, .. } => items, .Part { items, .. } => items, .Unreadable => [] } }
+/// Runs on another thread, as anything that asks the disk can take its time.
+fn shelf_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
+    match f[1] {
+        // Where the files are now: a serial number, what for, whether each must be the very file, and whether packages matter.
+        "find" => "shelf|found|${f[2]}|${f[3]}|${std.json.encode(mac.shelved_files(read_items(tail(job, f, 6)), f[4] == "1", f[5] == "1"))}"
+        "mark" => mac.shelf_mark(tail(job, f, 2))
+        "new" => {
+            let all = read_items(tail(job, f, 3))
+            let n: Option<mac.Living> = if all.is_empty() { .None } else { mac.newcomer(all[0]) }
+            "shelf|newer|${f[2]}|${if n is .Some(n) { std.json.encode(n) } else { "" }}"
+        }
+        _ => ""
+    }
+}
