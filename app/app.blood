@@ -349,6 +349,8 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             mac.bring_own(mac.unboxed(arg))
             return
         }
+        // A button doesn't end an edit by itself. What was typed counts before what the button does.
+        if name == "control:" { mac.end_edit(mac.pressed_in(arg)) }
         // An open menu runs the event loop, which needs the state.
         if name == "show:" {
             mac.menu_open(arg, mac.argument(1) != "--show")
