@@ -88,3 +88,22 @@ test "an app with a bar in its name leaves the others alone" { provide { mac.Mac
     drop_bare(move a)
     assert paths == ["/Applications/Notes | Work.app", "/Applications/Safari.app"]
 } }
+test "the calendar follows the date until a day is picked" { provide { mac.Mac, Hooks } {
+    mac.save_flag("notchCalendarEnabled", true)
+    mac.save_flag("notchCalendarCountdown", true)
+    let a = bare()
+    let _ = agenda_tick(mut a, 0.0)
+    let today = a.isle.agenda.selected
+    a.isle.agenda.selected = today - 86400.0
+    let _ = agenda_tick(mut a, 10.0)
+    let followed = a.isle.agenda.selected
+    a.isle.agenda.selected = today - 86400.0
+    a.isle.agenda.picked = true
+    let _ = agenda_tick(mut a, 20.0)
+    let stayed = a.isle.agenda.selected
+    mac.drop_key("notchCalendarEnabled")
+    mac.drop_key("notchCalendarCountdown")
+    drop_bare(move a)
+    assert followed == today
+    assert stayed == today - 86400.0
+} }
