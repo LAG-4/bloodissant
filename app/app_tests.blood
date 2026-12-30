@@ -136,3 +136,21 @@ test "what was typed is not kept with what was used" { provide { mac.Mac, Hooks 
     assert used.len() == 2
     assert used.contains("quick|go|ID1|") && used.contains("open|emoji")
 } }
+fn row(name: str) -> mac.Offer { mac.Offer { title: name.clone(), command: "type|$name" } }
+test "a selected row stays selected when others come in late" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.picking = "emoji"
+    a.emoji = [row("a"), row("b")]
+    refresh_picker(mut a)
+    a.picked = 1
+    a.emoji = [row("c"), row("a"), row("b")]
+    late_offers(mut a)
+    let moved = a.picked
+    a.picked = 0
+    a.emoji = [row("d"), row("c")]
+    late_offers(mut a)
+    let top = a.picked
+    drop_bare(move a)
+    assert moved == 2
+    assert top == 0
+} }

@@ -262,7 +262,7 @@ fn bar_done(mut a: App, result: str) -> bool needs { mac.Mac } {
         }
         _ => { return false }
     }
-    if a.picker.shown() && a.picking == (if rows[0] == "emoji" { "emoji" } else { "bar" }) { refresh_picker(mut a) }
+    if a.picker.shown() && a.picking == (if rows[0] == "emoji" { "emoji" } else { "bar" }) { late_offers(mut a) }
     true
 }
 
