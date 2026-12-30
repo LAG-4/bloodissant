@@ -272,3 +272,15 @@ test "a sound output with a bar in its name for itself can be chosen" { provide 
     assert on == ["Desk | USB"]
     assert off.is_empty()
 } }
+test "an app with a bar in its path can open what is on the shelf" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.shelf.s.items = [core.shelf.Item { id: "00000000-0000-4000-8000-00000000000A", kind: .File, title: "a.txt", path: "/a | b.txt" }]
+    let command = "shelf|do|open|00000000-0000-4000-8000-00000000000A|/Applications/Notes | Work.app"
+    let job = do_job(a, command, command.split("|"))
+    let o: Option<Opening> = try std.json.decode<Opening>(tail(job, job.split("|"), 3))
+    drop_bare(move a)
+    let o = o ?? Opening { with_app: "", items: "" }
+    let items = read_items(o.items)
+    assert o.with_app == "/Applications/Notes | Work.app"
+    assert items.len() == 1 && items[0].path == "/a | b.txt"
+} }
