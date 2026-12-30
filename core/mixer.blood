@@ -1,0 +1,47 @@
+/// One slider per app, even when several helper processes play sound.
+namespace core.mixer
+
+pub struct Source { pub object: u32, pub pid: i64, pub id: str, pub name: str, pub playing: bool }
+pub struct Row { pub id: str, pub name: str, pub objects: Vec<u32>, pub playing: bool }
+
+pub fn rows(sources: Vec<Source>, own: i64) -> Vec<Row> {
+    let out: Vec<Row> = []
+    for s in sources {
+        if s.object == 0 || s.pid <= 0 || s.pid == own { continue }
+        let id = if s.id == "" { "pid:${s.pid}" } else { s.id.clone() }
+        let i = 0u64
+        while i < out.len() && out[i].id != id { i += 1 }
+        if i == out.len() {
+            out.push(Row { id, name: if s.name != "" { s.name.clone() } else { id.clone() }, objects: [], playing: false })
+        }
+        if !out[i].objects.contains(s.object) { out[i].objects.push(s.object) }
+        if s.playing { out[i].playing = true }
+    }
+    for i in 0..out.len() { out[i].objects.sort() }
+    out
+}
+
+/// Percent is perceived loudness. Never turn a bad preference into a boost.
+pub fn gain(percent: i64) -> f32 {
+    if percent > 200 { return 1.0 }
+    if percent <= 0 { return 0.0 }
+    let v = percent.to_f64() / 100.0
+    (v * v).to_f32()
+}
+
+test "only the chosen processes reach a tap, sorted and without duplicates" {
+    let one = Source { object: 30, pid: 20, id: "a", name: "A", playing: false }
+    let two = Source { object: 4, pid: 21, id: "a", name: "A", playing: true }
+    let other = Source { object: 7, pid: 18, id: "", name: "", playing: true }
+    let r = rows([one, two.clone(), other.clone(), two], 18)
+    assert r.len() == 1
+    assert r[0].objects == [4u32, 30]
+    assert r[0].playing
+    assert rows([other], 20)[0].id == "pid:18"
+}
+test "a balanced slider is unity, half is minus twelve dB and double is four times" {
+    assert gain(-1) == 0.0 && gain(0) == 0.0
+    assert gain(50) == 0.25 && gain(100) == 1.0
+    assert gain(150) == 2.25 && gain(200) == 4.0
+    assert gain(201) == 1.0
+}
