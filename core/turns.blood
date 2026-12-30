@@ -301,7 +301,11 @@ pub fn money(c: Option<f64>) -> str {
     let cents = std.f64.round(c * 100.0).to_i64()
     "$$${cents / 100}.${two(cents % 100)}"
 }
-fn big(s: str) -> str { if s == "" { "" } else { "${s[0..1].upper()}${s[1..s.len()]}" } }
+fn big(s: str) -> str {
+    let n = std.num.min(1, s.len())
+    while !s.is_char_boundary(n) { n += 1 }
+    "${s[0..n].upper()}${s[n..s.len()]}"
+}
 /// `claude-opus-5-6` as `Opus 5.6`, `gpt-6.3-astra` as `GPT-6.3 Astra`.
 pub fn model_name(model: str) -> str {
     let id = plain(model)
@@ -401,4 +405,5 @@ test "how a turn is written" {
     assert length(41.6) == "42s" && length(725.0) == "12m 5s" && length(3725.0) == "1h 2m"
     assert money(.Some(3.417)) == "$$3.42" && money(.Some(0.004)) == "<$$0.01" && money(.Some(0.0)) == "" && money(.None) == ""
     assert model_name("claude-opus-5-6") == "Opus 5.6" && model_name("claude-haiku-4-5-20251001") == "Haiku 4.5" && model_name("gpt-6.3-astra") == "GPT-6.3 Astra"
+    assert model_name("claude-écho-5") == "Écho 5" && model_name("模型-1") == "模型-1"
 }
