@@ -198,3 +198,18 @@ test "a setting keeps the bars in its value" { provide { mac.Mac, Hooks } {
     drop_bare(move a)
     assert got == .Some("/Applications/Radio | Live.app")
 } }
+test "a new search takes away what went wrong with the last one" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 1
+    let _ = brew_done(mut a, "brew|bad|1|Error: not a valid regex")
+    let had = a.brew.problem != ""
+    brew_search(mut a)
+    let gone = a.brew.problem == ""
+    // A list that couldn't be read is still missing.
+    let _ = brew_done(mut a, "brew|bad|list|Error: no list")
+    brew_search(mut a)
+    let list = a.brew.problem != ""
+    drop_bare(move a)
+    assert had && gone
+    assert list
+} }

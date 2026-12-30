@@ -27,6 +27,8 @@ struct Brews {
     more: u64 = 1
     job: Option<BrewJob> = .None
     problem: str = ""
+    /// The problem came from a search, so the next one takes it away.
+    unfound: bool = false
     /// A tap Homebrew won't load before it is trusted, and what to do again afterwards.
     tap: str = ""
     again: str = ""
@@ -219,6 +221,10 @@ fn brew_search(mut a: App) needs { mac.Mac } {
     a.brew.more = 1
     a.brew.sought = q.clone()
     a.brew.seeking = q != ""
+    if a.brew.unfound {
+        a.brew.problem = ""
+        a.brew.unfound = false
+    }
     if q != "" { send(a, "brew|search|${a.brew.turn}|$q") }
 }
 
@@ -317,7 +323,10 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
             if core.brew.tap_named(after) is .Some(t) {
                 a.brew.tap = t.clone()
                 a.brew.again = "brew|refresh"
-            } else { a.brew.problem = if std.text.trim(after) == "" { "It took too long." } else { core.brew.problem(after) } }
+            } else {
+                a.brew.problem = if std.text.trim(after) == "" { "It took too long." } else { core.brew.problem(after) }
+                a.brew.unfound = first != "list"
+            }
         }
         "trusted" => {
             let again = std.mem.replace(mut a.brew.again, "")
