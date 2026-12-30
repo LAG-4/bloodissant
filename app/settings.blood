@@ -100,6 +100,7 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
                 add_row(mut p, a, core.settings.Toggle { key: IMAGES, title: "Offer to install the app in a disk image" })
                 fill_new_files(mut p, a)
             }
+            if title == "Windows and Dock" { fill_peek(mut p, a) }
             if title == HYPER { fill_hyper(mut p, a) }
             if title == "Quit protection" {
                 p.heading("Quit all apps")

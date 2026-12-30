@@ -11,7 +11,7 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         let bad = match a[0] {
             "scroll" => scroll(all), "debounce" => debounce(all), "glide" => glide(all), "links" => links(all), "hands" => hands(all)
             "layout" => layout(all), "text" => text(all), "buttons" => buttons(all), "windows" => windows(all), "snippets" => snippets(all)
-            "search" => search(all), "calc" => calc(all), "colors" => colors(all), "screen" => screen(all), "hyper" => hyper(all), "trace" => trace(all), "brew" => brew(all), "releases" => releases(all), "read" => read(all), "media" => media(all), "notes" => notes(all), "switcher" => switcher(all)
+            "search" => search(all), "calc" => calc(all), "colors" => colors(all), "screen" => screen(all), "hyper" => hyper(all), "trace" => trace(all), "brew" => brew(all), "releases" => releases(all), "read" => read(all), "media" => media(all), "notes" => notes(all), "switcher" => switcher(all), "previews" => previews(all)
             _ => 1
         }
         if bad == 0 { 0 } else { 1 }

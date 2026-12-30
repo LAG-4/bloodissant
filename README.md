@@ -55,6 +55,8 @@ Everything is set in one window:
 
 Holding ⌘Q too briefly shows a reminder:
 
+![Keep holding Command Q to quit](docs/images/notice.png)
+
 ### Switch windows
 
 Hold ⌘⇥, type to search, let go to switch.
@@ -64,8 +66,6 @@ Hold ⌘⇥, type to search, let go to switch.
 | One entry per app | Settings |
 |---|---|
 | ![A row of apps with the chosen one's windows above](docs/images/switcher-apps.png) | ![Window switcher settings](docs/images/switcher-settings.png) |
-
-![Keep holding Command Q to quit](docs/images/notice.png)
 
 ## Build
 

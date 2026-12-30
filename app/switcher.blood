@@ -41,6 +41,8 @@ struct Turn {
     warm: i64 = 0
     /// Pictures came that the panel doesn't show yet.
     fresh: bool = false
+    /// The windows are made up, so no pictures are taken of them.
+    sampled: bool = false
 }
 fn new_turn() -> Turn { Turn { deck: mac.new_deck() } }
 
@@ -264,7 +266,8 @@ fn shot_came(mut a: App, l: mac.Obj) needs { mac.Mac } {
     let image = mac.list_item(l, 1)
     let listed = false
     for i in a.turn.items { if i.id == id { listed = true } }
-    if !listed || !image.ok() { return }
+    let over_dock = peek_shows(a, id)
+    if !(listed || over_dock) || !image.ok() { return }
     a.turn.deck.picture(id, image)
     a.turn.clock += 1
     let left: Vec<(i64, u64, u64)> = []
@@ -278,14 +281,25 @@ fn shot_came(mut a: App, l: mac.Obj) needs { mac.Mac } {
         a.turn.fresh = true
         mac.later_with(a.target, c"command:", mac.ns("switch|pictures"), 0.04)
     }
+    if over_dock && !a.peek.fresh {
+        a.peek.fresh = true
+        mac.later_with(a.target, c"command:", mac.ns("peek|pictures"), 0.04)
+    }
+    for i in a.peek.items { shown.push(i.id) }
+    for p in a.peek.pins { for i in p.items { shown.push(i.id) } }
     for k in core.switcher.stale(a.turn.kept, shown, 48, 64 * 1024 * 1024) { drop_shot(mut a, k) }
 }
-/// Windows as `take_shots` wants them, without those of apps whose windows are private.
-fn shots_of(all: Vec<core.switcher.Item>, scale: f64) -> str needs { mac.Mac } {
+/// Windows as `take_shots` wants them, with the longer side of each picture at `most`.
+fn shots_of(all: Vec<core.switcher.Item>, most: i64) -> str {
     let out: Vec<str> = []
-    let hidden = core.settings.Store.list(NO_PICTURES)
-    for i in all { if i.id != 0 && !hidden.contains(i.bundle) { out.push("${i.id}/${i.frame.w}/${i.frame.h}/${i.small}") } }
-    if out.is_empty() { "" } else { "switch|shots|${(640.0 * scale).to_i64()}|${std.text.join(out, ";")}" }
+    for i in all { if i.id != 0 { out.push("${i.id}/${i.frame.w}/${i.frame.h}/${i.small}") } }
+    if out.is_empty() { "" } else { "switch|shots|$most|${std.text.join(out, ";")}" }
+}
+fn switch_shots(all: Vec<core.switcher.Item>, scale: f64) -> str needs { mac.Mac } { if in_front_of(NO_PICTURES) { "" } else { shots_of(all, (640.0 * scale).to_i64()) } }
+/// Whether an app of this list is in front.
+fn in_front_of(key: str) -> bool needs { mac.Mac } {
+    let list = core.settings.Store.list(key)
+    !list.is_empty() && list.contains(mac.app_id(mac.front_app()))
 }
 const NO_PICTURES: str = "switcherPreviewExcludedApps"
 
@@ -480,7 +494,7 @@ fn show_turn(mut a: App, again: bool) needs { mac.Mac } {
     for i in s.all { if i.pid != mac.own_pid() && !a.turn.asks.contains(i.owner) { a.turn.asks.push(i.owner) } }
     if a.turn.on { read_windows(mut a) }
     if !s.prefs.simple && a.turn.on && mac.may_look() {
-        let job = shots_of(s.all, a.turn.style.scale)
+        let job = switch_shots(s.all, a.turn.style.scale)
         if job != "" { send(a, job) }
     }
 }
@@ -488,7 +502,7 @@ fn show_turn(mut a: App, again: bool) needs { mac.Mac } {
 fn warm(mut a: App) needs { mac.Mac } {
     let id = if a.turn.uses.windows.is_empty() { 0 } else { a.turn.uses.windows[0] }
     for i in a.turn.items { if i.id == id && id != 0 && i.pid == a.turn.front {
-        let job = shots_of([i.clone()], core.switcher.scale_of(core.settings.Store.text("switcherPreviewSize") ?? ""))
+        let job = switch_shots([i.clone()], core.switcher.scale_of(core.settings.Store.text("switcherPreviewSize") ?? ""))
         if job != "" { send(a, job) }
     } }
 }
@@ -644,8 +658,8 @@ fn slide_on(mut a: App) needs { mac.Mac } {
     if a.turn.deck.edge(s.at) == a.turn.edge { mac.later_with(a.target, c"command:", mac.ns("switch|edge|${a.turn.edge_n}"), 0.2) } else { a.turn.edge = 0 }
 }
 
-/// The panel with made-up windows, to look at: a line of the file for each, as app|title|picture|state.
-fn sample_turn(mut a: App, mode: str, path: str) needs { mac.Mac } {
+/// Made-up windows: a line of the file for each, as app|title|picture|state.
+fn sample_items(mut a: App, path: str) -> Vec<core.switcher.Item> needs { mac.Mac } {
     let all: Vec<core.switcher.Item> = []
     let pids: Map<str, i64> = Map.new()
     let id: i64 = 0
@@ -662,6 +676,11 @@ fn sample_turn(mut a: App, mode: str, path: str) needs { mac.Mac } {
         if f[2] != "" { a.turn.deck.picture(id, mac.sample_picture(f[2])) }
         all.push(core.switcher.Item { id: if f[1] == "" { 0 } else { id }, pid, owner: pid, title: f[1].clone(), app, shown: true, small: f[3] == "small", veiled: f[3] == "veiled", full: f[3] == "full" })
     }
+    all
+}
+/// The panel with made-up windows, to look at.
+fn sample_turn(mut a: App, mode: str, path: str) needs { mac.Mac } {
+    let all = sample_items(mut a, path)
     let prefs = core.switcher.Prefs { icons: mode == "icons", simple: mode == "simple" || mode == "names", merge: mode == "simple" }
     let (_, free) = mac.displays()
     if all.is_empty() || free.is_empty() { return }
@@ -682,7 +701,7 @@ fn try_turns(target: mac.Obj) needs { mac.Mac } {
     let at = 0.0
     for step in mac.argument(3).split(";") {
         let wait: Option<f64> = try std.num.parse_f64(step)
-        if wait is .Some(w) { at += w } else { mac.later_with(target, c"command:", mac.ns(if step == "tell" { "switch|tell" } else { step }), at) }
+        if wait is .Some(w) { at += w } else { mac.later_with(target, c"command:", mac.ns(if step == "tell" { if mac.argument(1) == PEEK_TRIAL { "peek|tell" } else { "switch|tell" } } else { step }), at) }
     }
 }
 fn tell_turn(a: App) needs { mac.Mac } {
@@ -730,7 +749,7 @@ fn fill_switch(mut p: mac.Page, a: App) needs { mac.Mac } {
     p.row("Screen recording", if mac.may_look() { [mac.status("Allowed", "green")] } else { [mac.button(a.target, "switch|look", "Allow…")] }, false)
     pick_one(mut p, a, "Size", "switcherPreviewSize", [("normal", "Medium"), ("small", "Small"), ("large", "Large"), ("xlarge", "Largest")])
     add_row(mut p, a, line("minimalWindowPreviews", "Nothing but the picture"))
-    p.row("Keep these apps' windows private", [pick_apps(a.target, NO_PICTURES)], false)
+    p.row("Take no pictures while one of these is in front", [pick_apps(a.target, NO_PICTURES)], false)
     p.heading("Panel")
     pick_one(mut p, a, "Appears on", "switcherScreenPlacement", [("pointer", "The display with the pointer"), ("activeWindow", "The display in use"), ("menuBar", "The main display")])
     let waits: Vec<(str, str)> = []

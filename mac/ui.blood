@@ -96,6 +96,8 @@ pub fn label(words: str, size: f64, bold: bool, tint: str) -> Obj needs { Rt } {
     Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 4)
     l
 }
+/// How wide a label must be to show all its words. The size AppKit gives leaves out the space at both ends.
+fn label_width(l: Obj) -> f64 needs { Rt, Win } { std.f64.ceil(Win.size(l, Rt.sel(c"intrinsicContentSize")).x) + 5.0 }
 pub fn Page.title(mut p: Page, words: str) needs { Rt, Draw } {
     place(p, label(words, 22.0, true, ""), EDGE, p.y, p.w - EDGE * 2.0, 28.0)
     p.y += 42.0

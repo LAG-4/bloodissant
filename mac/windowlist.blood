@@ -216,8 +216,8 @@ fn runs() -> Vec<core.switcher.Runs> needs { Rt } {
 }
 
 /// What was learned last time, which only changed apps are asked about again, and what the main thread knows: apps to
-/// ask anyway, this app's own windows, and the displays.
-pub struct Census { pub said: Map<i64, core.switcher.Said>, pub was: Map<i64, str>, pub titles: Map<i64, str>, pub ask: Vec<i64> = [], pub mine: Map<i64, str>, pub screens: Vec<core.layout.Rect> = [], pub name: str = "", pub trusted: bool = true, pub stamp: u64 = 0 }
+/// ask anyway, this app's own windows, and the displays. With `only` just that app is asked.
+pub struct Census { pub said: Map<i64, core.switcher.Said>, pub was: Map<i64, str>, pub titles: Map<i64, str>, pub ask: Vec<i64> = [], pub mine: Map<i64, str>, pub screens: Vec<core.layout.Rect> = [], pub name: str = "", pub trusted: bool = true, pub stamp: u64 = 0, pub only: i64 = 0 }
 /// The windows found. `front` lists those on show from the front, `ids` every ordinary window there is.
 pub struct Listing { pub items: Vec<core.switcher.Item> = [], pub census: Census, pub front: Vec<i64> = [], pub fronts: Vec<i64> = [], pub ids: Set<i64>, pub apps: Set<i64>, pub rooms: core.switcher.Rooms = core.switcher.Rooms {}, pub asked: u64 = 0 }
 pub fn new_census() -> Census { Census { said: Map.new(), was: Map.new(), titles: Map.new(), mine: Map.new() } }
@@ -298,7 +298,7 @@ pub fn Census.read(move l: Census) -> Listing needs { Rt, Ax, Ev, Win, Dl, Peer 
     let asked: u64 = 0
     let fresh: Vec<i64> = []
     if l.trusted { for r in all_runs {
-        if r.banned || r.pid == me || !of.contains(r.pid) { continue }
+        if r.banned || r.pid == me || !of.contains(r.pid) || (l.only != 0 && of.lookup(r.pid) != .Some(l.only)) { continue }
         let now = state.lookup(r.pid) ?? ""
         let old = l.said.lookup(r.pid)
         let same = l.was.lookup(r.pid) == .Some(now)

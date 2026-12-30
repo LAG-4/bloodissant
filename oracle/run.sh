@@ -54,6 +54,8 @@ swiftc -O oracle/notes/main.swift "$src"/QuickTools/ScratchpadSupport.swift "$sr
 notes=$!
 swiftc -O oracle/switcher/main.swift build/oracle/switcher.swift build/oracle/switcher-rules.swift "$src"/{ScrollWheelSupport,SmoothScrollSupport,EventTimestamp}.swift "$src"/Switcher/{WindowUseOrder,SwitcherWindowSelection}.swift -o build/oracle/switcher &
 switcher=$!
+swiftc -O oracle/previews/main.swift "$src"/DockPreview/DockPreviewSupport.swift "$src"/DockClick/DockClickSupport.swift -o build/oracle/previews &
+previews=$!
 "$blood" build parity.main -o build/oracle/parity >/dev/null
 wait $scroll
 wait $glide
@@ -76,9 +78,10 @@ wait $releases
 wait $media
 wait $notes
 wait $switcher
+wait $previews
 
 failed=0
-for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes switcher; do
+for area in scroll glide debounce links hands layout text buttons windows snippets search calc colors screen hyper trace brew releases media notes switcher previews; do
     # The update rules are worked out for a home folder called /Users/x.
     CFFIXED_USER_HOME=/Users/x build/oracle/$area "$cases" > build/oracle/$area.txt
     build/oracle/parity $area build/oracle/$area.txt || failed=1

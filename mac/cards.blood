@@ -1,0 +1,281 @@
+/// The panel over a Dock icon: a card for each window of the app. A pinned one has a head to drag it by. Clicks land on a clear
+/// view above the cards, which passes them on as `peek|mouse|PANEL|WHAT`.
+namespace mac
+
+pub extern service Cardly { @c_symbol("bl_card") fn touched() -> std.ffi.CFn<fn(Obj, Sel, Obj) -> ()>; }
+/// How the panel looks: `solid` is its background's strength, `quits` that closing a card quits the app.
+@derive(Copy)
+pub struct Dress { pub scale: f64 = 1.0, pub plain: bool = false, pub solid: f64 = 1.0, pub side: core.previews.Side = .Bottom, pub pinned: bool = false }
+@derive(Copy, Eq)
+pub enum On { Outside, Nothing, Card { at: u64 }, Close { at: u64 }, Small { at: u64 } }
+@derive(Copy)
+struct Face { id: i64, r: core.layout.Rect, ring: Obj, tools: Obj, title: Obj, wide: f64, room: f64, full: bool, small: bool }
+pub struct Cards { pub window: Obj = NIL, pub n: i64 = 0, root: Obj = NIL, glass: Obj = NIL, holder: Obj = NIL, page: Obj = NIL, faces: Vec<Face> = [], over: i64 = 0, chosen: i64 = 0, plain: bool = false, glide: i64 = 0 }
+
+fn card_view() -> Obj needs { Rt, Draw, Cardly } {
+    let c = Rt.cls(c"BLCards")
+    if c.ok() { return c }
+    c = Rt.alloc_class(flipped_class(), c"BLCards", 0)
+    for m in [c"mouseDown:", c"mouseDragged:", c"mouseUp:", c"rightMouseDown:", c"otherMouseDown:"] { let _ = Rt.add_method(c, Rt.sel(m), Cardly.touched(), c"v@:@") }
+    let _ = Draw.add_yes(c, Rt.sel(c"acceptsFirstMouse:"), Draw.flipped(), c"c@:@")
+    Rt.register_class(c)
+    c
+}
+@c_fn("bl_card")
+pub fn card_touched(this: Obj, cmd: Sel, e: Obj) {
+    provide { Rt } {
+        let name = selector(cmd)
+        if Rt.attached(this, Rt.sel(c"bl-head")) == 1 {
+            if name == "mouseDown:" { Rt.v_o(Rt.o(this, Rt.sel(c"window")), Rt.sel(c"performWindowDragWithEvent:"), e) }
+            return
+        }
+        let what = match name { "mouseDown:" => if Rt.i(e, Rt.sel(c"modifierFlags")) & 0x40000 != 0 { "menu" } else { "down" }, "mouseDragged:" => "drag", "mouseUp:" => "up", "rightMouseDown:" => "menu", _ => if Rt.i(e, Rt.sel(c"buttonNumber")) == 2 { "middle" } else { "" } }
+        if what != "" { Rt.v_o(Obj { raw: Rt.attached(this, Rt.sel(c"bl-to")) }, Rt.sel(c"command:"), ns("peek|mouse|${Rt.attached(this, Rt.sel(c"bl-n"))}|$what")) }
+    }
+}
+fn catcher(target: Obj, n: i64, head: bool) -> Obj needs { Rt, Draw, Cardly } {
+    let v = Rt.o(Rt.o(alloc(card_view()), Rt.sel(c"init")), Rt.sel(c"autorelease"))
+    Rt.attach(v, Rt.sel(c"bl-to"), target.raw, 0)
+    Rt.attach(v, Rt.sel(c"bl-n"), n.to_u64(), 0)
+    Rt.attach(v, Rt.sel(c"bl-head"), if head { 1 } else { 0 }, 0)
+    Rt.v_b(v, Rt.sel(c"setAccessibilityElement:"), false)
+    v
+}
+
+fn Cards.make(mut b: Cards, target: Obj) needs { Rt, Draw, Win, Boards } {
+    let (w, glass) = glass_panel(300.0, 200.0, false)
+    Rt.v_b(w, Rt.sel(c"setAcceptsMouseMovedEvents:"), true)
+    Rt.v_b(w, Rt.sel(c"setHasShadow:"), true)
+    Rt.v_b(w, Rt.sel(c"setAllowsToolTipsWhenApplicationIsInactive:"), true)
+    // On every Space, and left out of other apps' window lists.
+    Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 64 | 256 | (if b.n == 0 { 8 } else { 0 }))
+    // The background can fade while the cards stay as they are.
+    let root = Rt.o(Win.framed(alloc(flipped_class()), Rt.sel(c"initWithFrame:"), 0.0, 0.0, 300.0, 200.0), Rt.sel(c"autorelease"))
+    let _ = Rt.o(glass, Rt.sel(c"retain"))
+    Rt.v_o(w, Rt.sel(c"setContentView:"), root)
+    Rt.v_i(glass, Rt.sel(c"setAutoresizingMask:"), 2 | 16)
+    Rt.v_o(root, Rt.sel(c"addSubview:"), glass)
+    Rt.v(glass, Rt.sel(c"release"))
+    Rt.v_f(Rt.o(glass, Rt.sel(c"layer")), Rt.sel(c"setCornerRadius:"), 18.0)
+    let area = Boards.area(alloc(Rt.cls(c"NSTrackingArea")), Rt.sel(c"initWithRect:options:owner:userInfo:"), 0.0, 0.0, 0.0, 0.0, 1 | 2 | 128 | 512, target, NIL)
+    Rt.v_o(root, Rt.sel(c"addTrackingArea:"), area)
+    Rt.v(area, Rt.sel(c"release"))
+    b.window = w
+    b.root = root
+    b.glass = glass
+}
+/// Lays the cards out in `at`. `shots` has the pictures, and icons to use instead of the apps' own.
+pub fn Cards.show(mut b: Cards, target: Obj, items: Vec<core.switcher.Item>, shots: Deck, d: Dress, at_: core.layout.Rect) needs { Rt, Draw, Win, Boards, Cardly } {
+    if !b.window.ok() { b.make(target) }
+    let c = core.previews.card(d.scale, d.plain)
+    let up = core.previews.upright(d.side, d.pinned)
+    let head = if d.pinned { core.previews.HEAD } else { 0.0 }
+    if b.holder.ok() { Rt.v(b.holder, Rt.sel(c"removeFromSuperview")) }
+    b.faces = []
+    b.over = 0
+    b.glide += 1
+    b.plain = d.plain
+    Rt.v_f(b.glass, Rt.sel(c"setAlphaValue:"), d.solid)
+    let n = items.len().to_f64()
+    let run = n * (if up { c.h } else { c.w }) + std.f64.max(0.0, n - 1.0) * c.gap + c.edge * 2.0
+    let w = if up { at_.w } else { std.f64.max(run, at_.w) }
+    let h = if up { std.f64.max(run, at_.h - head) } else { at_.h - head }
+    let p = page(w, target)
+    for k in 0..items.len() {
+        let step = k.to_f64() * ((if up { c.h } else { c.w }) + c.gap) + c.edge
+        b.lay_card(p, items[k], shots, d, c, if up { core.layout.Rect { x: c.edge, y: step, w: c.w, h: c.h } } else { core.layout.Rect { x: step, y: c.edge, w: c.w, h: c.h } })
+    }
+    place(p, catcher(target, b.n, false), 0.0, 0.0, w, h)
+    let hold = page(at_.w, target)
+    if d.pinned { b.lay_head(hold, target, items, shots, at_.w, c.edge) }
+    Draw.frame(p.view, Rt.sel(c"setFrame:"), 0.0, 0.0, w, h)
+    if w > at_.w + 0.5 || h > at_.h - head + 0.5 {
+        let s = Rt.o(scroller(0.0, at_.w, at_.h - head, 0), Rt.sel(c"autorelease"))
+        Rt.v_b(s, Rt.sel(c"setHasVerticalScroller:"), false)
+        place(hold, s, 0.0, head, at_.w, at_.h - head)
+        Rt.v_o(s, Rt.sel(c"setDocumentView:"), p.view)
+    } else { place(hold, p.view, 0.0, head, w, h) }
+    Draw.frame(hold.view, Rt.sel(c"setFrame:"), 0.0, 0.0, at_.w, at_.h)
+    Win.v_rect(b.window, Rt.sel(c"setFrame:display:"), at_.x, at_.y, at_.w, at_.h, true)
+    Rt.v_o(b.root, Rt.sel(c"addSubview:"), hold.view)
+    b.holder = hold.view
+    b.page = p.view
+    if !b.shown() { Rt.v(b.window, Rt.sel(c"orderFrontRegardless")) }
+    let on = b.chosen
+    b.chosen = 0
+    b.choose(on)
+}
+fn Cards.lay_card(mut b: Cards, p: Page, i: core.switcher.Item, shots: Deck, d: Dress, c: core.previews.Card, r: core.layout.Rect) needs { Rt, Draw, Win } {
+    let ring = box_view("#FFFFFF24", "accent", 14.0)
+    place(p, ring, r.x, r.y, r.w, r.h)
+    Rt.v_b(ring, Rt.sel(c"setHidden:"), true)
+    let area = core.layout.Rect { x: r.x + c.pad, y: r.y + c.pad, w: c.shot.0, h: c.shot.1 }
+    if !d.plain { place(p, box_view("#FFFFFF0F", "", 10.0), area.x, area.y, area.w, area.h) }
+    let v = shots.shot(p, i, core.previews.grown(area, -c.inset), c.icon)
+    let pictured = shots.pictured(i.id)
+    if !pictured { Rt.v_f(v, Rt.sel(c"setAlphaValue:"), 0.35) }
+    let face = Face { id: i.id, r, ring, tools: NIL, title: NIL, wide: 0.0, room: 0.0, full: i.full, small: i.small }
+    if !d.plain {
+        if pictured { place(p, shots.icon(i.pid), area.x + 7.0 - c.badge * 0.094, area.y + area.h - 7.0 - c.badge * 0.906, c.badge, c.badge) }
+        signs(p, core.switcher.Item { pid: i.pid, owner: i.owner, small: i.small, full: i.full, away: i.away }, area.x + area.w - 3.0, area.y + area.h - 7.0, 18.0)
+        let y = area.y + area.h + c.under
+        // The title slides inside a view of its own when it is too long.
+        let room = area.w - 40.0
+        let slot = page(room, p.target)
+        Rt.v_b(slot.view, Rt.sel(c"setClipsToBounds:"), true)
+        let t = label(i.label(), 12.0, false, "")
+        let wide = label_width(t)
+        place(slot, t, 0.0, 0.0, std.f64.min(wide, room), 16.0)
+        place(p, slot.view, area.x, y, room, 16.0)
+        if i.under() != "" { place(p, label(i.under(), 10.5, false, "dim"), area.x, y + 16.0, room, 13.0) }
+        let tools = page(36.0, p.target)
+        place(tools, sign_view("xmark.circle.fill", 13.0, "red"), 0.0, 0.0, 16.0, 16.0)
+        if !i.full { place(tools, sign_view(if i.small { "plus.circle.fill" } else { "minus.circle.fill" }, 13.0, "dim"), 20.0, 0.0, 16.0, 16.0) }
+        place(p, tools.view, area.x + area.w - 36.0, y, 36.0, 16.0)
+        Rt.v_b(tools.view, Rt.sel(c"setHidden:"), true)
+        face.tools = tools.view
+        face.title = t
+        face.wide = wide
+        face.room = room
+    }
+    b.faces.push(face)
+}
+/// The app's name to drag the panel by, which window is chosen, and buttons to go through them, let go and close.
+fn Cards.lay_head(b: Cards, p: Page, target: Obj, items: Vec<core.switcher.Item>, shots: Deck, w: f64, edge: f64) needs { Rt, Draw, Win, Cardly } {
+    let h = core.previews.HEAD
+    let ids: Vec<i64> = []
+    for i in items { ids.push(i.id) }
+    let right = w - edge
+    let tools: Vec<(str, str, str)> = [("xmark", "close", "Close")]
+    if ids.len() > 1 {
+        tools.push(("chevron.right", "next", "Next window"))
+        tools.push(("chevron.left", "back", "Previous window"))
+    }
+    for (sign, what, says) in tools {
+        right -= 24.0
+        let v = Rt.o_oso(eager_class(), Rt.sel(c"buttonWithTitle:target:action:"), ns(""), Sel { raw: target.raw }, Obj { raw: Rt.sel(c"control:").raw })
+        send_to(v, target, "peek|head|${b.n}|$what")
+        Rt.v_b(v, Rt.sel(c"setBordered:"), false)
+        Rt.v_o(v, Rt.sel(c"setImage:"), Rt.o_oo(Rt.cls(c"NSImage"), Rt.sel(c"imageWithSystemSymbolName:accessibilityDescription:"), ns(sign), ns(says)))
+        Rt.v_o(v, Rt.sel(c"setContentTintColor:"), color("dim"))
+        Rt.v_o(v, Rt.sel(c"setToolTip:"), ns(says))
+        place(p, v, right, 4.0, 22.0, 20.0)
+    }
+    if !items.is_empty() {
+        place(p, shots.icon(items[0].pid), edge, 6.0, 16.0, 16.0)
+        let t = label(items[0].app, 12.0, true, "")
+        let tw = std.f64.min(label_width(t), std.f64.max(20.0, right - edge - 70.0))
+        place(p, t, edge + 22.0, 6.0, tw, 16.0)
+        let now = core.previews.place(b.chosen, ids)
+        if now != "" && right - edge - 30.0 - tw > 34.0 { let _ = pill(p, now, edge + 28.0 + tw, 6.0, 16.0, "card", "dim") }
+    }
+    place(p, catcher(target, b.n, true), 0.0, 0.0, std.f64.max(0.0, right - 2.0), h)
+}
+pub fn Cards.shown(b: Cards) -> bool needs { Rt } { b.window.ok() && Rt.b(b.window, Rt.sel(c"isVisible")) }
+pub fn Cards.hide(mut b: Cards) needs { Rt } {
+    if b.window.ok() { Rt.v_o(b.window, Rt.sel(c"orderOut:"), NIL) }
+    b.chosen = 0
+    b.over = 0
+    b.glide += 1
+}
+/// Hides the panel and gives it back.
+pub fn Cards.end(move b: Cards) needs { Rt } {
+    if b.window.ok() {
+        Rt.v_o(b.window, Rt.sel(c"orderOut:"), NIL)
+        // Its own click may still be under way.
+        Rt.v(Rt.o(b.window, Rt.sel(c"retain")), Rt.sel(c"autorelease"))
+        Rt.v(b.window, Rt.sel(c"release"))
+    }
+}
+pub fn Cards.frame(b: Cards) -> core.layout.Rect needs { Rt, Win } { Win.rect(b.window, Rt.sel(c"frame")) }
+/// Puts the mark on a window, 0 for none.
+pub fn Cards.choose(mut b: Cards, id: i64) needs { Rt } {
+    if b.chosen == id { return }
+    b.chosen = id
+    for f in b.faces { Rt.v_b(f.ring, Rt.sel(c"setHidden:"), f.id != id) }
+    b.tool_up()
+}
+fn Cards.tool_up(b: Cards) needs { Rt } { for f in b.faces { if f.tools.ok() { Rt.v_b(f.tools, Rt.sel(c"setHidden:"), f.id != b.chosen && f.id != b.over) } } }
+pub fn Cards.reveal(b: Cards, id: i64) needs { Rt, Draw } { for f in b.faces { if f.id == id { let _ = Draw.reveal(b.page, Rt.sel(c"scrollRectToVisible:"), f.r.x - 10.0, f.r.y - 10.0, f.r.w + 20.0, f.r.h + 20.0) } } }
+/// What is under a point of the screen.
+pub fn Cards.under(b: Cards, x: f64, y: f64) -> On needs { Rt, Win, Boards } {
+    if !b.shown() { return .Outside }
+    let m = Point { x, y }
+    let f = b.frame()
+    if !core.previews.inside(f, m.x, m.y) { return .Outside }
+    let q = Boards.point(b.page, Rt.sel(c"convertPoint:fromView:"), m.x - f.x, m.y - f.y, NIL)
+    for k in 0..b.faces.len() {
+        let c = b.faces[k]
+        if !core.previews.inside(c.r, q.x, q.y) { continue }
+        if c.tools.ok() {
+            let t = Win.rect(c.tools, Rt.sel(c"frame"))
+            if core.previews.inside(core.previews.grown(t, 2.0), q.x, q.y) {
+                if q.x < t.x + 18.0 { return .Close { at: k } }
+                if !c.full { return .Small { at: k } }
+            }
+        }
+        return .Card { at: k }
+    }
+    .Nothing
+}
+/// The pointer is over a window's card, or over none with 0. A long title slides to its end and back.
+pub fn Cards.hover(mut b: Cards, target: Obj, id: i64) needs { Rt, Draw } {
+    if b.over == id { return }
+    for f in b.faces { if f.id == b.over && f.wide > f.room { slide_title(f, 0.0, 0.0) } }
+    b.over = id
+    b.glide += 1
+    b.tool_up()
+    for f in b.faces { if f.id == id && f.wide > f.room { later_with(target, c"command:", ns("peek|glide|${b.n}|${b.glide}|1"), 0.6) } }
+}
+fn slide_title(f: Face, by: f64, seconds: f64) needs { Rt, Draw } {
+    Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"beginGrouping"))
+    Rt.v_f(Rt.o(Rt.cls(c"NSAnimationContext"), Rt.sel(c"currentContext")), Rt.sel(c"setDuration:"), seconds)
+    // Cut at its end while it rests, whole while it moves.
+    let w = if by == 0.0 && seconds == 0.0 { std.f64.min(f.wide, f.room) } else { f.wide }
+    if seconds > 0.0 { Draw.frame(f.title, Rt.sel(c"setFrame:"), if by == 0.0 { f.room - f.wide } else { 0.0 }, 0.0, f.wide, 16.0) }
+    Draw.frame(Rt.o(f.title, Rt.sel(c"animator")), Rt.sel(c"setFrame:"), by, 0.0, w, 16.0)
+    Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"endGrouping"))
+}
+pub fn Cards.glides(b: Cards, target: Obj, turn: i64, out: bool) needs { Rt, Draw } {
+    if turn != b.glide { return }
+    for f in b.faces { if f.id == b.over && f.wide > f.room {
+        let seconds = std.f64.max(0.6, (f.wide - f.room) / 40.0)
+        slide_title(f, if out { f.room - f.wide } else { 0.0 }, seconds)
+        later_with(target, c"command:", ns("peek|glide|${b.n}|$turn|${if out { "0" } else { "1" }}"), seconds + 1.2)
+    } }
+}
+
+/// The picture that follows the pointer while a window is dragged out of the panel.
+pub fn ghost(image: Obj) -> Obj needs { Rt, Draw, Win } {
+    let z = Win.size(image, Rt.sel(c"size"))
+    let w = z.x * 0.22
+    let h = z.y * 0.22
+    if w < 1.0 || h < 1.0 { return NIL }
+    let g = Win.panel(alloc(Rt.cls(c"NSPanel")), Rt.sel(c"initWithContentRect:styleMask:backing:defer:"), 0.0, 0.0, w, h, 128, 2, false)
+    for (s, v) in [(c"setOpaque:", false), (c"setHidesOnDeactivate:", false), (c"setReleasedWhenClosed:", false), (c"setIgnoresMouseEvents:", true), (c"setHasShadow:", true)] { Rt.v_b(g, Rt.sel(s), v) }
+    Rt.v_i(g, Rt.sel(c"setLevel:"), 101)
+    Rt.v_o(g, Rt.sel(c"setBackgroundColor:"), color("clear"))
+    Rt.v_i(g, Rt.sel(c"setCollectionBehavior:"), 1 | 8 | 64 | 256)
+    let v = photo(image)
+    Rt.v_f(v, Rt.sel(c"setAlphaValue:"), 0.55)
+    Rt.v_o(g, Rt.sel(c"setContentView:"), v)
+    ghost_follow(g)
+    Rt.v(g, Rt.sel(c"orderFrontRegardless"))
+    g
+}
+pub fn ghost_follow(g: Obj) needs { Rt, Win } {
+    if !g.ok() { return }
+    let m = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    let f = Win.rect(g, Rt.sel(c"frame"))
+    Win.v_rect(g, Rt.sel(c"setFrame:display:"), m.x, m.y - f.h, f.w, f.h, false)
+}
+pub fn ghost_end(g: Obj) needs { Rt } {
+    if !g.ok() { return }
+    Rt.v_o(g, Rt.sel(c"orderOut:"), NIL)
+    Rt.v(g, Rt.sel(c"release"))
+}
+/// Where the pointer is, in AppKit's terms.
+pub fn mouse_at() -> (f64, f64) needs { Rt, Win } {
+    let m = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    (m.x, m.y)
+}

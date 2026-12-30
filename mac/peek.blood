@@ -1,0 +1,369 @@
+/// The Dock as previews need it: the pointer near it, the app behind each icon, and keeping it on show for a while.
+namespace mac
+
+pub extern service Peeks { @c_symbol("bl_peek") fn tap() -> std.ffi.CFn<fn(u64, u32, Obj, u64) -> Obj>; }
+
+/// What the input thread watches for. `top` is the height of the first display, which events count down from. `keys` tells of
+/// every key press too, while a hiding Dock is kept on show.
+pub struct PeekPrefs { pub on: bool = false, pub dock: core.previews.Dock = core.previews.Dock {}, pub screens: Vec<core.layout.Rect> = [], pub top: f64 = 0.0, pub keys: bool = false }
+linear struct Peeking { p: PeekPrefs, tap: Obj = NIL, to: Obj, near: bool = false, open: std.sync.Shared<std.sync.Atomic<u64>>, moves: std.sync.Shared<std.sync.Atomic<u64>> }
+const MOVED: u32 = 5
+
+fn on_peek(mut s: Peeking, kind: u32, e: Obj) needs { Rt, Ev } {
+    if kind == OFF_TIMEOUT || kind == OFF_USER {
+        if s.tap.ok() { Ev.tap_enable(s.tap, true) }
+        return
+    }
+    if kind == KEY_DOWN {
+        tell_app(s.to, "peek|key")
+        return
+    }
+    let at = Ev.location(e)
+    let y = s.p.top - at.y
+    let near = false
+    for r in s.p.screens { if core.previews.inside(core.previews.grown(r, 1.0), at.x, y) && core.previews.near(s.p.dock, at.x, y, r) { near = true } }
+    // Away from the Dock nothing leaves this thread.
+    if !near && peek(s.open) == 0 {
+        if s.near { tell_app(s.to, "peek|away") }
+        s.near = false
+        return
+    }
+    s.near = near
+    if kind != MOVED {
+        tell_app(s.to, "peek|press")
+        return
+    }
+    // 0: the app waits for a move. 1: it was told of one. 2: there were more since.
+    let was = s.moves.with { a => a.swap(2, .AcqRel) }
+    if was == 0 {
+        poke(s.moves, 1)
+        tell_app(s.to, "peek|move")
+    }
+}
+@c_fn("bl_peek")
+pub fn peek_tap(_proxy: u64, kind: u32, e: Obj, user: u64) -> Obj {
+    provide { Rt, Ev } {
+        let s = std.hot.box_take<Peeking>(user)
+        on_peek(mut s, kind, e)
+        std.hot.box_put<Peeking>(user, move s)
+        e
+    }
+}
+fn end_peek(id: u64) needs { Ev } {
+    let s = std.hot.box_into_inner<Peeking>(id)
+    detach(s.tap)
+    let Peeking { open, moves, .. } = move s
+    std.sync.Shared.release_atomic(move open)
+    std.sync.Shared.release_atomic(move moves)
+}
+fn set_peek(id: u64, p: PeekPrefs, to: Obj, lines: Lines, l: Obj, mode: Obj) -> u64 needs { Ev, Peeks } {
+    if id != 0 {
+        let s = std.hot.box_take<Peeking>(id)
+        let same = p.on && s.p.keys == p.keys
+        if same { s.p = p.clone() }
+        std.hot.box_put<Peeking>(id, move s)
+        if same { return id }
+        end_peek(id)
+    }
+    if !p.on { return 0 }
+    let made: u64 = match std.hot.try_box_new<Peeking>(Peeking { p: p.clone(), to, open: lines.open.share(), moves: lines.moves.share() }) { .Ok(n) => n, .Err(s) => {
+        let Peeking { open, moves, .. } = move s
+        std.sync.Shared.release_atomic(move open)
+        std.sync.Shared.release_atomic(move moves)
+        return 0
+    } }
+    // Only listens, after everyone else.
+    let tap = Ev.tap_create(STAGE_SESSION, 1, 1, 1 << MOVED.to_u64() | 1 << LEFT_DOWN.to_u64() | 1 << RIGHT_DOWN.to_u64() | 1 << OTHER_DOWN.to_u64() | (if p.keys { 1 << KEY_DOWN.to_u64() } else { 0 }), Peeks.tap(), made)
+    if !tap.ok() {
+        end_peek(made)
+        return 0
+    }
+    let s = std.hot.box_take<Peeking>(made)
+    s.tap = tap
+    std.hot.box_put<Peeking>(made, move s)
+    attach(tap, l, mode)
+    made
+}
+/// Whether a panel is open or about to be, so moves count wherever they are.
+pub fn Input.peeking(i: Input, on: bool) { poke(i.lines.open, if on { 1 } else { 0 }) }
+/// Says that a move was dealt with, and whether there were more in the meantime.
+pub fn Input.moved_on(i: Input) -> bool {
+    let was = i.lines.moves.with { a => a.swap(0, .AcqRel) }
+    was == 2
+}
+pub fn Input.still_moving(i: Input) { poke(i.lines.moves, 1) }
+
+fn dock_value(name: str) -> Obj needs { Rt, Shared } { Shared.read(ns(name), ns(DOCK_ID), user(), any_host()) }
+fn dock_number(name: str) -> Option<f64> needs { Rt, Shared, Ev } {
+    let v = dock_value(name)
+    if !v.ok() { return .None }
+    let n = if is_text(v) || number(v).is_some() { .Some(Rt.f(v, Rt.sel(c"doubleValue"))) } else { .None }
+    Ev.release(v)
+    n
+}
+/// The Dock's settings as they are now.
+pub fn dock_now() -> core.previews.Dock needs { Rt, Shared, Ev } {
+    let _ = Shared.sync(ns(DOCK_ID), user(), any_host())
+    let v = dock_value("orientation")
+    let side = if is_text(v) { text(v) } else { "" }
+    if v.ok() { Ev.release(v) }
+    core.previews.dock(side, (dock_number("autohide") ?? 0.0) != 0.0, dock_number("tilesize"), (dock_number("magnification") ?? 0.0) != 0.0, dock_number("largesize"))
+}
+
+/// Icons seen before and the processes they were found to stand for. An icon keeps its process when it is dragged elsewhere.
+pub struct Tiles { seen: Vec<(u64, Obj)> = [], pairs: Vec<(str, Vec<core.previews.Pair>)> = [] }
+fn Tiles.known(mut t: Tiles, e: Obj) -> u64 needs { Ev, Watcher } {
+    for (n, o) in t.seen { if Watcher.same(o, e) { return n } }
+    let n: u64 = if t.seen.is_empty() { 1 } else { t.seen[t.seen.len() - 1].0 + 1 }
+    t.seen.push((n, Ev.retain(e)))
+    n
+}
+@derive(Copy, Eq)
+enum Behind { Nothing, Nobody, App { pid: i64 } }
+/// Whether an icon shows its app as running. One that can't say counts as running; `.1` is false when it didn't answer.
+fn lit(e: Obj) -> (bool, bool) needs { Rt, Ax, Ev } {
+    let v = NIL
+    let code = Ax.value(e, ns("AXIsApplicationRunning"), mut v)
+    let on = if v.ok() { (number(v) ?? 1) != 0 } else { true }
+    if v.ok() { Ev.release(v) }
+    (on, code == 0 || code == -25212 || code == -25205)
+}
+/// The path of the app an icon is for, "" when it is for something else.
+fn tile_path(e: Obj) -> (str, bool) needs { Rt, Ax, Ev } {
+    let v = NIL
+    let code = Ax.value(e, ns("AXURL"), mut v)
+    if !v.ok() { return ("", code == 0 || code == -25212 || code == -25205) }
+    let s = if Rt.b_o(v, Rt.sel(c"isKindOfClass:"), Rt.cls(c"NSURL")) { real_path(v) } else { "" }
+    Ev.release(v)
+    (s, true)
+}
+/// The process an icon stands for. An app that runs several times has an icon for each, all with the same path.
+fn behind(e: Obj, mut t: Tiles) -> Behind needs { Rt, Ax, Ev, Proc, Watcher, Peer } {
+    let (path, _) = tile_path(e)
+    if path == "" { return .Nothing }
+    let all: Vec<core.previews.Instance> = []
+    let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+    for i in 0..count(list) {
+        let app = at(list, i)
+        if Rt.i(app, Rt.sel(c"activationPolicy")) != 0 || Rt.b(app, Rt.sel(c"isTerminated")) || real_path(Rt.o(app, Rt.sel(c"bundleURL"))) != path { continue }
+        let pid = Rt.i32(app, Rt.sel(c"processIdentifier"))
+        let at_us = started(pid)
+        all.push(core.previews.Instance { pid: pid.to_i64(), born: if at_us == 0 { .None } else { .Some(at_us.to_f64()) } })
+    }
+    if all.is_empty() { return .Nothing }
+    if all.len() == 1 && lit(e).0 { return .App { pid: all[0].pid } }
+    // More than one process, or an icon kept after its process ended: the other icons of the app tell which.
+    let tiles: Vec<u64> = []
+    let whole = true
+    let mine = t.known(e)
+    let row = ax_element(e, "AXParent")
+    let items = if row.ok() && ax_text(row, "AXRole") == "AXList" { ax_get(row, "AXChildren") } else { NIL }
+    if is_list(items) {
+        for i in 0..count(items) {
+            let o = at(items, i)
+            if !Watcher.same(o, e) {
+                let (p, said) = tile_path(o)
+                if !said { whole = false }
+                if p != path { continue }
+            }
+            let (on, said) = lit(o)
+            if !said { whole = false }
+            if on { tiles.push(t.known(o)) }
+        }
+    } else {
+        whole = false
+        tiles.push(mine)
+    }
+    for o in [items, row] { if o.ok() { Ev.release(o) } }
+    if all.len() == 1 {
+        for n in tiles { if n != mine { return .Nobody } }
+        return .App { pid: all[0].pid }
+    }
+    let was: Vec<core.previews.Pair> = []
+    let others: Vec<(str, Vec<core.previews.Pair>)> = []
+    for (p, list) in t.pairs { if p == path { was = list.clone() } else { others.push((p.clone(), list.clone())) } }
+    let now = core.previews.pairs(tiles, all, was, whole)
+    if whole && tiles.len() == all.len() {
+        others.push((path, now.clone()))
+        t.pairs = others
+    }
+    for p in now { if p.tile == mine { return .App { pid: p.pid } } }
+    .Nobody
+}
+fn clean_name(s: str) -> str { std.text.lower(std.text.replace(s.split("\n")[0], ".app", "").trim()) }
+fn pid_behind(e: Obj) -> i64 needs { Watcher } {
+    let p: i32 = 0
+    if Watcher.pid(e, mut p) == 0 { p.to_i64() } else { 0 }
+}
+/// The app whose Dock icon is at this point, with the icon's place, as `pid/x/y/w/h` in the events' terms. "" for none.
+/// The Dock can take its time to answer, so this is for another thread.
+pub fn icon_at(x: f64, y: f64, dock: i64, mut t: Tiles) -> str needs { Rt, Win, Ax, Ev, Proc, Watcher, Peer } {
+    if dock == 0 { return "" }
+    let all: Vec<core.previews.Layer> = []
+    let list = Win.windows(1, 0)
+    for i in 0..(if list.ok() { count(list) } else { 0 }) {
+        let w = at(list, i)
+        let b = field(w, "kCGWindowBounds")
+        let alpha = field(w, "kCGWindowAlpha")
+        all.push(core.previews.Layer {
+            pid: listed_window(w, "kCGWindowOwnerPID"), level: listed_window(w, "kCGWindowLayer"), solid: !alpha.ok() || Rt.f(alpha, Rt.sel(c"doubleValue")) > 0.0
+            r: core.layout.Rect { x: reach(b, ns("X")), y: reach(b, ns("Y")), w: reach(b, ns("Width")), h: reach(b, ns("Height")) }
+        })
+    }
+    if list.ok() { Ev.release(list) }
+    let who = core.previews.owner(x, y, all, dock, 20, Ev.getpid().to_i64())
+    if who == .Other { return "" }
+    let e = NIL
+    if who == .Covered {
+        e = hit(x, y)
+        if !e.ok() { return "" }
+        if pid_behind(e) != dock {
+            Ev.release(e)
+            return ""
+        }
+    } else {
+        let d = Ax.app(dock.to_i32())
+        let _ = Ax.patience(d, 0.25)
+        let _ = Win.at(d, x.to_f32(), y.to_f32(), mut e)
+        Ev.release(d)
+        if !e.ok() { return "" }
+    }
+    let chain: Vec<Obj> = [e]
+    for _ in 0..8 {
+        let up = ax_element(chain[chain.len() - 1], "AXParent")
+        if !up.ok() { break }
+        chain.push(up)
+    }
+    let pid: i64 = 0
+    let r: Option<core.layout.Rect> = .None
+    let done = false
+    for c in chain { if !done && pid_behind(c) == dock { match behind(c, mut t) {
+        .App { pid: p } => if frame_of(c) is .Some(f) {
+            pid = p
+            r = .Some(f)
+            done = true
+        }
+        .Nobody => { done = true }
+        .Nothing => {}
+    } } }
+    // An icon without a path can still carry its app's name.
+    if !done {
+        let words: Vec<str> = []
+        for c in chain { for a in ["AXTitle", "AXDescription", "AXHelp", "AXValue"] {
+            let s = ax_text(c, a)
+            if s != "" { words.push(clean_name(s)) }
+        } }
+        let apps = Rt.o(workspace(), Rt.sel(c"runningApplications"))
+        for i in 0..count(apps) {
+            let app = at(apps, i)
+            if done || Rt.i(app, Rt.sel(c"activationPolicy")) != 0 || Rt.b(app, Rt.sel(c"isTerminated")) { continue }
+            let file = text(Rt.o(Rt.o(app, Rt.sel(c"bundleURL")), Rt.sel(c"lastPathComponent")))
+            if words.contains(clean_name(text(Rt.o(app, Rt.sel(c"localizedName"))))) || (file != "" && words.contains(clean_name(file))) {
+                for c in chain { if r.is_none() && pid_behind(c) == dock { r = frame_of(c) } }
+                pid = Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64()
+                done = true
+            }
+        }
+    }
+    for c in chain { Ev.release(c) }
+    if r is .Some(f) { if pid != 0 && f.w > 0.0 && f.h > 0.0 { return "$pid/${f.x}/${f.y}/${f.w}/${f.h}" } }
+    ""
+}
+
+const DOCK_LIB: std.ffi.CStr = c"/System/Library/Frameworks/ApplicationServices.framework/Frameworks/HIServices.framework/HIServices"
+/// Whether the Dock hides, asked of the Dock itself. `.None` when this macOS doesn't say.
+pub fn dock_hides() -> Option<bool> needs { Dl } { if private_call(DOCK_LIB, c"CoreDockGetAutoHideEnabled", 0, 0) is .Some(v) { .Some(v & 255 != 0) } else { .None } }
+fn dock_hide(on: bool) -> bool needs { Dl } {
+    if dock_hides().is_none() { return false }
+    let _ = private_call(DOCK_LIB, c"CoreDockSetAutoHideEnabled", if on { 1 } else { 0 }, 0)
+    dock_hides() == .Some(on)
+}
+const HELD_DOCK: str = "dockPreviewRestoreAutohide"
+/// Keeps a hiding Dock on show. The promise to undo it is saved first, so the next start keeps it should this one end badly.
+pub fn hold_dock() -> bool needs { Rt, Dl, core.settings.Store } {
+    if core.settings.on(HELD_DOCK) || dock_hides() != .Some(true) { return false }
+    save_flag(HELD_DOCK, true)
+    if dock_hide(false) { return true }
+    free_dock()
+    false
+}
+pub fn free_dock() needs { Rt, Dl, core.settings.Store } { if core.settings.on(HELD_DOCK) && dock_hide(true) { drop_key(HELD_DOCK) } }
+
+/// Puts a window away or brings it back, trying again while its app is slow to follow. Says which it is in the end.
+pub fn put_away(owner: i64, id: i64, away: bool) -> bool needs { Rt, Ax, Ev, Win, Dl, Peer } {
+    let w = element_of(owner, id, true)
+    if !w.ok() { return !away }
+    if ax_flag(w, "AXMinimized") != away {
+        for wait in [40000u32, 120000, 280000, 550000] {
+            if ax_flag(w, "AXMinimized") != away { let _ = Win.set(w, ns("AXMinimized"), truth(away)) }
+            let _ = Ev.usleep(wait)
+            if ax_flag(w, "AXMinimized") == away { break }
+        }
+    }
+    let now = ax_flag(w, "AXMinimized")
+    Ev.release(w)
+    now
+}
+/// Moves a window's upper left corner to a point, in the events' terms, and onto the Space on show at the pointer.
+pub fn put_at(pid: i64, owner: i64, id: i64, x: f64, y: f64, space: u64) -> bool needs { Rt, Ax, Ev, Win, Dl, Peer } {
+    let app = app_of(pid)
+    if app.ok() && Rt.b(app, Rt.sel(c"isHidden")) { let _ = Rt.b(app, Rt.sel(c"unhide")) }
+    let w = element_of(owner, id, true)
+    if !w.ok() { return false }
+    let v = Win.pair(1, Point { x, y })
+    let ok = Win.set(w, ns("AXPosition"), v) == 0
+    Ev.release(v)
+    if space != 0 && !(spaces_of(id) ?? [space]).contains(space) { let _ = private_call3(SKYLIGHT, c"CGSMoveWindowsToManagedSpace", wire(), array([boxed(id)]).raw, space) }
+    // Once it is in place, so it comes out right there.
+    if ax_flag(w, "AXMinimized") { let _ = Win.set(w, ns("AXMinimized"), truth(false)) }
+    Ev.release(w)
+    ok
+}
+/// The Space on show on the display under the pointer, 0 when it can't be told.
+pub fn space_at_pointer() -> u64 needs { Rt, Win, Dl, Ev, Power } {
+    let rows = space_rows()
+    if rows.is_empty() { return 0 }
+    if rows.len() == 1 { return rows[0].now }
+    let p = Win.size(Rt.cls(c"NSEvent"), Rt.sel(c"mouseLocation"))
+    let list = Rt.o(Rt.cls(c"NSScreen"), Rt.sel(c"screens"))
+    for i in 0..count(list) {
+        let f = Win.rect(at(list, i), Rt.sel(c"frame"))
+        if !core.previews.inside(f, p.x, p.y) { continue }
+        let n = number(field(Rt.o(at(list, i), Rt.sel(c"deviceDescription")), "NSScreenNumber")) ?? 0
+        let id = private_call(SKYLIGHT, c"CGDisplayCreateUUIDFromDisplayID", n.to_u64(), 0) ?? 0
+        if id == 0 { return 0 }
+        let words = Obj { raw: private_call(c"/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", c"CFUUIDCreateString", 0, id) ?? 0 }
+        Ev.release(Obj { raw: id })
+        let name = text(words)
+        if words.ok() { Ev.release(words) }
+        for k in 0..rows.len() { if rows[k].display == name || (i == 0 && rows[k].display == "Main") { return rows[k].now } }
+    }
+    0
+}
+/// Gives a window the place it had before the Dock was kept on show, if macOS made it fit the smaller screen since.
+pub fn put_back(owner: i64, id: i64, was: core.layout.Rect, screen: core.layout.Rect) needs { Rt, Ax, Ev, Win, Dl, Peer } {
+    if front_app() == 0 || focus_of(owner) != id { return }
+    let w = element_of(owner, id, false)
+    if !w.ok() { return }
+    if !ax_flag(w, "AXFullScreen") && !ax_flag(w, "AXMinimized") { if frame_of(w) is .Some(now) { if core.previews.squeezed(now, was, screen) {
+        let p = Win.pair(1, Point { x: was.x, y: was.y })
+        let z = Win.pair(2, Point { x: was.w, y: was.h })
+        for (name, v) in [("AXPosition", p), ("AXSize", z), ("AXPosition", p)] { let _ = Win.set(w, ns(name), v) }
+        Ev.release(p)
+        Ev.release(z)
+    } } }
+    Ev.release(w)
+}
+/// The windows of one app that can be switched to, front to back. For another thread.
+pub fn windows_of_app(pid: i64, screens: Vec<core.layout.Rect>) -> Vec<core.switcher.Item> needs { Rt, Ax, Ev, Win, Dl, Peer } {
+    let c = new_census()
+    c.trusted = true
+    c.screens = screens.clone()
+    c.only = pid
+    let Listing { items, .. } = (move c).read()
+    let out: Vec<core.switcher.Item> = []
+    for i in items { if i.pid == pid && !i.alone() { out.push(i.clone()) } }
+    out
+}
+/// A window on a Space that isn't on show.
+pub fn elsewhere(id: i64) -> bool needs { Rt, Dl, Ev } { parked(id) }

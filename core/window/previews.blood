@@ -1,0 +1,204 @@
+/// Previews of an app's windows over its Dock icon: when they open, where they go and how large they are.
+/// Coordinates are AppKit's: y grows upwards.
+namespace core.previews
+
+@derive(Copy, Eq)
+pub enum Side { Bottom, Left, Right }
+/// What the Dock's own settings say. `tile` is the size an icon has under the pointer.
+@derive(Copy)
+pub struct Dock { pub side: Side = .Bottom, pub hides: bool = false, pub tile: f64 = 64.0 }
+pub fn dock(side: str, hides: bool, tile: Option<f64>, grows: bool, large: Option<f64>) -> Dock {
+    let size = std.f64.min(std.f64.max(tile ?? 64.0, 16.0), 256.0)
+    let most = std.f64.min(std.f64.max(large ?? 128.0, 16.0), 256.0)
+    Dock { side: match std.text.lower(side.trim()) { "left" => .Left, "right" => .Right, _ => .Bottom }, hides, tile: if grows { std.f64.max(size, most) } else { size } }
+}
+/// How far from the Dock's edge the pointer may already mean one of its icons.
+pub fn band(tile: f64) -> f64 { std.f64.max(160.0, tile * 1.5 + 60.0) }
+pub fn near(d: Dock, x: f64, y: f64, screen: core.layout.Rect) -> bool {
+    let b = band(d.tile)
+    match d.side { .Bottom => y <= screen.y + b, .Left => x <= screen.x + b, .Right => x >= screen.x + screen.w - b }
+}
+
+/// Which apps get previews.
+@derive(Copy, Eq)
+pub enum Scope { All, Only, Except }
+pub fn scope(s: str) -> Scope { match s { "selectedOnly" => .Only, "allExceptSelected" => .Except, _ => .All } }
+pub fn allows(s: Scope, listed: bool) -> bool { match s { .All => true, .Only => listed, .Except => !listed } }
+/// Whether text can be an app's identifier.
+pub fn is_id(s: str) -> bool {
+    for part in s.split(".") {
+        if part == "" { return false }
+        for k in 0..part.len() {
+            let c = part.byte(k)
+            if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 || c == 45 || c == 95) { return false }
+        }
+    }
+    true
+}
+pub fn delay(ms: i64) -> f64 { std.num.clamp(ms, 200, 900).to_f64() / 1000.0 }
+/// How long after the pointer came to rest the windows are looked up, so they are there when the panel is due.
+pub fn ahead(delay: f64) -> f64 { std.f64.max(0.0, delay - 0.1) }
+/// From one icon to the next while a panel is open, and out of reach until it closes.
+pub const NEXT: f64 = 0.1
+pub const LEAVE: f64 = 0.22
+pub fn solid(v: f64) -> f64 { if v.is_finite() { std.f64.min(std.f64.max(v, 0.4), 1.0) } else { 1.0 } }
+
+/// A card's measures. Spaces shrink with small pictures, but don't grow with large ones.
+@derive(Copy)
+pub struct Card { pub w: f64, pub h: f64, pub shot: (f64, f64), pub pad: f64, pub under: f64, pub inset: f64, pub gap: f64, pub edge: f64, pub icon: f64, pub badge: f64 }
+pub const TITLE: f64 = 29.0
+pub const HEAD: f64 = 28.0
+pub fn card(scale: f64, plain: bool) -> Card {
+    let less = std.f64.min(scale, 1.0)
+    let w = std.f64.floor(200.0 * scale / 8.0) * 8.0
+    let inset = std.f64.round(5.0 * less)
+    let pad = std.f64.round(10.0 * less)
+    let under = std.f64.round(7.0 * less)
+    let shot = (w + inset * 2.0, w * 5.0 / 8.0 + inset * 2.0)
+    Card { w: shot.0 + pad * 2.0, h: shot.1 + pad * 2.0 + (if plain { 0.0 } else { under + TITLE }), shot, pad, under, inset, gap: std.f64.round(8.0 * less), edge: pad, icon: std.f64.round(52.0 * scale), badge: std.f64.round(32.0 * scale) }
+}
+/// Cards go below each other beside a Dock at the side, unless the panel is pinned.
+pub fn upright(side: Side, pinned: bool) -> bool { !pinned && side != .Bottom }
+fn most(card: f64, edge: f64, screen: f64) -> f64 { std.f64.max(card + edge * 2.0, std.f64.min(screen * 0.9, screen - 16.0)) }
+pub fn seen(n: u64, screen: core.layout.Rect, side: Side, pinned: bool, c: Card) -> u64 {
+    let up = upright(side, pinned)
+    let one = if up { c.h } else { c.w }
+    let room = most(one, c.edge, if up { screen.h } else { screen.w })
+    let fits = std.num.max(1, std.f64.trunc((room - c.edge * 2.0 + c.gap) / (one + c.gap)).to_i64()).to_u64()
+    std.num.min(std.num.max(1, n), fits)
+}
+pub fn size(n: u64, screen: core.layout.Rect, side: Side, pinned: bool, c: Card) -> (f64, f64) {
+    let up = upright(side, pinned)
+    let k = seen(n, screen, side, pinned, c).to_f64()
+    let one = if up { c.h } else { c.w }
+    let run = k * one + (k - 1.0) * c.gap + c.edge * 2.0
+    let long = std.f64.min(run, most(one, c.edge, if up { screen.h } else { screen.w }))
+    let head = if pinned { HEAD } else { 0.0 }
+    if up { (c.w + c.edge * 2.0, long + head) } else { (long, c.h + c.edge * 2.0 + head) }
+}
+fn within(v: f64, lo: f64, hi: f64) -> f64 { std.f64.min(std.f64.max(v, lo), std.f64.max(lo, hi)) }
+/// Keeps a frame on the screen, 8 points from its edges.
+pub fn kept(f: core.layout.Rect, screen: core.layout.Rect) -> core.layout.Rect {
+    core.layout.Rect { x: within(f.x, screen.x + 8.0, screen.x + screen.w - f.w - 8.0), y: within(f.y, screen.y + 8.0, screen.y + screen.h - f.h - 8.0), w: f.w, h: f.h }
+}
+/// The panel's place beside an icon. A Dock that hides leaves no gap, as the pointer couldn't cross it.
+pub fn frame(icon: core.layout.Rect, size: (f64, f64), screen: core.layout.Rect, d: Dock) -> core.layout.Rect {
+    let gap = if d.hides { 0.0 } else { 6.0 }
+    let w = std.f64.min(size.0, std.f64.max(1.0, screen.w - 16.0))
+    let h = std.f64.min(size.1, std.f64.max(1.0, screen.h - 16.0))
+    let mx = icon.x + icon.w / 2.0 - w / 2.0
+    let my = icon.y + icon.h / 2.0 - h / 2.0
+    kept(match d.side { .Bottom => core.layout.Rect { x: mx, y: icon.y + icon.h + gap, w, h }, .Left => core.layout.Rect { x: icon.x + icon.w + gap, y: my, w, h }, .Right => core.layout.Rect { x: icon.x - w - gap, y: my, w, h } }, screen)
+}
+
+pub fn inside(r: core.layout.Rect, x: f64, y: f64) -> bool { x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+pub fn grown(r: core.layout.Rect, by: f64) -> core.layout.Rect { core.layout.Rect { x: r.x - by, y: r.y - by, w: r.w + by * 2.0, h: r.h + by * 2.0 } }
+/// Whether the pointer is still on its way from the icon to the panel.
+pub fn on_the_way(x: f64, y: f64, icon: core.layout.Rect, panel: core.layout.Rect, side: Side) -> bool {
+    let m = 12.0
+    if inside(grown(icon, m), x, y) || inside(grown(panel, m), x, y) { return true }
+    let (a, b) = match side { .Bottom => (icon.y + icon.h, panel.y), .Left => (icon.x + icon.w, panel.x), .Right => (panel.x + panel.w, icon.x) }
+    let lo = std.f64.min(a, b)
+    let long = std.f64.max(0.0, std.f64.max(a, b) - lo)
+    inside(match side { .Bottom => core.layout.Rect { x: icon.x - m, y: lo, w: icon.w + m * 2.0, h: long }, _ => core.layout.Rect { x: lo, y: icon.y - m, w: long, h: icon.h + m * 2.0 } }, x, y)
+}
+
+/// "2/5" for the chosen window, "5" when none is.
+pub fn place(at: i64, ids: Vec<i64>) -> str {
+    if ids.len() < 2 { return "" }
+    for k in 0..ids.len() { if ids[k] == at && at != 0 { return "${k + 1}/${ids.len()}" } }
+    "${ids.len()}"
+}
+pub fn beside(at: i64, ids: Vec<i64>, by: i64) -> i64 {
+    if ids.is_empty() { return 0 }
+    if ids.len() == 1 { return ids[0] }
+    let now: i64 = if by < 0 { 0 } else { -1 }
+    for k in 0..ids.len() { if ids[k] == at && at != 0 {
+        now = k.to_i64()
+        break
+    } }
+    let n = ids.len().to_i64()
+    ids[((now + by + n) % n).to_u64()]
+}
+
+/// Where a window dropped at the pointer goes: under it by its upper left corner, and wholly on the screen when it fits.
+pub fn dropped(x: f64, y: f64, w: f64, h: f64, screen: core.layout.Rect) -> (f64, f64) {
+    if !(screen.w > 0.0 && screen.h > 0.0 && w > 0.0 && h > 0.0) { return (x, y) }
+    (std.f64.min(std.f64.max(x, screen.x), screen.x + screen.w - std.f64.min(w, screen.w)), std.f64.min(std.f64.max(y, screen.y + std.f64.min(h, screen.h)), screen.y + screen.h))
+}
+/// Whether a window was made to fit the smaller space beside a Dock that was kept on show.
+pub fn squeezed(now: core.layout.Rect, was: core.layout.Rect, screen: core.layout.Rect) -> bool {
+    let empty = was.w <= 0.0 || was.h <= 0.0 || screen.w <= 0.0 || screen.h <= 0.0 || now.w <= 0.0 || now.h <= 0.0
+    let held = was.x >= screen.x && was.y >= screen.y && was.x + was.w <= screen.x + screen.w && was.y + was.h <= screen.y + screen.h
+    if empty || held || now == was { return false }
+    let x = std.f64.max(was.x, screen.x)
+    let y = std.f64.max(was.y, screen.y)
+    let cut = core.layout.Rect { x, y, w: std.f64.min(was.x + was.w, screen.x + screen.w) - x, h: std.f64.min(was.y + was.h, screen.y + screen.h) - y }
+    let w = std.f64.min(was.w, screen.w)
+    let h = std.f64.min(was.h, screen.h)
+    let moved = core.layout.Rect { x: std.f64.min(x, screen.x + screen.w - w), y: std.f64.min(y, screen.y + screen.h - h), w, h }
+    (cut.w > 0.0 && cut.h > 0.0 && now.near(cut, 2.0)) || now.near(moved, 2.0)
+}
+
+/// A window on the screen as the window server lists them, front to back.
+@derive(Copy)
+pub struct Layer { pub pid: i64, pub level: i64, pub r: core.layout.Rect, pub solid: bool }
+@derive(Copy, Eq)
+pub enum Owner { Dock, Other, Covered }
+/// Whether the Dock has the pointer. `Covered` when something lies over it, which may still let the pointer through.
+pub fn owner(x: f64, y: f64, all: Vec<Layer>, dock: i64, level: i64, me: i64) -> Owner {
+    let over = false
+    for w in all {
+        let strip = w.pid == dock && w.level == level
+        if !w.solid || w.pid == me && !strip || !inside(if strip { grown(w.r, 8.0) } else { w.r }, x, y) { continue }
+        if strip { return if over { .Covered } else { .Dock } }
+        over = true
+    }
+    .Other
+}
+
+/// A process of an app that runs several times, and the Dock icon it was found to belong to.
+@derive(Copy, Eq)
+pub struct Instance { pub pid: i64, pub born: Option<f64> = .None }
+@derive(Copy, Eq)
+pub struct Pair { pub tile: u64, pub pid: i64, pub born: Option<f64> = .None }
+/// Icons to processes. What was known stays as long as both are there; the rest go by age, once the numbers agree.
+pub fn pairs(tiles: Vec<u64>, all: Vec<Instance>, was: Vec<Pair>, whole: bool) -> Vec<Pair> {
+    let out: Vec<Pair> = []
+    for p in was {
+        let lives = false
+        for i in all { if i.pid == p.pid && i.born == p.born { lives = true } }
+        let had = false
+        for o in out { if o.pid == p.pid || o.tile == p.tile { had = true } }
+        if lives && !had && tiles.contains(p.tile) { out.push(p) }
+    }
+    if !whole || tiles.len() != all.len() { return out }
+    let free: Vec<Instance> = []
+    for i in all {
+        let had = false
+        for o in out { if o.pid == i.pid { had = true } }
+        if !had { free.push(i) }
+    }
+    for k in 1..free.len() {
+        let j = k
+        while j > 0 && older(free[j], free[j - 1]) {
+            let t = free[j]
+            free[j] = free[j - 1]
+            free[j - 1] = t
+            j -= 1
+        }
+    }
+    let n: u64 = 0
+    for t in tiles {
+        let had = false
+        for o in out { if o.tile == t { had = true } }
+        if had || n >= free.len() { continue }
+        out.push(Pair { tile: t, pid: free[n].pid, born: free[n].born })
+        n += 1
+    }
+    out
+}
+fn older(a: Instance, b: Instance) -> bool {
+    if a.born == b.born { return a.pid < b.pid }
+    if a.born is .Some(x) { if b.born is .Some(y) { x < y } else { false } } else { true }
+}

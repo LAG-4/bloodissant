@@ -65,22 +65,14 @@ fn ordinary(pid: i64) -> Vec<i64> needs { Rt, Win, Ev } {
     out
 }
 /// The app whose Dock icon is at this point; 0 for anything else in the Dock.
-fn dock_app(x: f64, y: f64) -> i64 needs { Rt, Win, Ax, Ev } {
+fn dock_app(x: f64, y: f64) -> i64 needs { Rt, Win, Ax, Ev, Proc, Watcher, Peer } {
     let e = hit(x, y)
     if !e.ok() { return 0 }
     let pid: i64 = 0
     if ax_text(e, "AXSubrole") == "AXApplicationDockItem" {
-        let u = ax_get(e, "AXURL")
-        if u.ok() {
-            let path = real_path(u)
-            let list = Rt.o(workspace(), Rt.sel(c"runningApplications"))
-            for i in 0..count(list) {
-                let app = at(list, i)
-                if Rt.i(app, Rt.sel(c"activationPolicy")) != 0 { continue }
-                if path != "" && real_path(Rt.o(app, Rt.sel(c"bundleURL"))) == path { pid = Rt.i32(app, Rt.sel(c"processIdentifier")).to_i64() }
-            }
-            Ev.release(u)
-        }
+        let t = Tiles {}
+        if behind(e, mut t) is .App { pid: p } { pid = p }
+        for (_, o) in t.seen { Ev.release(o) }
     }
     Ev.release(e)
     pid
@@ -111,7 +103,7 @@ fn unseen(s: Seen) needs { Ev } {
 }
 /// What a click at this point of the Dock should do, and to which app. `front` is in front now, and `ours` is the app whose
 /// windows the last such click minimized.
-pub fn dock_look(x: f64, y: f64, p: core.dock.Prefs, front: i64, ours: i64) -> str needs { Rt, Win, Ax, Ev, Dl } {
+pub fn dock_look(x: f64, y: f64, p: core.dock.Prefs, front: i64, ours: i64) -> str needs { Rt, Win, Ax, Ev, Dl, Proc, Watcher, Peer } {
     let pid = dock_app(x, y)
     if pid == 0 || pid == Ev.getpid().to_i64() || (pid != front && pid != ours) { return "|0" }
     let s = seen(pid)

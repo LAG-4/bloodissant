@@ -136,8 +136,8 @@ fn Deck.chip(mut b: Deck, target: Obj, s: core.switcher.Session, w: f64, h: f64)
     let words = if s.typed == "" { "Type to search" } else { s.typed.clone() }
     let l = label(words, 12.0, true, if s.typed == "" { "dim" } else { "" })
     let n = label("${s.list.len()}/${s.all.len()}", 11.0, false, "dim")
-    let lw = std.f64.min(Win.size(l, Rt.sel(c"intrinsicContentSize")).x + 2.0, 220.0)
-    let nw = Win.size(n, Rt.sel(c"intrinsicContentSize")).x + 2.0
+    let lw = std.f64.min(label_width(l), 220.0)
+    let nw = label_width(n)
     let all = lw + nw + 52.0
     let p = page(all, target)
     place(p, box_view("card", "", 14.0), 0.0, 0.0, all, 28.0)
@@ -383,7 +383,7 @@ fn Deck.lay_own(mut b: Deck, target: Obj, s: core.switcher.Session, r: core.swit
     let p = page(whole.w, target)
     place(p, b.icon(now.pid), 20.0 * k, 0.0, 20.0 * k, 20.0 * k)
     let title = label(now.app, 13.0 * k, true, "")
-    let tw = std.f64.min(Win.size(title, Rt.sel(c"intrinsicContentSize")).x + 4.0, whole.w * 0.5)
+    let tw = std.f64.min(label_width(title), whole.w * 0.5)
     place(p, title, 47.0 * k, 1.5 * k, tw, 18.0 * k)
     if own.len() > 1 { let _ = pill(p, "${at + 1}/${own.len()}", 47.0 * k + tw + 6.0 * k, 1.0 * k, 18.0 * k, "card", "dim") }
     let (cw, ch) = r.card()
@@ -480,6 +480,8 @@ pub fn Deck.forget(mut b: Deck, id: i64) needs { Rt } {
     if b.shots.lookup(id) is .Some(old) { Rt.v(old, Rt.sel(c"release")) }
     let _ = b.shots.remove(id)
 }
+/// A window's picture, or nil.
+pub fn Deck.image(b: Deck, id: i64) -> Obj { b.shots.lookup(id) ?? NIL }
 pub fn Deck.pictured(b: Deck, id: i64) -> bool { b.shots.contains(id) }
 
 /// Looks to choose from, each a small drawing of the panel it stands for.

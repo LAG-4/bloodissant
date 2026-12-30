@@ -1,0 +1,787 @@
+/// Previews over the Dock. The input thread says when the pointer moves near it, another thread asks the Dock which icon is
+/// meant and the app for its windows, and this decides what opens and closes.
+namespace app
+
+/// An icon the pointer rests on: the app's process and where the icon is.
+@derive(Copy)
+struct Icon { pid: i64, r: core.layout.Rect }
+/// A panel that stays until it is closed.
+struct Pin { n: i64, pid: i64, items: Vec<core.switcher.Item>, cards: mac.Cards, census: Option<mac.Census> = .None, at: i64 = 0 }
+/// A press on a card: which panel and card, and where the pointer was.
+@derive(Copy)
+struct Grip { n: i64, on: mac.On, id: i64, x: f64, y: f64 }
+struct Peek {
+    on: bool = false
+    dock: core.previews.Dock = core.previews.Dock {}
+    /// The icon being waited on, which wait it is, whether its time is up, and its windows once they are known.
+    want: Option<Icon> = .None
+    turn: i64 = 0
+    due: bool = false
+    list: Option<Vec<core.switcher.Item>> = .None
+    /// The panel on show: its app, and whether the pointer has been in it.
+    open: Option<Icon> = .None
+    items: Vec<core.switcher.Item> = []
+    cards: mac.Cards = mac.Cards {}
+    place: core.layout.Rect = NOWHERE
+    entered: bool = false
+    leaving: i64 = 0
+    /// The Dock is being asked. `again` when the pointer moved since; the other two say what else the answer is for.
+    asking: bool = false
+    again: bool = false
+    for_open: bool = false
+    for_leave: bool = false
+    /// Memory of which icon stands for which process, while nobody is using it.
+    tiles: u64 = 0
+    grip: Option<Grip> = .None
+    ghost: mac.Obj = mac.NIL
+    menu: bool = false
+    /// The Dock is kept on show, and the usable screens before that.
+    held: bool = false
+    free: Vec<core.layout.Rect> = []
+    pins: Vec<Pin> = []
+    pin_n: i64 = 0
+    /// Pictures came that no panel shows yet.
+    fresh: bool = false
+    /// While the Dock's own settings can be seen changing.
+    look: Timer = Timer {}
+    /// Made-up icons and pointer, for trying things out.
+    fakes: Vec<Icon> = []
+    fake: Option<(f64, f64)> = .None
+}
+const PEEK: str = "dockPreviewEnabled"
+const PEEK_TRIAL: str = "--peeks"
+const PEEK_PRIVATE: str = "windowPreviewExcludedApps"
+const PEEK_APPS: str = "dockPreviewSelectedApps"
+
+fn peek_prefs(a: App) -> mac.PeekPrefs needs { mac.Mac } {
+    let whole = whole_displays()
+    mac.PeekPrefs { on: core.settings.on(PEEK) && !mac.argument(1).starts_with("--"), dock: a.peek.dock, screens: whole.clone(), top: if whole.is_empty() { 0.0 } else { whole[0].y + whole[0].h }, keys: a.peek.held }
+}
+fn peek_scope() -> core.previews.Scope needs { mac.Mac } { core.previews.scope(core.settings.Store.text("dockPreviewAppScope") ?? "") }
+fn peek_allows(pid: i64) -> bool needs { mac.Mac } {
+    let s = peek_scope()
+    s == .All || core.previews.allows(s, core.settings.Store.list(PEEK_APPS).contains(mac.app_id(pid)))
+}
+fn peek_wait() -> f64 needs { mac.Mac } { core.previews.delay(core.settings.Store.int("dockPreviewOpenDelay") ?? 200) }
+fn peek_dress(a: App, pinned: bool) -> mac.Dress needs { mac.Mac } {
+    let solid = std.num.parse_f64(core.settings.Store.text("dockPreviewBackgroundOpacity") ?? "1") ?? 1.0
+    mac.Dress { scale: core.switcher.scale_of(core.settings.Store.text("previewSize") ?? ""), plain: core.settings.on("minimalWindowPreviews"), solid: core.previews.solid(solid), side: a.peek.dock.side, pinned }
+}
+
+/// Called with the input thread's other settings.
+fn sync_peek(mut a: App) needs { mac.Mac } {
+    if !a.peek.held { mac.free_dock() }
+    let on = (core.settings.on(PEEK) && a.input.is_some() && !mac.argument(1).starts_with("--")) || mac.argument(1) == PEEK_TRIAL
+    a.peek.on = on
+    if on {
+        if a.peek.open is .Some(i) { if !peek_allows(i.pid) { peek_end(mut a) } }
+        drop_pins(mut a, 0)
+        return
+    }
+    peek_end(mut a)
+    while !a.peek.pins.is_empty() {
+        let last: Option<Pin> = try a.peek.pins.pop()
+        if last is .Some(p) { p.cards.hide() }
+    }
+    a.peek.look.set(0.0, 0.0, a.target, c"windows:")
+}
+/// Closes pinned panels of apps that are gone, or no longer meant to have any.
+fn drop_pins(mut a: App, gone: i64) needs { mac.Mac } {
+    let left: Vec<Pin> = []
+    while !a.peek.pins.is_empty() {
+        let last: Option<Pin> = try a.peek.pins.pop()
+        if last is .Some(p) { if p.pid == gone || !mac.app_runs(p.pid) || !peek_allows(p.pid) { p.cards.hide() } else { left.push(p) } }
+    }
+    left.reverse()
+    a.peek.pins = left
+}
+/// An app came forward or quit.
+fn peek_app(mut a: App, name: str, pid: i64) needs { mac.Mac } {
+    if !a.peek.on { return }
+    if name.ends_with("TerminateApplicationNotification") {
+        if a.peek.open is .Some(i) { if i.pid == pid { peek_end(mut a) } }
+        drop_pins(mut a, pid)
+    }
+    if name.ends_with("ActivateApplicationNotification") {
+        peek_dock(mut a)
+        a.peek.look.set(if mac.app_id(pid) == "com.apple.systempreferences" { 3.0 } else { 0.0 }, 1.0, a.target, c"dock:")
+    }
+}
+/// Reads the Dock's settings, and passes them on when they changed.
+fn peek_dock(mut a: App) needs { mac.Mac } {
+    if !a.peek.on || a.peek.held { return }
+    let now = mac.dock_now()
+    if now.side == a.peek.dock.side && now.hides == a.peek.dock.hides && now.tile == a.peek.dock.tile { return }
+    a.peek.dock = now
+    peek_end(mut a)
+    sync_input(mut a)
+}
+
+fn pointer_now(a: App) -> (f64, f64) needs { mac.Mac } { if a.peek.fake is .Some(p) { p } else { mac.mouse_at() } }
+fn peek_near(a: App, x: f64, y: f64) -> bool needs { mac.Mac } {
+    for r in whole_displays() { if core.previews.inside(core.previews.grown(r, 1.0), x, y) { return core.previews.near(a.peek.dock, x, y, r) } }
+    false
+}
+/// Tells the input thread whether every move counts now.
+fn peek_awake(a: App) needs { mac.Mac } { if a.input is .Some(i) { i.peeking(a.peek.open.is_some() || a.peek.want.is_some()) } }
+
+fn peek_moved(mut a: App) needs { mac.Mac } {
+    if !a.peek.on || a.peek.menu || a.peek.ghost.ok() { return }
+    let (x, y) = pointer_now(a)
+    if a.peek.open is .Some(i) {
+        if core.previews.inside(core.previews.grown(a.peek.place, 6.0), x, y) {
+            a.peek.entered = true
+            peek_stay(mut a)
+            peek_unwant(mut a)
+            return
+        }
+        if peek_near(a, x, y) { ask_icon(mut a) } else if a.peek.entered || !core.previews.on_the_way(x, y, i.r, a.peek.place, a.peek.dock.side) { peek_leave(mut a) } else {
+            peek_stay(mut a)
+            peek_unwant(mut a)
+        }
+        return
+    }
+    if a.peek.want is .Some(w) { if core.previews.inside(if peek_scope() == .All { core.previews.grown(w.r, 6.0) } else { w.r }, x, y) { return } }
+    if peek_near(a, x, y) { ask_icon(mut a) } else { peek_unwant(mut a) }
+}
+/// Asks the Dock what is under the pointer, one question at a time.
+fn ask_icon(mut a: App) needs { mac.Mac } {
+    if a.peek.asking {
+        a.peek.again = true
+        return
+    }
+    let (x, y) = pointer_now(a)
+    a.peek.asking = true
+    a.peek.again = false
+    if mac.argument(1) == PEEK_TRIAL || !a.peek.fakes.is_empty() {
+        let hit: Option<Icon> = .None
+        for i in a.peek.fakes { if core.previews.inside(i.r, x, y) { hit = .Some(i) } }
+        icon_said(mut a, hit)
+        return
+    }
+    if a.peek.tiles == 0 { a.peek.tiles = std.hot.box_new_shared<mac.Tiles>(mac.Tiles {}) }
+    let top = screen_top()
+    send(a, "peek|icon|$x|${top - y}|${a.peek.tiles}")
+}
+fn screen_top() -> f64 needs { mac.Mac } {
+    let whole = whole_displays()
+    if whole.is_empty() { 0.0 } else { whole[0].y + whole[0].h }
+}
+fn icon_said(mut a: App, found: Option<Icon>) needs { mac.Mac } {
+    a.peek.asking = false
+    let opening = a.peek.for_open
+    let leaving = a.peek.for_leave
+    a.peek.for_open = false
+    a.peek.for_leave = false
+    if !a.peek.on { return }
+    let hit = found
+    if hit is .Some(h) { if !peek_allows(h.pid) { hit = .None } }
+    if opening { if a.peek.want is .Some(w) {
+        if hit is .Some(h) { if h.pid == w.pid {
+            a.peek.want = .Some(h)
+            a.peek.due = true
+            peek_open(mut a)
+            return
+        } }
+        peek_unwant(mut a)
+        return
+    } }
+    let (x, y) = pointer_now(a)
+    if a.peek.open is .Some(o) {
+        if hit is .Some(h) {
+            if h.pid != o.pid {
+                peek_stay(mut a)
+                peek_want(mut a, h, core.previews.NEXT)
+            } else if a.peek.entered { if leaving { peek_end(mut a) } else { peek_leave(mut a) } } else {
+                peek_stay(mut a)
+                peek_unwant(mut a)
+            }
+        } else if !a.peek.entered && core.previews.on_the_way(x, y, o.r, a.peek.place, a.peek.dock.side) {
+            peek_stay(mut a)
+            peek_unwant(mut a)
+        } else if leaving { peek_end(mut a) } else { peek_leave(mut a) }
+    } else if hit is .Some(h) { peek_want(mut a, h, peek_wait()) } else { peek_unwant(mut a) }
+    if a.peek.again && !a.peek.asking {
+        a.peek.again = false
+        peek_moved(mut a)
+    }
+}
+/// The pointer rests on an icon: looks its windows up shortly before the panel is due.
+fn peek_want(mut a: App, i: Icon, wait: f64) needs { mac.Mac } {
+    if a.peek.want is .Some(w) { if w.pid == i.pid && core.previews.inside(core.previews.grown(w.r, 6.0), i.r.x + i.r.w / 2.0, i.r.y + i.r.h / 2.0) { return } }
+    a.peek.turn += 1
+    a.peek.want = .Some(i)
+    a.peek.due = false
+    a.peek.list = .None
+    peek_awake(a)
+    mac.later_with(a.target, c"command:", mac.ns("peek|list|${a.peek.turn}"), core.previews.ahead(wait))
+    mac.later_with(a.target, c"command:", mac.ns("peek|open|${a.peek.turn}"), wait)
+}
+fn peek_unwant(mut a: App) needs { mac.Mac } {
+    if a.peek.want.is_none() { return }
+    a.peek.turn += 1
+    a.peek.want = .None
+    a.peek.list = .None
+    a.peek.due = false
+    a.peek.for_open = false
+    peek_awake(a)
+}
+fn peek_leave(mut a: App) needs { mac.Mac } {
+    if a.peek.leaving != 0 { return }
+    a.peek.turn += 1
+    a.peek.leaving = a.peek.turn
+    a.peek.want = .None
+    mac.later_with(a.target, c"command:", mac.ns("peek|leave|${a.peek.leaving}"), core.previews.LEAVE)
+}
+fn peek_stay(mut a: App) {
+    a.peek.leaving = 0
+    a.peek.for_leave = false
+}
+
+/// Opens the panel once its time has come and its windows are known.
+fn peek_open(mut a: App) needs { mac.Mac } {
+    if !a.peek.due { return }
+    let i = if a.peek.want is .Some(i) { i } else { return }
+    let list = if a.peek.list is .Some(l) { l.clone() } else { return }
+    peek_unwant(mut a)
+    peek_stay(mut a)
+    if list.is_empty() || !mac.app_runs(i.pid) {
+        if a.peek.open.is_some() { peek_end(mut a) }
+        return
+    }
+    a.peek.open = .Some(i)
+    a.peek.items = list
+    a.peek.entered = false
+    a.peek.grip = .None
+    a.peek.cards.choose(0)
+    if a.peek.dock.hides && core.settings.on("dockPreviewKeepDockVisible") && !a.peek.held {
+        let (_, free) = mac.displays()
+        if mac.hold_dock() {
+            a.peek.held = true
+            a.peek.free = free
+            send_peek(mut a)
+        }
+    }
+    peek_lay(mut a)
+    peek_awake(a)
+    let shots = peek_shots(a, a.peek.items)
+    if shots != "" { send(a, shots) }
+}
+fn send_peek(mut a: App) needs { mac.Mac } { if a.input.is_some() { sync_input(mut a) } }
+fn peek_shots(a: App, items: Vec<core.switcher.Item>) -> str needs { mac.Mac } {
+    if a.turn.sampled || !mac.may_look() || in_front_of(PEEK_PRIVATE) { return "" }
+    shots_of(items, (420.0 * core.switcher.scale_of(core.settings.Store.text("previewSize") ?? "")).to_i64())
+}
+/// The usable part of the display something is on.
+fn free_around(r: core.layout.Rect) -> core.layout.Rect needs { mac.Mac } {
+    let (whole, free) = mac.displays()
+    for k in 0..whole.len() { if core.previews.inside(whole[k], r.x + r.w / 2.0, r.y + r.h / 2.0) { return free[k] } }
+    if free.is_empty() { core.layout.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 } } else { free[0] }
+}
+fn peek_lay(mut a: App) needs { mac.Mac } {
+    let i = if a.peek.open is .Some(i) { i } else { return }
+    let d = peek_dress(a, false)
+    let c = core.previews.card(d.scale, d.plain)
+    let screen = free_around(i.r)
+    a.peek.place = core.previews.frame(i.r, core.previews.size(a.peek.items.len(), screen, d.side, false, c), screen, a.peek.dock)
+    let items = a.peek.items.clone()
+    let place = a.peek.place
+    a.peek.cards.show(a.target, items, a.turn.deck, d, place)
+    cards_hovered(mut a)
+}
+fn peek_end(mut a: App) needs { mac.Mac } {
+    peek_unwant(mut a)
+    peek_stay(mut a)
+    mac.ghost_end(a.peek.ghost)
+    a.peek.ghost = mac.NIL
+    a.peek.grip = .None
+    if a.peek.open.is_some() {
+        a.peek.open = .None
+        a.peek.items = []
+        a.peek.cards.hide()
+    }
+    peek_awake(a)
+    if a.peek.held {
+        a.peek.held = false
+        mac.free_dock()
+        send_peek(mut a)
+    }
+}
+
+/// The pointer moved over one of the panels.
+fn cards_hovered(mut a: App) needs { mac.Mac } {
+    let (x, y) = pointer_now(a)
+    let id = 0i64
+    if a.peek.open.is_some() {
+        if on_card(a.peek.cards.under(x, y)) is .Some(k) { if k < a.peek.items.len() { id = a.peek.items[k].id } }
+        a.peek.cards.choose(id)
+        a.peek.cards.hover(a.target, id)
+    }
+    for k in 0..a.peek.pins.len() {
+        let one = 0i64
+        if on_card(a.peek.pins[k].cards.under(x, y)) is .Some(j) { if j < a.peek.pins[k].items.len() { one = a.peek.pins[k].items[j].id } }
+        let was = a.peek.pins[k].at
+        if one != 0 && one != was { pin_choose(mut a, k, one) }
+        a.peek.pins[k].cards.hover(a.target, one)
+    }
+}
+fn on_card(o: mac.On) -> Option<u64> { match o { .Card { at } => .Some(at), .Close { at } => .Some(at), .Small { at } => .Some(at), _ => .None } }
+
+fn peek_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    let n = if f.len() > 2 { number(f[2]) } else { 0 }
+    match f[1] {
+        "move" => {
+            peek_moved(mut a)
+            mac.later_with(a.target, c"command:", mac.ns("peek|next"), 1.0 / 60.0)
+        }
+        // Moves that came in the meantime count as one.
+        "next" => if a.input is .Some(i) { if i.moved_on() {
+            i.still_moving()
+            peek_moved(mut a)
+            mac.later_with(a.target, c"command:", mac.ns("peek|next"), 1.0 / 60.0)
+        } }
+        "away" => if a.peek.open.is_none() { peek_unwant(mut a) }
+        "press" => {
+            if a.peek.menu { return }
+            let (x, y) = pointer_now(a)
+            if a.peek.open.is_none() { peek_unwant(mut a) } else if !core.previews.inside(a.peek.place, x, y) { peek_end(mut a) }
+        }
+        "key" => if a.peek.held { if a.peek.menu { mac.free_dock() } else { peek_end(mut a) } }
+        "list" => if n == a.peek.turn { if a.peek.want is .Some(w) { send(a, "peek|windows|${w.pid}|$n") } }
+        "open" => if n == a.peek.turn && a.peek.want.is_some() {
+            a.peek.for_open = true
+            // An answer to an earlier question may be about another place.
+            if a.peek.asking { mac.later_with(a.target, c"command:", mac.ns("peek|open|$n"), 0.01) } else { ask_icon(mut a) }
+        }
+        "leave" => if n == a.peek.leaving && n != 0 {
+            a.peek.leaving = 0
+            let (x, y) = pointer_now(a)
+            let o = if a.peek.open is .Some(o) { o } else { return }
+            if core.previews.inside(core.previews.grown(a.peek.place, 6.0), x, y) { return }
+            if peek_near(a, x, y) {
+                a.peek.for_leave = true
+                ask_icon(mut a)
+            } else if a.peek.entered || !core.previews.on_the_way(x, y, o.r, a.peek.place, a.peek.dock.side) { peek_end(mut a) }
+        }
+        "mouse" => peek_mouse(mut a, n, f[3])
+        "head" => pin_head(mut a, n, f[3])
+        "glide" => if n == 0 { a.peek.cards.glides(a.target, number(f[3]), f[4] == "1") } else { if pin_of(a, n) is .Some(k) { a.peek.pins[k].cards.glides(a.target, number(f[3]), f[4] == "1") } }
+        "do" => peek_do(mut a, n, number(f[3]), f[4])
+        "menu-done" => {
+            a.peek.menu = false
+            peek_moved(mut a)
+        }
+        "pictures" => {
+            a.peek.fresh = false
+            if a.peek.open.is_some() { peek_lay(mut a) }
+            for k in 0..a.peek.pins.len() { pin_lay(mut a, k, false) }
+        }
+        "look" => pin_tick(mut a, n)
+        "sample" => sample_peek(mut a, f[2] == "pinned", f[3])
+        "back" => peek_back(mut a, f)
+        "scope" => {
+            mac.save_text("dockPreviewAppScope", f[2])
+            sync_peek(mut a)
+        }
+        "at" => {
+            a.peek.fake = .Some((real(f[2]), real(f[3])))
+            peek_moved(mut a)
+            cards_hovered(mut a)
+        }
+        "icon" => a.peek.fakes.push(Icon { pid: n, r: core.layout.Rect { x: real(f[3]), y: real(f[4]), w: real(f[5]), h: real(f[5]) } })
+        "tell" => tell_peek(a)
+        _ => {}
+    }
+}
+fn items_in(a: App, n: i64) -> Vec<core.switcher.Item> {
+    if n == 0 { return a.peek.items.clone() }
+    if pin_of(a, n) is .Some(k) { a.peek.pins[k].items.clone() } else { [] }
+}
+fn item_in(a: App, n: i64, id: i64) -> Option<core.switcher.Item> {
+    for i in items_in(a, n) { if i.id == id { return .Some(i.clone()) } }
+    .None
+}
+fn peek_mouse(mut a: App, n: i64, what: str) needs { mac.Mac } {
+    let (x, y) = pointer_now(a)
+    let items = items_in(a, n)
+    let on: mac.On = if n == 0 { a.peek.cards.under(x, y) } else if pin_of(a, n) is .Some(k) { a.peek.pins[k].cards.under(x, y) } else { .Outside }
+    let id = if on_card(on) is .Some(k) { if k < items.len() { items[k].id } else { 0 } } else { 0 }
+    match what {
+        "down" => { a.peek.grip = if id == 0 { .None } else { .Some(Grip { n, on, id, x, y }) } }
+        "drag" => if a.peek.ghost.ok() { mac.ghost_follow(a.peek.ghost) } else if a.peek.grip is .Some(g) {
+            // Lifts off after a few points, with a picture to show.
+            if g.n != 0 || (x - g.x) * (x - g.x) + (y - g.y) * (y - g.y) < 36.0 || !(g.on is .Card { .. }) { return }
+            let i = if item_in(a, 0, g.id) is .Some(i) { i } else { return }
+            let image = a.turn.deck.image(g.id)
+            if i.full || !image.ok() { return }
+            a.peek.ghost = mac.ghost(image)
+            peek_stay(mut a)
+            peek_unwant(mut a)
+            if a.peek.held {
+                a.peek.held = false
+                mac.free_dock()
+                send_peek(mut a)
+            }
+        }
+        "up" => {
+            let g = if a.peek.grip is .Some(g) { g } else { return }
+            a.peek.grip = .None
+            if a.peek.ghost.ok() {
+                peek_drop(mut a, g.id)
+                return
+            }
+            if g.n != n || g.id != id { return }
+            peek_do(mut a, n, id, match on { .Close { .. } => "close", .Small { .. } => "small", _ => "open" })
+        }
+        "middle" => if id != 0 { peek_do(mut a, n, id, "shut") }
+        "menu" => if id != 0 { if item_in(a, n, id) is .Some(i) {
+            let m = mac.menu("")
+            let _ = mac.menu_item(m, "Open", a.target, "peek|do|$n|$id|open", false)
+            if !i.full { let _ = mac.menu_item(m, if i.small { "Restore" } else { "Minimize" }, a.target, "peek|do|$n|$id|small", false) }
+            mac.menu_line(m)
+            let _ = mac.menu_item(m, if n == 0 { "Pin this panel" } else { "Unpin" }, a.target, "peek|do|$n|$id|pin", false)
+            mac.menu_line(m)
+            let _ = mac.menu_item(m, if core.settings.on("dockPreviewQuitAppOnClose") { "Quit ${i.app}" } else { "Close window" }, a.target, "peek|do|$n|$id|close", false)
+            a.peek.menu = true
+            a.peek.entered = true
+            peek_stay(mut a)
+            peek_unwant(mut a)
+            mac.on_main(a.target, c"popup:", m)
+        } }
+        _ => {}
+    }
+}
+/// Something chosen for a window: open, small, pin, close (which may quit the app) or shut (only ever the window).
+fn peek_do(mut a: App, n: i64, id: i64, what: str) needs { mac.Mac } {
+    let i = if item_in(a, n, id) is .Some(i) { i } else { return }
+    match what {
+        "open" => {
+            let hidden = core.settings.on("dockPreviewCurrentSpaceOnly") && mac.elsewhere(id)
+            let held = a.peek.held
+            let before = a.peek.free.clone()
+            if n == 0 { peek_end(mut a) } else { if pin_of(a, n) is .Some(k) { pin_choose(mut a, k, id) } }
+            if hidden { return }
+            send(a, "switch|go|${mac.Errand { id, pid: i.pid, owner: i.owner, from: mac.front_app(), slow: i.full || i.away }.start(a.target)}")
+            if held && !i.full && !i.small && !i.away { peek_restore(a, i, before) }
+        }
+        "small" => if !i.full { send(a, "peek|small|${i.owner}|$id|${!i.small}|$n") }
+        "pin" => if n == 0 { pin_panel(mut a) } else { pin_end(mut a, n) }
+        _ => {
+            if what == "close" && core.settings.on("dockPreviewQuitAppOnClose") { if mac.ask_to_quit(i.pid) {
+                if n == 0 { peek_end(mut a) } else { pin_end(mut a, n) }
+                return
+            } }
+            if a.watch.ok() { mac.watch_closed(a.watch, i.pid) }
+            send(a, "peek|close|${i.owner}|$id|$n")
+        }
+    }
+}
+/// Puts a window where it was dropped, and goes to it.
+fn peek_drop(mut a: App, id: i64) needs { mac.Mac } {
+    let i = item_in(a, 0, id)
+    let (x, y) = pointer_now(a)
+    peek_end(mut a)
+    if i is .Some(i) {
+        let (left, up) = core.previews.dropped(x, y, i.frame.w, i.frame.h, free_around(core.layout.Rect { x, y, w: 0.0, h: 0.0 }))
+        send(a, "peek|place|${i.pid}|${i.owner}|$id|$left|${screen_top() - up}|${mac.space_at_pointer()}|${mac.Errand { id, pid: i.pid, owner: i.owner, from: mac.front_app() }.start(a.target)}")
+    }
+}
+/// While the Dock was kept on show, macOS may have made the window smaller as it came forward. Once the screen is as large as it
+/// was, the window gets its place back.
+fn peek_restore(a: App, i: core.switcher.Item, before: Vec<core.layout.Rect>) needs { mac.Mac } {
+    let (_, free) = mac.displays()
+    if before.len() != free.len() { return }
+    for k in 0..free.len() {
+        let was = from_screen(before[k])
+        let now = from_screen(free[k])
+        if within_(i.frame, was) && !within_(i.frame, now) && was != now {
+            mac.later_with(a.target, c"command:", mac.ns("peek|back|${i.owner}|${i.id}|$k|${told_rect(i.frame)}|${told_rect(now)}|${told_rect(was)}|0"), 0.15)
+        }
+    }
+}
+fn told_rect(r: core.layout.Rect) -> str { "${r.x}/${r.y}/${r.w}/${r.h}" }
+fn rect_told(s: str) -> core.layout.Rect {
+    let f = s.split("/")
+    core.layout.Rect { x: real(f[0]), y: real(f[1]), w: real(f[2]), h: real(f[3]) }
+}
+fn from_screen(r: core.layout.Rect) -> core.layout.Rect needs { mac.Mac } { core.layout.Rect { x: r.x, y: screen_top() - r.y - r.h, w: r.w, h: r.h } }
+fn within_(r: core.layout.Rect, s: core.layout.Rect) -> bool { r.x >= s.x && r.y >= s.y && r.x + r.w <= s.x + s.w && r.y + r.h <= s.y + s.h }
+fn peek_back(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    let k = number(f[4]).to_u64()
+    let (_, free) = mac.displays()
+    if a.peek.held || k >= free.len() { return }
+    if from_screen(free[k]) == rect_told(f[7]) {
+        send(a, "peek|back|${f[2]}|${f[3]}|${f[5]}|${f[6]}")
+        return
+    }
+    let tries = number(f[8])
+    if tries < 15 { mac.later_with(a.target, c"command:", mac.ns("peek|back|${f[2]}|${f[3]}|${f[4]}|${f[5]}|${f[6]}|${f[7]}|${tries + 1}"), 0.05) }
+}
+
+fn pin_of(a: App, n: i64) -> Option<u64> {
+    for k in 0..a.peek.pins.len() { if a.peek.pins[k].n == n { return .Some(k) } }
+    .None
+}
+/// Turns the open panel into one that stays.
+fn pin_panel(mut a: App) needs { mac.Mac } {
+    let i = if a.peek.open is .Some(i) { i } else { return }
+    let items = a.peek.items.clone()
+    let from = a.peek.place
+    peek_end(mut a)
+    a.peek.pin_n += 1
+    let p = Pin { n: a.peek.pin_n, pid: i.pid, items, cards: mac.Cards { n: a.peek.pin_n }, at: 0 }
+    a.peek.pins.push(move p)
+    let k = a.peek.pins.len() - 1
+    let d = peek_dress(a, true)
+    let c = core.previews.card(d.scale, d.plain)
+    let screen = free_around(from)
+    let z = core.previews.size(a.peek.pins[k].items.len(), screen, d.side, true, c)
+    pin_show(mut a, k, core.previews.kept(core.layout.Rect { x: from.x + (from.w - z.0) / 2.0, y: from.y, w: z.0, h: z.1 }, screen))
+    mac.later_with(a.target, c"command:", mac.ns("peek|look|${a.peek.pin_n}"), 0.75)
+}
+fn pin_show(mut a: App, k: u64, r: core.layout.Rect) needs { mac.Mac } {
+    let d = peek_dress(a, true)
+    let items = a.peek.pins[k].items.clone()
+    let at = a.peek.pins[k].at
+    a.peek.pins[k].cards.choose(at)
+    a.peek.pins[k].cards.show(a.target, items, a.turn.deck, d, r)
+}
+/// Lays a pinned panel out again where the person left it. `sized` when its number of cards changed.
+fn pin_lay(mut a: App, k: u64, sized: bool) needs { mac.Mac } {
+    let r = a.peek.pins[k].cards.frame()
+    if sized {
+        let d = peek_dress(a, true)
+        let screen = free_around(r)
+        let z = core.previews.size(a.peek.pins[k].items.len(), screen, d.side, true, core.previews.card(d.scale, d.plain))
+        r = core.previews.kept(core.layout.Rect { x: r.x, y: r.y + r.h - z.1, w: z.0, h: z.1 }, screen)
+    }
+    pin_show(mut a, k, r)
+}
+fn pin_end(mut a: App, n: i64) needs { mac.Mac } {
+    let left: Vec<Pin> = []
+    while !a.peek.pins.is_empty() {
+        let last: Option<Pin> = try a.peek.pins.pop()
+        if last is .Some(p) { if p.n == n { p.cards.hide() } else { left.push(p) } }
+    }
+    left.reverse()
+    a.peek.pins = left
+}
+fn pin_choose(mut a: App, k: u64, id: i64) needs { mac.Mac } {
+    a.peek.pins[k].at = id
+    // The head counts along.
+    pin_lay(mut a, k, false)
+}
+fn pin_head(mut a: App, n: i64, what: str) needs { mac.Mac } {
+    let k = if pin_of(a, n) is .Some(k) { k } else { return }
+    if what == "close" {
+        pin_end(mut a, n)
+        return
+    }
+    let ids: Vec<i64> = []
+    for i in a.peek.pins[k].items { ids.push(i.id) }
+    let to = core.previews.beside(a.peek.pins[k].at, ids, if what == "next" { 1 } else { -1 })
+    pin_choose(mut a, k, to)
+    a.peek.pins[k].cards.reveal(to)
+}
+/// Looks whether anything changed about the windows in a pinned panel.
+fn pin_tick(mut a: App, n: i64) needs { mac.Mac } {
+    let k = if pin_of(a, n) is .Some(k) { k } else { return }
+    if a.turn.sampled { return }
+    let c = std.mem.replace(mut a.peek.pins[k].census, .None) ?? mac.new_census()
+    c.trusted = true
+    c.screens = whole_displays()
+    c.only = a.peek.pins[k].pid
+    send(a, "peek|pin|$n|${std.hot.box_new_shared<mac.Census>(move c)}")
+}
+fn pin_read(mut a: App, n: i64, move l: mac.Listing) needs { mac.Mac } {
+    let mac.Listing { items, census, .. } = move l
+    // The next look comes some time after this one is done.
+    mac.later_with(a.target, c"command:", mac.ns("peek|look|$n"), 0.75)
+    let k = if pin_of(a, n) is .Some(k) { k } else { return }
+    let pid = a.peek.pins[k].pid
+    a.peek.pins[k].census = .Some(move census)
+    let own: Vec<core.switcher.Item> = []
+    for i in items { if i.pid == pid && !i.alone() { own.push(i.clone()) } }
+    let now = peek_order(a, own)
+    if now.is_empty() || !mac.app_runs(pid) {
+        pin_end(mut a, n)
+        return
+    }
+    let was = a.peek.pins[k].items.clone()
+    let same = was.len() == now.len()
+    let changed = !same
+    if same { for j in 0..now.len() {
+        if now[j].id != was[j].id { same = false }
+        if now[j].id != was[j].id || now[j].title != was[j].title || now[j].small != was[j].small || now[j].full != was[j].full || now[j].away != was[j].away { changed = true }
+    } }
+    if !changed { return }
+    let here = false
+    for i in now { if i.id == a.peek.pins[k].at { here = true } }
+    if !here { a.peek.pins[k].at = now[0].id }
+    a.peek.pins[k].items = now.clone()
+    pin_lay(mut a, k, was.len() != now.len())
+    let bare: Vec<core.switcher.Item> = []
+    for i in now { if !a.turn.deck.pictured(i.id) { bare.push(i.clone()) } }
+    let job = if bare.is_empty() { "" } else { peek_shots(a, bare) }
+    if job != "" { send(a, job) }
+}
+
+/// An app's windows as the settings want them: last used first, or oldest first, and no more than twelve.
+fn peek_order(a: App, all: Vec<core.switcher.Item>) -> Vec<core.switcher.Item> needs { mac.Mac } {
+    let c = core.switcher.choose(all, core.switcher.Prefs { bare: .Off, full: true, here: false }, core.switcher.Ask { scope: .Windows }, a.turn.uses)
+    let here = core.settings.on("dockPreviewCurrentSpaceOnly")
+    let out: Vec<core.switcher.Item> = []
+    for i in c.list { if out.len() < 12 && !(here && i.away) { out.push(i.clone()) } }
+    if core.settings.on("dockPreviewOrderByCreation") { for k in 1..out.len() {
+        let j = k
+        while j > 0 && out[j].id < out[j - 1].id {
+            let t = out[j].clone()
+            out[j] = out[j - 1].clone()
+            out[j - 1] = t
+            j -= 1
+        }
+    } }
+    out
+}
+
+/// On another thread.
+fn peek_work(this: mac.Obj, job: str) -> str needs { mac.Mac } {
+    let f = job.split("|")
+    match f[1] {
+        "icon" => {
+            let id = std.num.parse_u64(f[4]) ?? 0
+            let t = std.hot.box_take<mac.Tiles>(id)
+            let s = mac.icon_at(real(f[2]), real(f[3]), mac.pid_of(mac.DOCK_ID), mut t)
+            std.hot.box_put<mac.Tiles>(id, move t)
+            "peek|icon|$s"
+        }
+        "windows" => "peek|windows|${f[3]}|${std.hot.box_new_shared<Vec<core.switcher.Item>>(mac.windows_of_app(number(f[2]), whole_displays()))}"
+        "pin" => {
+            let c = std.hot.box_into_inner<mac.Census>(std.num.parse_u64(f[3]) ?? 0)
+            "peek|pin|${f[2]}|${std.hot.box_new_shared<mac.Listing>((move c).read())}"
+        }
+        "close" => "peek|closed|${f[4]}|${f[3]}|${mac.close_window(number(f[2]), number(f[3]))}"
+        "small" => "peek|smalled|${f[5]}|${f[3]}|${mac.put_away(number(f[2]), number(f[3]), f[4] == "true")}"
+        "place" => {
+            if mac.put_at(number(f[2]), number(f[3]), number(f[4]), real(f[5]), real(f[6]), std.num.parse_u64(f[7]) ?? 0) { mac.run_errand(this, f[8]) }
+            ""
+        }
+        "back" => {
+            mac.put_back(number(f[2]), number(f[3]), rect_told(f[4]), rect_told(f[5]))
+            ""
+        }
+        _ => ""
+    }
+}
+fn peek_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("peek|") { return false }
+    let f = result.split("|")
+    match f[1] {
+        "icon" => {
+            let hit: Option<Icon> = .None
+            let p = f[2].split("/")
+            if p.len() == 5 { hit = .Some(Icon { pid: number(p[0]), r: core.layout.Rect { x: real(p[1]), y: screen_top() - real(p[2]) - real(p[4]), w: real(p[3]), h: real(p[4]) } }) }
+            icon_said(mut a, hit)
+        }
+        "windows" => {
+            let all = std.hot.box_into_inner<Vec<core.switcher.Item>>(std.num.parse_u64(f[3]) ?? 0)
+            if number(f[2]) == a.peek.turn && a.peek.want.is_some() {
+                a.peek.list = .Some(peek_order(a, all))
+                peek_open(mut a)
+            }
+        }
+        "pin" => pin_read(mut a, number(f[2]), std.hot.box_into_inner<mac.Listing>(std.num.parse_u64(f[3]) ?? 0))
+        "closed" => if f[4] == "true" { peek_less(mut a, number(f[2]), number(f[3])) }
+        "smalled" => {
+            let n = number(f[2])
+            let id = number(f[3])
+            let small = f[4] == "true"
+            if n == 0 {
+                for k in 0..a.peek.items.len() { if a.peek.items[k].id == id { a.peek.items[k].small = small } }
+                if a.peek.open.is_some() { peek_lay(mut a) }
+            } else if pin_of(a, n) is .Some(k) {
+                for j in 0..a.peek.pins[k].items.len() { if a.peek.pins[k].items[j].id == id { a.peek.pins[k].items[j].small = small } }
+                pin_lay(mut a, k, false)
+            }
+        }
+        _ => {}
+    }
+    true
+}
+/// A window in a panel was closed.
+fn peek_less(mut a: App, n: i64, id: i64) needs { mac.Mac } {
+    let left: Vec<core.switcher.Item> = []
+    for i in items_in(a, n) { if i.id != id { left.push(i.clone()) } }
+    if n == 0 {
+        if a.peek.open.is_none() { return }
+        a.peek.items = left.clone()
+        if left.is_empty() { peek_end(mut a) } else { peek_lay(mut a) }
+    } else if pin_of(a, n) is .Some(k) {
+        if left.is_empty() {
+            pin_end(mut a, n)
+            return
+        }
+        if a.peek.pins[k].at == id { a.peek.pins[k].at = left[0].id }
+        a.peek.pins[k].items = left
+        pin_lay(mut a, k, true)
+    }
+}
+/// Whether a panel wants this window's picture.
+fn peek_shows(a: App, id: i64) -> bool {
+    for i in a.peek.items { if i.id == id { return true } }
+    for p in a.peek.pins { for i in p.items { if i.id == id { return true } } }
+    false
+}
+
+fn fill_peek(mut p: mac.Page, a: App) needs { mac.Mac } {
+    p.heading("Previews over the Dock")
+    add_row(mut p, a, line(PEEK, "Show an app's windows over its Dock icon"))
+    if !core.settings.on(PEEK) { return }
+    p.note("Click a picture to go to its window, drag it to put the window somewhere else, right-click it for more.")
+    let s = peek_scope()
+    p.row("For", [mac.popup(a.target, [("All apps", "peek|scope|all", s == .All), ("Only the chosen apps", "peek|scope|selectedOnly", s == .Only), ("All but the chosen apps", "peek|scope|allExceptSelected", s == .Except)], 210.0)], false)
+    if s != .All { p.row("Chosen apps", [pick_apps(a.target, PEEK_APPS)], true) }
+    add_row(mut p, a, line("dockPreviewCurrentSpaceOnly", "Only windows in this Space"))
+    let waits: Vec<(str, str)> = []
+    for ms in [200i64, 300, 400, 500, 700, 900] { waits.push(("$ms", "$ms ms")) }
+    pick_one(mut p, a, "Appears after", "dockPreviewOpenDelay", waits)
+    pick_one(mut p, a, "Size", "previewSize", [("normal", "Medium"), ("small", "Small"), ("large", "Large"), ("xlarge", "Largest")])
+    pick_one(mut p, a, "Background", "dockPreviewBackgroundOpacity", [("1", "Solid"), ("0.85", "85%"), ("0.7", "70%"), ("0.55", "55%"), ("0.4", "40%")])
+    add_row(mut p, a, line("minimalWindowPreviews", "Nothing but the picture"))
+    add_row(mut p, a, line("dockPreviewOrderByCreation", "Oldest window first"))
+    add_row(mut p, a, line("dockPreviewQuitAppOnClose", "The close button quits the app"))
+    add_row(mut p, a, line("dockPreviewKeepDockVisible", "Keep a hiding Dock on show meanwhile"))
+    p.row("Take no pictures while one of these is in front", [pick_apps(a.target, PEEK_PRIVATE)], false)
+    if !mac.may_look() { p.row("Screen recording, for the pictures", [mac.button(a.target, "switch|look", "Allow…")], false) }
+}
+
+/// The panel with made-up windows over a made-up icon: `--peek PINNED FILE`.
+fn sample_peek(mut a: App, pinned: bool, path: str) needs { mac.Mac } {
+    let all = sample_items(mut a, path)
+    if all.is_empty() { return }
+    a.turn.sampled = true
+    a.peek.on = true
+    let one: Vec<core.switcher.Item> = []
+    for i in all { if i.pid == all[0].pid || pinned { one.push(i.clone()) } }
+    let (_, free) = mac.displays()
+    a.peek.items = one
+    a.peek.fake = .Some((0.0, 0.0))
+    a.peek.open = .Some(Icon { pid: all[0].pid, r: core.layout.Rect { x: free[0].x + free[0].w / 2.0, y: free[0].y + 60.0, w: 60.0, h: 60.0 } })
+    peek_lay(mut a)
+    if pinned { pin_panel(mut a) } else {
+        a.peek.cards.choose(a.peek.items[0].id)
+    }
+}
+fn tell_peek(a: App) needs { mac.Mac } {
+    let names: Vec<str> = []
+    for i in a.peek.items { names.push("${i.label()}${if i.small { " (small)" } else { "" }}${if a.turn.deck.pictured(i.id) { "*" } else { "" }}") }
+    let r = a.peek.place
+    mac.print("open ${a.peek.open.is_some()} wants ${a.peek.want.is_some()} entered ${a.peek.entered} at ${r.x},${r.y} ${r.w}x${r.h}: ${std.text.join(names, ", ")}")
+    for p in a.peek.pins {
+        let list: Vec<str> = []
+        for i in p.items { list.push("${i.label()}${if i.small { " (small)" } else { "" }}") }
+        let f = p.cards.frame()
+        mac.print("    pin ${p.n} at ${f.x},${f.y} ${f.w}x${f.h}, chosen ${p.at}: ${std.text.join(list, ", ")}")
+    }
+    mac.print("    front ${mac.front_app()}, focus ${mac.focus_of(number(mac.argument(2)))}")
+}
