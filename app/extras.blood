@@ -199,6 +199,7 @@ fn extra_work(job: str, f: Vec<str>) -> Option<str> needs { mac.Mac } {
             mac.play_in(f[1])
             .Some("")
         }
+        "tune" => .Some("tune|${f[1]}|${mac.playing_now()}")
         "mounted" => .Some(if mac.browsable(f[1]) { if mac.image_app(f[1]) is .Some(i) { "image|${std.json.encode(i)}" } else { "" } } else { "" })
         "install" => {
             let read: Option<mac.Image> = try std.json.decode<mac.Image>(job[14..job.len()])

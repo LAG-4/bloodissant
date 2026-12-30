@@ -25,6 +25,15 @@ struct Dials {
     /// Counts openings, so an old wish to put the window away doesn't hide a newer wheel.
     turn: i64 = 0
     asked: bool = false
+    /// What plays: the number of the last question, whether its answer is still to come, the answer, the card, and where the card
+    /// goes once the answer is there.
+    ask: i64 = 0
+    waits: bool = false
+    playing: Option<core.playing.Playing> = .None
+    card: mac.TuneCard = mac.TuneCard {}
+    card_at: Option<(f64, f64)> = .None
+    middle_x: f64 = 0.0
+    middle_y: f64 = 0.0
     /// The pointer and the modifiers of a trial.
     fake: Option<(f64, f64, u64)> = .None
     /// The settings page: which wheel, the wheel inside it, the action being edited, and what the button test saw.
@@ -77,10 +86,50 @@ fn dial_pointer(a: App) -> (f64, f64, u64) needs { mac.Mac } {
     (x, y, mac.flags_now())
 }
 /// What the buttons of a wheel show.
-fn blades(all: Vec<core.radial.Item>) -> Vec<mac.Blade> needs { mac.Mac } {
+fn blades(a: App, all: Vec<core.radial.Item>) -> Vec<mac.Blade> needs { mac.Mac } {
     let out: Vec<mac.Blade> = []
-    for i in all { out.push(blade(i)) }
+    for i in all { out.push(if i.plays() { tune_blade(a, i) } else { blade(i) }) }
     out
+}
+/// The button that says what plays, with the icon of the app that plays it.
+fn tune_blade(a: App, i: core.radial.Item) -> mac.Blade needs { mac.Mac } {
+    let said = if a.dial.waits { "Now playing" } else if a.dial.playing is .Some(p) { if p.label() == "" { "Now playing" } else { p.label() } } else { "Nothing playing" }
+    mac.Blade { name: if i.name == "" { said } else { i.name.clone() }, symbol: "music.note", image: if a.dial.playing is .Some(p) { mac.player_icon(p) } else { mac.NIL } }
+}
+/// Asks what plays, for a wheel that shows it.
+fn ask_tune(mut a: App, all: Vec<core.radial.Item>) needs { mac.Mac } {
+    a.dial.card.hide()
+    a.dial.card_at = .None
+    a.dial.playing = .None
+    a.dial.ask += 1
+    a.dial.waits = core.radial.asks_music(all)
+    if a.dial.waits { send(a, "tune|${a.dial.ask}") }
+}
+fn tune_done(mut a: App, result: str) -> bool needs { mac.Mac } {
+    if !result.starts_with("tune|") { return false }
+    let n = result.split("|")[1].clone()
+    if number(n) != a.dial.ask { return true }
+    a.dial.waits = false
+    a.dial.playing = core.playing.read(result[6 + n.len()..result.len()])
+    if a.dial.s is .Some(s) {
+        let all = s.items()
+        for k in 0..all.len() { if all[k].plays() {
+            let b = tune_blade(a, all[k])
+            a.dial.d.change(k, b)
+        } }
+    }
+    if a.dial.card_at is .Some(m) { show_tune(mut a, m) }
+    true
+}
+/// Shows the card where the wheel was, or remembers to.
+fn show_tune(mut a: App, middle: (f64, f64)) needs { mac.Mac } {
+    a.dial.card_at = if a.dial.waits { .Some(middle) } else { .None }
+    if a.dial.waits { return }
+    if a.dial.playing is .Some(p) { a.dial.card.show(a.target, p.clone(), middle, free_around(core.layout.Rect { x: middle.0, y: middle.1, w: 0.0, h: 0.0 }), a.dial.d.look) }
+}
+fn hide_tune(mut a: App) needs { mac.Mac } {
+    a.dial.card_at = .None
+    a.dial.card.hide()
 }
 fn blade(i: core.radial.Item) -> mac.Blade needs { mac.Mac } {
     let file = i.kind == .App || i.kind == .File
@@ -107,11 +156,14 @@ fn open_dial(mut a: App, w: core.radial.Wheel, keys: bool, button: i64) needs { 
     let at_pointer = core.settings.Store.flag(DIAL_AT) ?? true
     let middle = core.radial.middle(if at_pointer { x } else { screen.x + screen.w / 2.0 }, if at_pointer { y } else { screen.y + screen.h / 2.0 }, screen)
     a.dial.turn += 1
+    a.dial.middle_x = middle.0
+    a.dial.middle_y = middle.1
+    ask_tune(mut a, items)
     a.dial.keys = if button == 0 { need } else { 0 }
     a.dial.super_ = held && button == 0 && a.hyper.on && mac.super_down()
     a.dial.button = button
     a.dial.s = .Some(core.radial.session(w, items, mode, held, middle, (x, y)))
-    a.dial.d.open(a.target, blades(items), w.color, middle.0, middle.1)
+    a.dial.d.open(a.target, blades(a, items), w.color, middle.0, middle.1)
     a.dial.timer.set(DIAL_PACE, 0.002, a.target, c"dial:")
 }
 fn close_dial(mut a: App) needs { mac.Mac } {
@@ -156,7 +208,7 @@ fn dial_act(mut a: App, what: core.radial.Act) needs { mac.Mac } {
         .Look => if a.dial.s is .Some(s) { a.dial.d.choose(s.at) }
         .Fill => if a.dial.s is .Some(s) {
             let back: Option<str> = if s.trail.is_empty() { .None } else { .Some(s.trail[s.trail.len() - 1].clone()) }
-            a.dial.d.fill(blades(s.items()), back)
+            a.dial.d.fill(blades(a, s.items()), back)
             a.dial.d.choose(s.at)
         }
         .Close => close_dial(mut a)
@@ -169,6 +221,11 @@ fn dial_act(mut a: App, what: core.radial.Act) needs { mac.Mac } {
 
 /// Does what an action says.
 fn run_action(mut a: App, i: core.radial.Item) needs { mac.Mac } {
+    if i.plays() {
+        let middle = (a.dial.middle_x, a.dial.middle_y)
+        show_tune(mut a, middle)
+        return
+    }
     if a.dial.fake.is_some() {
         mac.print("runs ${i.kind.id()} ${i.payload}${if i.command() == "" { "" } else { " by ${i.command()}" }}")
         return
@@ -210,6 +267,7 @@ fn dial_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
     let (x, y, _) = dial_pointer(a)
     match f[1] {
         "click" | "outside" | "key" => {
+            if f[1] == "outside" { hide_tune(mut a) }
             let s = if a.dial.s is .Some(s) { s.clone() } else { return }
             let what: core.radial.Act = if f[1] == "key" { s.key(number(f[2]), number(f[3]).to_u64(), x, y) } else {
                 let _ = s.point(x, y)
@@ -239,6 +297,10 @@ fn dial_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
             a.dial.d.gone()
             if !core.settings.on(DIAL_ON) { a.dial.d.end() }
         }
+        "player" => {
+            if a.dial.playing is .Some(p) { if a.dial.fake.is_some() { mac.print("opens ${mac.player_name(p)}") } else { mac.open_player(p) } }
+            hide_tune(mut a)
+        }
         "press" => dial_press(a, f)
         // Trials: a starter set to show, the pointer from the wheel's middle, and what is on show.
         "sample" => {
@@ -251,7 +313,7 @@ fn dial_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
         }
         "look" => { a.dial.d.look = .Some(f[2] == "dark") }
         "aim" => if a.dial.s is .Some(s) { a.dial.fake = .Some((s.x + real(f[2]), s.y + real(f[3]), if f.len() > 4 { number(f[4]).to_u64() } else { 0x1C0000 })) }
-        "tell" => mac.print(if a.dial.s is .Some(s) { "open, ${s.items().len()} actions, at ${if s.at is .Some(k) { action_name(s.items()[k]) } else { "none" }}, held ${s.held}, trail ${std.text.join(s.trail, "/")}, window ${a.dial.d.shown()}" } else { "closed, window ${a.dial.d.shown()}" })
+        "tell" => mac.print(if a.dial.s is .Some(s) { "open, ${s.items().len()} actions, at ${if s.at is .Some(k) { action_name(s.items()[k]) } else { "none" }}, held ${s.held}, trail ${std.text.join(s.trail, "/")}, window ${a.dial.d.shown()}" } else { "closed, window ${a.dial.d.shown()}, card ${a.dial.card.shown()}" })
         _ => {}
     }
 }

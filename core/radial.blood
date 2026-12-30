@@ -309,8 +309,10 @@ pub fn needs_trust(all: Vec<Item>) -> bool {
     } }
     false
 }
+/// Whether it shows what is playing.
+pub fn Item.plays(i: Item) -> bool { i.kind == .Media && i.payload == "nowPlaying" }
 pub fn asks_music(all: Vec<Item>) -> bool {
-    for i in all { if i.kind == .Media && i.payload == "nowPlaying" || i.kind == .Wheel && asks_music(i.children) { return true } }
+    for i in all { if i.plays() || i.kind == .Wheel && asks_music(i.children) { return true } }
     false
 }
 /// What can run now. A wheel left empty goes too.

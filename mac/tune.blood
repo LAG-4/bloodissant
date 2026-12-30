@@ -1,0 +1,186 @@
+/// What is playing: asking macOS through Apple's own `perl`, the app behind it, and the card that shows it.
+namespace mac
+
+/// Loads `libtune.dylib` and calls it. macOS answers only programs signed by Apple.
+const TUNE_SCRIPT: str = "use DynaLoader; my $$l = DynaLoader::dl_load_file($$ARGV[0], 0) or exit 1; my $$f = DynaLoader::dl_find_symbol($$l, 'bl_tune') or exit 1; DynaLoader::dl_install_xsub('main::tune', $$f); tune();"
+
+fn tune_library() -> str needs { Rt } {
+    let b = Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle"))
+    for path in ["${text(Rt.o(b, Rt.sel(c"privateFrameworksPath")))}/libtune.dylib", "${parent(text(Rt.o(b, Rt.sel(c"executablePath"))))}/libtune.dylib"] {
+        if Rt.b_o(files(), Rt.sel(c"fileExistsAtPath:"), ns(path)) { return path.clone() }
+    }
+    ""
+}
+/// What is playing, as `core.playing` reads it; empty when nobody says. Takes up to two seconds, so not on the main thread.
+pub fn playing_now() -> str needs { Rt, Beside } {
+    let l = tune_library()
+    if l == "" { return "" }
+    let s = listen_to("/usr/bin/perl", ["-e", TUNE_SCRIPT, l], "PATH=/usr/bin:/bin\u{1}LC_ALL=C", false, Patience { whole: 2.0 }, .None)
+    for line in s.words.split("\n") { if line.starts_with("{") { return line.clone() } }
+    ""
+}
+
+layer Family: core.playing.Kin needs { Rt, Proc } {
+    fn regular(pid: i64) -> bool { is_regular(app_of(pid)) }
+    fn parent(pid: i64) -> i64 {
+        let b: Vec<u8> = Vec.filled(136, 0)
+        if Proc.info(pid.to_i32(), 3, 0, mut b, 136) == 136 { i32_at(b, 16).to_i64() } else { 0 }
+    }
+}
+fn is_regular(app: Obj) -> bool needs { Rt } { app.ok() && Rt.i(app, Rt.sel(c"activationPolicy")) == 0 }
+/// The app a process belongs to, 0 when there is none.
+pub fn owner_of(pid: i64, itself: bool) -> i64 needs { Rt, Proc, Dl } {
+    let answers = (private_call(c"/usr/lib/libSystem.B.dylib", c"responsibility_get_pid_responsible_for_pid", pid.to_u64(), 0) ?? 0).to_i64() & 0xFFFFFFFF
+    provide { Family } { core.playing.owner(pid, if answers > 0x7FFFFFFF { 0 } else { answers }, itself) }
+}
+/// The running app that plays, nil when it isn't open.
+fn player(p: core.playing.Playing) -> Obj needs { Rt, Proc, Dl } {
+    let found: Option<(i64, bool)> = .None
+    if p.app != "" {
+        let list = Rt.o_o(Rt.cls(c"NSRunningApplication"), Rt.sel(c"runningApplicationsWithBundleIdentifier:"), ns(p.app))
+        for i in 0..count(list) {
+            let a = at(list, i)
+            if found.is_none() && !Rt.b(a, Rt.sel(c"isTerminated")) { found = .Some((Rt.i32(a, Rt.sel(c"processIdentifier")).to_i64(), is_regular(a))) }
+        }
+    }
+    let said: Option<(i64, bool)> = if p.pid > 0 { .Some((p.pid, is_regular(app_of(p.pid)))) } else { .None }
+    let pid = core.playing.player(found, said, if p.pid > 0 { owner_of(p.pid, false) } else { 0 })
+    if pid == 0 { NIL } else { app_of(pid) }
+}
+fn app_url(id: str) -> Obj needs { Rt } { if id == "" { NIL } else { Rt.o_o(workspace(), Rt.sel(c"URLForApplicationWithBundleIdentifier:"), ns(id)) } }
+pub fn player_name(p: core.playing.Playing) -> str needs { Rt, Proc, Dl } {
+    let s = text(Rt.o(player(p), Rt.sel(c"localizedName")))
+    if s != "" { return s }
+    let parts = p.app.split(".")
+    if p.app == "" { "Now playing" } else { parts[parts.len() - 1].clone() }
+}
+/// Its icon, nil when it has none.
+pub fn player_icon(p: core.playing.Playing) -> Obj needs { Rt, Proc, Dl } {
+    let i = Rt.o(player(p), Rt.sel(c"icon"))
+    if i.ok() { return i }
+    let url = app_url(p.app)
+    if url.ok() { Rt.o_o(workspace(), Rt.sel(c"iconForFile:"), Rt.o(url, Rt.sel(c"path"))) } else { NIL }
+}
+/// Brings the player forward, or opens it when it has gone.
+pub fn open_player(p: core.playing.Playing) needs { Rt, Proc, Dl, Ahead } {
+    let a = player(p)
+    if a.ok() {
+        // A helper has nothing to show.
+        if is_regular(a) { bring_app(Rt.i32(a, Rt.sel(c"processIdentifier")).to_i64()) }
+        return
+    }
+    let url = app_url(p.app)
+    if url.ok() { let _ = Rt.b_o(workspace(), Rt.sel(c"openURL:"), url) }
+}
+
+/// The card with the cover, the words and the player. A click on it arrives as `dial|player`.
+pub struct TuneCard { window: Obj = NIL, glass: Obj = NIL, watch: Obj = NIL }
+const TUNE_W: f64 = 320.0
+const COVER: f64 = 76.0
+
+/// `middle` is where it goes, moved to fit on `free`.
+pub fn TuneCard.show(mut c: TuneCard, target: Obj, p: core.playing.Playing, middle: (f64, f64), free: core.layout.Rect, look: Option<bool>) needs { Rt, Draw, Win, Proc, Dl, Dials, Tool } {
+    c.hide()
+    if !c.window.ok() {
+        let (w, glass) = glass_panel(TUNE_W, 100.0, false)
+        Rt.v_o(w, Rt.sel(c"setTitle:"), ns("Now playing"))
+        Rt.v_b(w, Rt.sel(c"setHasShadow:"), true)
+        Rt.v_i(w, Rt.sel(c"setCollectionBehavior:"), 1 | 8 | 64 | 256)
+        Rt.v_f(Rt.o(glass, Rt.sel(c"layer")), Rt.sel(c"setBorderWidth:"), 0.6)
+        c.window = w
+        c.glass = glass
+    }
+    let dim = look ?? (dark() ?? true)
+    Rt.v_o(c.window, Rt.sel(c"setAppearance:"), Rt.o_o(Rt.cls(c"NSAppearance"), Rt.sel(c"appearanceNamed:"), ns(if dim { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })))
+    Rt.v_o(Rt.o(c.glass, Rt.sel(c"layer")), Rt.sel(c"setBorderColor:"), paint(if dim { "#FFFFFF24" } else { "#00000024" }))
+    let name = player_name(p)
+    let icon = player_icon(p)
+    let title = if p.title == "" { name.clone() } else { p.title.clone() }
+    let x = 12.0 + COVER + 12.0
+    let wide = TUNE_W - x - 12.0
+    // Each line with its height and the space above it.
+    let head = label(title, 13.0, true, "")
+    Rt.v_i(head, Rt.sel(c"setLineBreakMode:"), 0)
+    Rt.v_i(head, Rt.sel(c"setMaximumNumberOfLines:"), 2)
+    Rt.v_b(head, Rt.sel(c"setUsesSingleLineMode:"), false)
+    for m in [c"setWraps:", c"setTruncatesLastVisibleLine:"] { Rt.v_b(Rt.o(head, Rt.sel(c"cell")), Rt.sel(m), true) }
+    Rt.v_f(head, Rt.sel(c"setPreferredMaxLayoutWidth:"), wide)
+    let lines: Vec<(Obj, f64, f64)> = [(head, Win.size(head, Rt.sel(c"intrinsicContentSize")).y, 0.0)]
+    if p.album != "" { lines.push((label(p.album, 11.0, false, "dim"), 14.0, 3.0)) }
+    if p.artist != "" { lines.push((label(p.artist, 10.5, false, "dim"), 14.0, 2.0)) }
+    let tall = 5.0 + 16.0
+    for (_, h, gap) in lines { tall += h + gap }
+    let high = std.f64.max(tall, COVER) + 24.0
+    let root = Rt.o(Win.framed(alloc(dial_view()), Rt.sel(c"initWithFrame:"), 0.0, 0.0, TUNE_W, high), Rt.sel(c"autorelease"))
+    Rt.v_b(root, Rt.sel(c"setWantsLayer:"), true)
+    Rt.attach(root, Rt.sel(c"bl-to"), target.raw, 0)
+    Rt.attach(root, Rt.sel(c"bl-card"), 1, 0)
+    Rt.v_b(root, Rt.sel(c"setAccessibilityElement:"), true)
+    Rt.v_o(root, Rt.sel(c"setAccessibilityRole:"), ns("AXButton"))
+    Rt.v_o(root, Rt.sel(c"setAccessibilityLabel:"), ns(title))
+    Rt.v_o(root, Rt.sel(c"setAccessibilityHelp:"), ns("Open $name"))
+    let page = Rt.o(Win.framed(alloc(flipped_class()), Rt.sel(c"initWithFrame:"), 0.0, 0.0, TUNE_W, high), Rt.sel(c"autorelease"))
+    Rt.v_o(root, Rt.sel(c"addSubview:"), page)
+    let on = Page { view: page, w: TUNE_W, target }
+    place(on, cover_view(small_picture(p.art), icon), 12.0, (high - COVER) / 2.0, COVER, COVER)
+    let y = (high - tall) / 2.0
+    for (v, h, gap) in lines {
+        y += gap
+        place(on, v, x - 2.0, y, wide + 2.0, h)
+        y += h
+    }
+    y += 5.0
+    let from = x
+    if icon.ok() {
+        let v = Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), icon)
+        Rt.v_i(v, Rt.sel(c"setImageScaling:"), 3)
+        place(on, v, x, y + 1.0, 14.0, 14.0)
+        from += 19.0
+    }
+    let open = label("Open $name", 10.0, true, "dim")
+    let w = std.f64.min(label_width(open), x + wide - from - 16.0)
+    place(on, open, from - 2.0, y + 1.0, w, 14.0)
+    place(on, sign_view("arrow.up.forward.app", 9.0, "dim"), from + w, y + 1.0, 14.0, 14.0)
+    let old = Rt.o(Rt.o(c.glass, Rt.sel(c"subviews")), Rt.sel(c"copy"))
+    for i in 0..count(old) { Rt.v(at(old, i), Rt.sel(c"removeFromSuperview")) }
+    Rt.v(old, Rt.sel(c"release"))
+    let left = std.f64.min(std.f64.max(middle.0 - TUNE_W / 2.0, free.x + 12.0), free.x + free.w - TUNE_W - 12.0)
+    let low = std.f64.min(std.f64.max(middle.1 - high / 2.0, free.y + 12.0), free.y + free.h - high - 12.0)
+    Win.v_rect(c.window, Rt.sel(c"setFrame:display:"), left, low, TUNE_W, high, true)
+    Rt.v_o(c.glass, Rt.sel(c"addSubview:"), root)
+    Rt.v(c.window, Rt.sel(c"invalidateShadow"))
+    fade_window(c.window, 0.0, 1.0, if calm() { 0.0 } else { 0.12 })
+    Rt.v(c.window, Rt.sel(c"orderFrontRegardless"))
+    c.watch = Rt.o(Rt.o_io(Rt.cls(c"NSEvent"), Rt.sel(c"addGlobalMonitorForEventsMatchingMask:handler:"), 2 | 8 | 1 << 25, Tool.block(target, Rt.sel(c"outside:"))), Rt.sel(c"retain"))
+}
+/// The cover filling a rounded square, or the player's icon, or a note.
+fn cover_view(art: Obj, icon: Obj) -> Obj needs { Rt, Draw, Win } {
+    let v = Rt.o(Win.framed(alloc(Rt.cls(c"NSView")), Rt.sel(c"initWithFrame:"), 0.0, 0.0, COVER, COVER), Rt.sel(c"autorelease"))
+    Rt.v_b(v, Rt.sel(c"setWantsLayer:"), true)
+    let l = Rt.o(v, Rt.sel(c"layer"))
+    Rt.v_f(l, Rt.sel(c"setCornerRadius:"), 10.0)
+    Rt.v_b(l, Rt.sel(c"setMasksToBounds:"), true)
+    if art.ok() {
+        let inside = layer(c"CALayer", l, 0.0, 0.0, COVER, COVER)
+        Rt.v_o(inside, Rt.sel(c"setContents:"), Rt.o_f(art, Rt.sel(c"layerContentsForContentsScale:"), 2.0))
+        Rt.v_o(inside, Rt.sel(c"setContentsGravity:"), ns("resizeAspectFill"))
+        return v
+    }
+    let night = layer(c"CAGradientLayer", l, 0.0, 0.0, COVER, COVER)
+    Rt.v_o(night, Rt.sel(c"setColors:"), array([paint("#3A2A8C"), paint("#C2417C")]))
+    let side = if icon.ok() { 42.0f64 } else { COVER }
+    let sign = if icon.ok() { Rt.o_o(Rt.cls(c"NSImageView"), Rt.sel(c"imageViewWithImage:"), icon) } else { sign_view("music.note", 24.0, "white") }
+    if icon.ok() { Rt.v_i(sign, Rt.sel(c"setImageScaling:"), 3) }
+    Draw.frame(sign, Rt.sel(c"setFrame:"), (COVER - side) / 2.0, (COVER - side) / 2.0, side, side)
+    Rt.v_o(v, Rt.sel(c"addSubview:"), sign)
+    v
+}
+pub fn TuneCard.shown(c: TuneCard) -> bool needs { Rt } { c.window.ok() && Rt.b(c.window, Rt.sel(c"isVisible")) }
+pub fn TuneCard.hide(mut c: TuneCard) needs { Rt } {
+    if c.watch.ok() {
+        Rt.v_o(Rt.cls(c"NSEvent"), Rt.sel(c"removeMonitor:"), c.watch)
+        Rt.v(c.watch, Rt.sel(c"release"))
+        c.watch = NIL
+    }
+    if c.window.ok() { Rt.v_o(c.window, Rt.sel(c"orderOut:"), NIL) }
+}

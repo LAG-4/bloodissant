@@ -246,7 +246,7 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac } {
-    if switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if tune_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {

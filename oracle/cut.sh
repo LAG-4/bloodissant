@@ -70,4 +70,7 @@ sed '/    static func screenIsInView(/,/^    }/d;/    static func shouldPausePre
     echo "}"
     echo 'enum DefaultsKey { static let radialMenuEnabled = "a", radialMenuProfiles = "b", radialMenuItems = "items", radialMenuShortcut = "keys", radialMenuMouseButton = "button", shelfEnabled = "f" }'
     echo 'enum AppFeature { case screenshot, screenRecorder, colorPicker, screenOCR, micMute, clipboardHistory, quickLauncher, cameraPreview, scratchpad, shelf, cleaner, uninstaller, appUpdates, cleaningMode, keepAwake, quitApps, quickToggles, windowLayout, radialMenu; var isAvailable: Bool { true }; var symbolName: String { "x" }; var availabilityKey: String { "g" } }'
+    echo "enum MixerRoutingSupport {"
+    sed -n '/static let owningAppSearchDepth/p;/    static func owningRegularAppPid(/,/^    }/p;/    static func regularAppOwnerPid(/,/^    }/p' "$src"/Audio/MixerRoutingSupport.swift
+    echo "}"
 } > build/oracle/radial.swift

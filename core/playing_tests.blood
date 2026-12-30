@@ -1,0 +1,38 @@
+/// Tests for what macOS says is playing.
+namespace core.playing
+
+const SONG: str = "{\"title\":\" Harbour\\nLights \",\"artist\":\"The Long Tide\",\"album\":\"Low Water\",\"app\":\"com.example.tune\",\"pid\":70,\"playing\":true}"
+
+test "a song is read in one line of words" {
+    let p = read(SONG) ?? Playing {}
+    assert p.title == "HarbourLights"
+    assert p.label() == "HarbourLights\nThe Long Tide"
+    assert p.app == "com.example.tune"
+    assert p.pid == 70
+}
+test "paused, empty and broken answers are nothing playing" {
+    assert read(SONG.replace("true", "false")).is_none()
+    assert read("{\"playing\":true}").is_none()
+    assert read("").is_none()
+    assert read("[1]").is_none()
+    // Without a word on whether it plays, its speed says so.
+    assert read("{\"title\":\"a\",\"rate\":1}").is_some()
+    assert read("{\"title\":\"a\",\"rate\":0}").is_none()
+}
+test "a cover that is too large is left out" {
+    let fits = std.text.repeat("A", ART / 3 * 4)
+    assert (read("{\"title\":\"a\",\"playing\":true,\"art\":\"$fits\"}") ?? Playing {}).art.len() == fits.len()
+    assert (read("{\"title\":\"a\",\"playing\":true,\"art\":\"${fits}AAAA\"}") ?? Playing {}).art == ""
+}
+test "an emoji stays in one piece" { assert (read("{\"title\":\"👨‍👩‍👧\",\"playing\":true}") ?? Playing {}).title == "👨‍👩‍👧" }
+/// 5 was started by 4, 4 by 3, and only 3 is an app.
+layer Three: Kin { fn regular(pid: i64) -> bool { pid == 3 } fn parent(pid: i64) -> i64 { pid - 1 } }
+test "a helper belongs to the app that answers for it or started it" {
+    provide { Three } {
+        assert owner(5, 3, false) == 3
+        assert owner(5, 5, false) == 3
+        assert owner(5, 2, false) == 3
+        assert owner(2, 2, false) == 0
+        assert owner(3, 9, true) == 3
+    }
+}

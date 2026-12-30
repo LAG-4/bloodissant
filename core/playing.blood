@@ -1,0 +1,82 @@
+/// What macOS says is playing.
+namespace core.playing
+
+/// `art` is the cover in Base64. `app` and `pid` say who plays it; either may be missing.
+@derive(Eq)
+pub struct Playing { pub title: str = "", pub artist: str = "", pub album: str = "", pub art: str = "", pub app: str = "", pub pid: i64 = 0 }
+/// The largest cover taken, in bytes.
+pub const ART: u64 = 12582912
+const LONG: u64 = 300
+
+/// Characters that steer text instead of being shown. The ones that hold an emoji together stay, which Vorssaint takes out too.
+const STEERS: [(u32, u32); 19] = [(0, 0x1F), (0x7F, 0x9F), (0xAD, 0xAD), (0x600, 0x605), (0x61C, 0x61C), (0x6DD, 0x6DD), (0x70F, 0x70F), (0x890, 0x891), (0x8E2, 0x8E2), (0x180E, 0x180E), (0x200B, 0x200C), (0x200E, 0x200F), (0x2028, 0x202E), (0x2060, 0x206F), (0xFEFF, 0xFEFF), (0xFFF9, 0xFFFB), (0x13430, 0x1343F), (0x1BCA0, 0x1BCA3), (0x1D173, 0x1D17A)]
+fn control(c: std.text.Char) -> bool {
+    for (from, to) in STEERS { if c >= from && c <= to { return true } }
+    false
+}
+/// Words on one line and not too many.
+fn words(v: std.json.Value, key: str) -> str {
+    let s = if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" }
+    let out = ""
+    for c in core.scan.bare(s).chars() { if !control(c) { out.push_char(c) } }
+    let at: u64 = 0
+    let k: u64 = 0
+    while at < out.len() && k < LONG {
+        at = std.text.next_grapheme(out, at)
+        k += 1
+    }
+    out[0..at].clone()
+}
+/// Reads the script's answer. Nothing when nothing plays or nobody can be named.
+pub fn read(s: str) -> Option<Playing> {
+    let v: Option<std.json.Value> = try std.json.Value.parse(s)
+    let v = if v is .Some(v) { v } else { return .None }
+    if !v.is_object() { return .None }
+    let on: Option<bool> = if v.get_view("playing") is .Some(x) { x.as_bool() } else { .None }
+    let rate = if v.get_view("rate") is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
+    if !(on ?? (rate > 0.0)) { return .None }
+    let p = Playing { title: words(v, "title"), artist: words(v, "artist"), album: words(v, "album") }
+    let app = if v.get_view("app") is .Some(x) { core.scan.bare(x.as_str() ?? "") } else { "" }
+    let odd = app.len() > 255
+    for c in app.chars() { if control(c) { odd = true } }
+    if !odd { p.app = app }
+    if v.get_view("pid") is .Some(x) { p.pid = std.num.max(x.as_i64() ?? 0, 0) }
+    if v.get_view("art") is .Some(x) { if x.as_str() is .Some(a) { if a.len() / 4 * 3 <= ART + 2 { p.art = a } } }
+    if p.title == "" && p.app == "" && p.pid == 0 { .None } else { .Some(p) }
+}
+/// The words on the wheel: the title, and the artist under it.
+pub fn Playing.label(p: Playing) -> str { if p.title != "" && p.artist != "" { "${p.title}\n${p.artist}" } else if p.title != "" { p.title.clone() } else { p.artist.clone() } }
+/// Which process to show and open. Safari plays through a helper with a name every such app shares, so the one that answers
+/// for the helper counts. `.1` of the match and of the player says whether it is an app with windows.
+pub fn player(found: Option<(i64, bool)>, said: Option<(i64, bool)>, owner: i64) -> i64 {
+    if found is .Some((pid, app)) { if app { return pid } }
+    if said is .Some((pid, app)) { return if app || owner == 0 { pid } else { owner } }
+    if found is .Some((pid, _)) { pid } else { 0 }
+}
+
+/// What has to be known about running processes.
+pub service Kin {
+    /// Whether it is an app with windows and a Dock icon.
+    fn regular(pid: i64) -> bool;
+    fn parent(pid: i64) -> i64;
+}
+const CLIMB: u64 = 6
+fn near(from: i64) -> i64 needs { Kin } {
+    if from <= 0 { return 0 }
+    if Kin.regular(from) { return from }
+    let now = from
+    for _ in 0..CLIMB {
+        now = Kin.parent(now)
+        if now <= 1 { return 0 }
+        if Kin.regular(now) { return now }
+    }
+    0
+}
+/// The app a helper belongs to: the one macOS holds responsible, or else the one that started it. Some browsers' helpers answer
+/// for themselves. 0 when there is none. With `itself` an app of its own is its own owner.
+pub fn owner(pid: i64, responsible: i64, itself: bool) -> i64 needs { Kin } {
+    if pid <= 0 { return 0 }
+    if itself && Kin.regular(pid) { return pid }
+    let up = near(responsible)
+    if up != 0 || responsible == pid { up } else { near(pid) }
+}

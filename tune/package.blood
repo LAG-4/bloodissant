@@ -1,0 +1,8 @@
+/// `tune`: a small library that Apple's own `perl` loads, because macOS tells only programs signed by Apple what is playing.
+Package {
+    name: "tune"
+    ffi: Ffi {
+        symbols: ["objc_*", "sel_registerName", "dlopen", "dlsym", "bl_*"]
+        macos: Link { c_sources: ["wait.c"], frameworks: ["Foundation"] }
+    }
+}

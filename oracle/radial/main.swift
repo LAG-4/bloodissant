@@ -44,6 +44,32 @@ func told(_ i: RadialMenuItem) -> String { "(\(name(i.id)) \(i.kind.rawValue) \(
 func told(_ w: RadialMenuProfile) -> String { "{\(name(w.id)) \(hex(w.name)) \(w.color.rawValue) \(w.shortcut.isEmpty ? "-" : w.shortcut) \(w.mouseButton) \(w.preset ?? "-") \(w.trackpadTap) \(w.items.map(told).joined())}" }
 func json(_ x: Any) -> String { String(decoding: try! JSONSerialization.data(withJSONObject: x, options: .fragmentsAllowed), as: UTF8.self) }
 func f(_ x: CGFloat) -> String { "\(Double(x))" }
+func tell(_ p: RadialNowPlayingSnapshot?) -> String { p.map { "\(hex($0.title ?? "")) \(hex($0.artist ?? "")) \(hex($0.album ?? "")) \($0.artworkData?.count ?? 0) \(hex($0.appBundleIdentifier ?? "")) \($0.appPID ?? 0) \(hex($0.radialLabel ?? ""))" } ?? "none" }
+/// The same answer in the words each side's own script uses.
+func playing() {
+    var mine: [String: Any] = [:], theirs: [String: Any] = [:]
+    func both(_ a: String, _ b: String, _ v: Any) { mine[a] = v; theirs[b] = v }
+    let said = ["Song", " Song\n", "", "a\nb", "tab\there", "é\u{200B}x\u{202E}y", String(repeating: "long 👍🏽 ", count: 70), "\u{7}", "\u{2028}z", "日本"]
+    if !hit(4) { both("title", RadialNowPlayingSupport.titleKey, hit(12) ? 5 as Any : one(said) as Any) }
+    if !hit(3) { both("artist", RadialNowPlayingSupport.artistKey, one(said)) }
+    if !hit(3) { both("album", RadialNowPlayingSupport.albumKey, one(said)) }
+    if !hit(3) { both("art", "artworkBase64", one(["", "AAAA", "AA==", "!!", "AAAAAAA="])) }
+    if !hit(3) { both("app", "displayID", one(["com.apple.Music", "", " ", " a.b ", "a\u{1}b", String(repeating: "x", count: 256), String(repeating: "x", count: 255)])) }
+    if !hit(3) { both("pid", "pid", one([0, 5, -1, 70000])) }
+    if !hit(3) { both("playing", "isPlaying", one([true, true, false])) }
+    if hit(2) { both("rate", RadialNowPlayingSupport.playbackRateKey, one([0, 1, 0.5, -1] as [Double])) }
+    let reply = RadialNowPlayingSupport.adapterReply(from: Data(json(theirs).utf8))
+    let on = reply.map { RadialNowPlayingSupport.playbackIsActive(remoteIsPlaying: $0.isPlaying, info: $0.info) } ?? false
+    out += "playing\t\(hex(json(mine)))\t\(tell(reply.flatMap { RadialNowPlayingSupport.snapshot(info: $0.info, isPlaying: on, appBundleIdentifier: $0.displayID, appPID: $0.pid) }))\n"
+    let match: pid_t? = hit(2) ? 10 : nil, reading: pid_t? = hit(2) ? 20 : nil, a = hit(2), b = hit(2), owner: pid_t? = hit(2) ? 30 : nil
+    let got = RadialNowPlayingSupport.playerPID(bundleMatch: match, readingPID: reading, isRegularApp: { $0 == 10 ? a : b }, regularOwner: { _ in owner })
+    out += "player\t\(match ?? 0)\t\(reading ?? 0)\t\(a)\t\(b)\t\(owner ?? 0)\t\(got ?? 0)\n"
+    // A few made-up processes: who started each, and which are apps.
+    let up = (0...9).map { hit(6) ? n(10) : max($0 - 1, 0) }, apps = (0...9).map { _ in hit(7) }
+    let pid = n(11) - 1, answers = hit(3) ? pid : n(11) - 1, itself = hit(2)
+    let owns = MixerRoutingSupport.regularAppOwnerPid(of: pid_t(pid), responsiblePid: pid_t(answers), preferProcessItself: itself, isRegularApp: { (0...9).contains($0) && apps[Int($0)] }, parentPid: { (0...9).contains($0) ? pid_t(up[Int($0)]) : 0 })
+    out += "owner\t\(pid)\t\(answers)\t\(itself)\t\(up.map(String.init).joined())\t\(apps.map { $0 ? "1" : "0" }.joined())\t\(owns ?? 0)\n"
+}
 let box = UserDefaults(suiteName: "bloodissant-oracle-radial")!
 let cases = Int(CommandLine.arguments[1])!
 var out = ""
@@ -62,6 +88,7 @@ func web(_ raw: String) {
 }
 links.forEach(web)
 for k in 0..<cases {
+    if k % 8 == 7 { playing() }
     switch k % 8 {
     case 0, 1:
         // Pictures aren't judged here: whether one can be drawn is macOS's own answer on both sides.

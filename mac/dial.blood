@@ -83,7 +83,7 @@ pub fn dial_touched(this: Obj, cmd: Sel, e: Obj) {
     provide { Rt } {
         let to = Obj { raw: Rt.attached(this, Rt.sel(c"bl-to")) }
         match selector(cmd) {
-            "mouseDown:" => Rt.v_o(to, Rt.sel(c"command:"), ns("dial|click"))
+            "mouseDown:" => Rt.v_o(to, Rt.sel(c"command:"), ns(if Rt.attached(this, Rt.sel(c"bl-card")) == 1 { "dial|player" } else { "dial|click" }))
             "keyDown:" => {
                 let s = text(Rt.o(e, Rt.sel(c"charactersIgnoringModifiers")))
                 let c: u8 = if s == "" { 0 } else { s.byte(0) }
@@ -371,21 +371,21 @@ pub fn Dial.open(mut d: Dial, target: Obj, all: Vec<Blade>, tint: str, x: f64, y
     Dials.spot(l, Rt.sel(c"setPosition:"), HALF, HALF)
     at_once(false)
     if moves { go(l, "transform.scale", .Some(0.9), 1.0, Move { spring: 0.27, damp: 0.86 }, true) }
-    d.fade(if moves { 0.0 } else { 1.0 }, 1.0, if moves { 0.18 } else { 0.0 })
+    fade_window(d.window, if moves { 0.0 } else { 1.0 }, 1.0, if moves { 0.18 } else { 0.0 })
     Rt.v(d.window, Rt.sel(c"orderFrontRegardless"))
     Rt.v(d.window, Rt.sel(c"makeKeyWindow"))
     let _ = Rt.b_o(d.window, Rt.sel(c"makeFirstResponder:"), d.root)
     if !d.watch.ok() { d.watch = Rt.o(Rt.o_io(Rt.cls(c"NSEvent"), Rt.sel(c"addGlobalMonitorForEventsMatchingMask:handler:"), 2 | 8 | 1 << 25, Tool.block(target, Rt.sel(c"outside:"))), Rt.sel(c"retain")) }
 }
-fn Dial.fade(d: Dial, from: f64, to: f64, seconds: f64) needs { Rt } {
-    Rt.v_f(d.window, Rt.sel(c"setAlphaValue:"), from)
+fn fade_window(w: Obj, from: f64, to: f64, seconds: f64) needs { Rt } {
+    Rt.v_f(w, Rt.sel(c"setAlphaValue:"), from)
     if seconds <= 0.0 {
-        Rt.v_f(d.window, Rt.sel(c"setAlphaValue:"), to)
+        Rt.v_f(w, Rt.sel(c"setAlphaValue:"), to)
         return
     }
     Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"beginGrouping"))
     Rt.v_f(Rt.o(Rt.cls(c"NSAnimationContext"), Rt.sel(c"currentContext")), Rt.sel(c"setDuration:"), seconds)
-    Rt.v_f(Rt.o(d.window, Rt.sel(c"animator")), Rt.sel(c"setAlphaValue:"), to)
+    Rt.v_f(Rt.o(w, Rt.sel(c"animator")), Rt.sel(c"setAlphaValue:"), to)
     Rt.v(Rt.cls(c"NSAnimationContext"), Rt.sel(c"endGrouping"))
 }
 /// Another set of buttons on the same disc.
@@ -457,10 +457,10 @@ fn Dial.name_middle(d: Dial, moves: bool) needs { Rt, Draw, Win } {
 }
 /// Words centered in the middle, on as many lines as fit.
 fn middle_words(p: Page, s: str, size: f64, bold: bool, tint: str, lines: i64, y: f64, h: f64) needs { Rt, Draw, Win } {
-    let w = p.w - 12.0
+    let w = p.w - 6.0
     // Smaller letters before a word is broken in two.
     let fits = size
-    for word in s.replace("\n", " ").split(" ") { while fits > size * 0.7 && label_width(label(word, fits, bold, "")) > w { fits -= 0.5 } }
+    for word in s.replace("\n", " ").split(" ") { while fits > size * 0.7 && label_width(label(word, fits, bold, "")) > w - 4.0 { fits -= 0.5 } }
     let l = middled(s, fits, bold, tint)
     Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 0)
     Rt.v_i(l, Rt.sel(c"setMaximumNumberOfLines:"), lines)
@@ -468,7 +468,7 @@ fn middle_words(p: Page, s: str, size: f64, bold: bool, tint: str, lines: i64, y
     for m in [c"setWraps:", c"setTruncatesLastVisibleLine:"] { Rt.v_b(Rt.o(l, Rt.sel(c"cell")), Rt.sel(m), true) }
     Rt.v_f(l, Rt.sel(c"setPreferredMaxLayoutWidth:"), w)
     let high = std.f64.min(Win.size(l, Rt.sel(c"intrinsicContentSize")).y, h)
-    place(p, l, 6.0, y + (if y == 0.0 { (h - high) / 2.0 } else { 0.0 }), w, high)
+    place(p, l, 3.0, y + (if y == 0.0 { (h - high) / 2.0 } else { 0.0 }), w, high)
 }
 pub fn Dial.shown(d: Dial) -> bool needs { Rt } { d.window.ok() && Rt.b(d.window, Rt.sel(c"isVisible")) }
 pub fn Dial.is_(d: Dial, w: Obj) -> bool { d.window.ok() && d.window == w }
@@ -491,7 +491,7 @@ pub fn Dial.close(mut d: Dial) needs { Rt, Dials } {
     Rt.v_b(d.window, Rt.sel(c"setIgnoresMouseEvents:"), true)
     for k in 0..d.chips.len() { d.throw_chip(k, d.chips.len(), false) }
     go(Rt.o(d.root, Rt.sel(c"layer")), "transform.scale", .None, 0.9, Move { seconds: 0.13, ease_in: true }, true)
-    d.fade(1.0, 0.0, 0.13)
+    fade_window(d.window, 1.0, 0.0, 0.13)
 }
 pub fn Dial.gone(d: Dial) needs { Rt } { if d.window.ok() { Rt.v_o(d.window, Rt.sel(c"orderOut:"), NIL) } }
 pub fn Dial.end(mut d: Dial) needs { Rt, Dials } {

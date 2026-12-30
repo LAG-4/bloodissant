@@ -472,6 +472,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
             }
             "outside:" => {
                 notes_outside(mut a)
+                hide_tune(mut a)
                 if a.dial.s.is_some() { act(mut a, "dial|outside") }
             }
             "dial:" => dial_tick(mut a)
@@ -487,6 +488,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 let (_, pid) = mac.launched(arg)
                 app_changed(mut a, mac.notification_name(arg), pid)
                 peek_app(mut a, mac.notification_name(arg), pid)
+                if mac.notification_name(arg).contains("DidActivate") { hide_tune(mut a) }
             }
             "glow:" => a.glow.tick(glow_level(), false)
             "launched:" => {

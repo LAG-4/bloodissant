@@ -1,0 +1,63 @@
+/// Prints what is playing as one line of JSON.
+namespace tune
+
+@derive(Copy) @repr(transparent)
+struct Obj { priv raw: u64 }
+@derive(Copy) @repr(transparent)
+struct Sel { priv raw: u64 }
+extern service Tune {
+    fn cls(name: std.ffi.CStr) -> Obj = "objc_getClass";
+    fn sel(name: std.ffi.CStr) -> Sel = "sel_registerName";
+    fn o(r: Obj, s: Sel) -> Obj = "objc_msgSend";
+    fn o_o(r: Obj, s: Sel, a: Obj) -> Obj = "objc_msgSend";
+    fn o_i(r: Obj, s: Sel, a: i64) -> Obj = "objc_msgSend";
+    fn o_c(r: Obj, s: Sel, a: std.ffi.CStr) -> Obj = "objc_msgSend";
+    fn b_o(r: Obj, s: Sel, a: Obj) -> bool = "objc_msgSend";
+    fn u(r: Obj, s: Sel) -> u64 = "objc_msgSend";
+    fn f(r: Obj, s: Sel) -> f64 = "objc_msgSend";
+    fn c(r: Obj, s: Sel) -> std.ffi.CStr = "objc_msgSend";
+    fn open(path: std.ffi.CStr, mode: i32) -> u64 = "dlopen";
+    fn find(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn ask(f: u64, object: bool, seconds: f64) -> u64 = "bl_ask";
+}
+const SILENT: u64 = std.u64.MAX
+/// The largest cover handed over, in bytes.
+const ART: u64 = 12582912
+
+/// What the app reads back; see `core.playing`.
+@derive(std.Json)
+struct Answer { title: str = "", artist: str = "", album: str = "", art: str = "", app: str = "", pid: i64 = 0, rate: f64 = 0.0, playing: Option<bool> = .None }
+
+fn words(o: Obj) -> str needs { Tune } { if is_a(o, c"NSString") { Tune.c(o, Tune.sel(c"UTF8String")).to_str() ?? "" } else { "" } }
+fn is_a(o: Obj, class: std.ffi.CStr) -> bool needs { Tune } { o.raw != 0 && Tune.b_o(o, Tune.sel(c"isKindOfClass:"), Tune.cls(class)) }
+fn part(info: Obj, key: std.ffi.CStr) -> Obj needs { Tune } { if info.raw == 0 { info } else { Tune.o_o(info, Tune.sel(c"objectForKey:"), Tune.o_c(Tune.cls(c"NSString"), Tune.sel(c"stringWithUTF8String:"), key)) } }
+/// `.None` when this macOS has no such question or doesn't answer it in time.
+fn asked(lib: u64, name: std.ffi.CStr, object: bool) -> Option<u64> needs { Tune } {
+    let f = Tune.find(lib, name)
+    let got = if f == 0 { SILENT } else { Tune.ask(f, object, 1.5) }
+    if got == SILENT { .None } else { .Some(got) }
+}
+fn answer() -> str needs { Tune } {
+    let lib = Tune.open(c"/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", 1)
+    if lib == 0 { return "{}" }
+    let info = Obj { raw: asked(lib, c"MRMediaRemoteGetNowPlayingInfo", true) ?? 0 }
+    let a = Answer {
+        title: words(part(info, c"kMRMediaRemoteNowPlayingInfoTitle"))
+        artist: words(part(info, c"kMRMediaRemoteNowPlayingInfoArtist"))
+        album: words(part(info, c"kMRMediaRemoteNowPlayingInfoAlbum"))
+        app: words(Obj { raw: asked(lib, c"MRMediaRemoteGetNowPlayingApplicationDisplayID", true) ?? 0 })
+        pid: ((asked(lib, c"MRMediaRemoteGetNowPlayingApplicationPID", false) ?? 0) & 0x7FFFFFFF).to_i64()
+        playing: if asked(lib, c"MRMediaRemoteGetNowPlayingApplicationIsPlaying", false) is .Some(v) { .Some(v & 1 != 0) } else { .None }
+    }
+    let rate = part(info, c"kMRMediaRemoteNowPlayingInfoPlaybackRate")
+    if is_a(rate, c"NSNumber") { a.rate = Tune.f(rate, Tune.sel(c"doubleValue")) }
+    if a.rate != a.rate || a.rate > 1000.0 { a.rate = 0.0 }
+    let art = part(info, c"kMRMediaRemoteNowPlayingInfoArtworkData")
+    if is_a(art, c"NSData") { if Tune.u(art, Tune.sel(c"length")) <= ART { a.art = words(Tune.o_i(art, Tune.sel(c"base64EncodedStringWithOptions:"), 0)) } }
+    std.json.encode(a)
+}
+/// What `perl` calls.
+@export("bl_tune")
+pub fn now() {
+    provide { Tune, std.sys.Host } { try { std.sys.Stdio.write_out("${answer()}\n")? } catch { _ => {} } }
+}

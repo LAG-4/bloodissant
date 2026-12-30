@@ -6,9 +6,13 @@ blood="${BLOOD:-blood}"
 app=build/Bloodissant.app
 mkdir -p build
 "$blood" build app.main --release -o build/bloodissant
+"$blood" build tune --release --emit cdylib -o build/libtune.dylib
+strip -x build/libtune.dylib 2>/dev/null
+codesign --force --sign "${SIGN_ID:--}" build/libtune.dylib
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Frameworks"
 cp build/bloodissant "$app/Contents/MacOS/"
+cp build/libtune.dylib "$app/Contents/Frameworks/"
 cp resources/Info.plist "$app/Contents/"
 cp LICENSE NOTICE.md resources/templates/Blank.* "$app/Contents/Resources/"
 strip -x "$app/Contents/MacOS/bloodissant"
