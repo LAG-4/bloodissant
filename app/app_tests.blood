@@ -167,3 +167,19 @@ test "the same keys twice name the feature that has them" { provide { mac.Mac, H
     assert n == 1
     assert note == "${s.title()} is already used by “Pick a color”"
 } }
+test "stopping tells how many pictures were saved" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.reel.going = true
+    a.reel.files = ["/a.png", "/b.png", "/c.png"]
+    a.reel.done = [Kept { path: "/a.png", out: "/a.jpg", before: 2, after: 1, bad: "" }]
+    reel_command(mut a, "reel|stop", "reel|stop".split("|"))
+    let some = why_not(a.reel.bad)
+    let n = a.reel.done.len()
+    a.reel.going = true
+    a.reel.done = []
+    reel_command(mut a, "reel|stop", "reel|stop".split("|"))
+    let none = why_not(a.reel.bad)
+    drop_bare(move a)
+    assert some == "Stopped. 1 of 3 pictures were saved." && n == 1
+    assert none == "Stopped. Nothing was saved."
+} }
