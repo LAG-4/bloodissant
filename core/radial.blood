@@ -334,7 +334,7 @@ pub fn runnable(all: Vec<Item>) -> Vec<Item> {
 fn text_at(v: std.json.Value, key: str, or: str) -> Option<str> {
     if v.get_view(key) is .Some(x) { if x.is_null() { .Some(or.clone()) } else { x.as_str() } } else { .Some(or.clone()) }
 }
-fn is_uuid(s: str) -> bool {
+pub fn is_uuid(s: str) -> bool {
     if s.len() != 36 { return false }
     for k in 0u64..36 {
         let c = s.byte(k)
@@ -348,7 +348,7 @@ fn id_at(v: std.json.Value) -> Option<str> {
     if s == "" { return .Some("") }
     if is_uuid(s) { .Some(std.text.upper(s)) } else { .None }
 }
-fn is_base64(s: str) -> bool {
+pub fn is_base64(s: str) -> bool {
     let d: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(s).view_of(), .Standard)
     d.is_some()
 }
@@ -437,7 +437,7 @@ pub fn read(s: str, old_items: Option<str>, old_keys: Option<str>, old_button: O
     if old_items.is_some() { items = clean(items, 0) }
     [Wheel { id: if n < fresh.len() { fresh[n].clone() } else { "" }, shortcut: (old_keys ?? FIRST).clone(), button: (old_button ?? "off").clone(), items, preset: "general" }]
 }
-fn quoted(s: str) -> str { std.json.encode(s) }
+pub fn quoted(s: str) -> str { std.json.encode(s) }
 fn item_text(i: Item) -> str {
     let kids: Vec<str> = []
     for c in i.children { kids.push(item_text(c)) }

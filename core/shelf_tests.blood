@@ -1,0 +1,181 @@
+namespace core.shelf
+
+/// A made-up disk: "/new/…" is where files moved to, and "/taken" now holds another file.
+layer Made: Disk {
+    fn there(path: str) -> bool { path.starts_with("/new/") || path.starts_with("/here/") || path == "/taken" }
+    fn follow(mark: str) -> Option<str> { if mark == "bW92ZWQ=" { .Some("/new/moved.txt") } else if mark == "dGFrZW4=" { .Some("/taken") } else { .None } }
+    fn same(was: Item, path: str) -> bool { path != "/taken" }
+    fn opens(url: str) -> bool { url.contains("://") }
+    fn host(url: str) -> str { url.split("://")[1].split("/")[0].clone() }
+}
+fn note(id: str) -> Item { Item { id: id.clone(), kind: .Text, title: id.clone(), text: "about $id" } }
+fn notes(n: u64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for k in 0..n { out.push(note("n$k")) }
+    out
+}
+fn names(v: Vec<Item>) -> str {
+    let out: Vec<str> = []
+    for i in v { out.push(if i.kind == .Pile { "${i.id}(${names(i.inside)})" } else { i.id.clone() }) }
+    std.text.join(out, " ")
+}
+fn some_shelf(names: str) -> Shelf {
+    let s = Shelf {}
+    for n in names.split(" ") { let _ = s.add(note(n)) }
+    s
+}
+
+test "it holds two hundred things, piles counted by what is in them" {
+    let s = Shelf {}
+    assert s.add(pile("p", notes(199)))
+    assert !s.add(pile("q", [note("a"), note("b")]))
+    assert !s.drop_on([note("a"), note("b")], "p", "x")
+    assert s.add(note("a"))
+    assert !s.add(note("b"))
+    assert s.count() == 200
+    // Moving needs no room.
+    assert s.move_on(["a"], "n4", "y")
+    assert s.count() == 200
+}
+test "shift reaches from the last tile touched, also when it became a pile" {
+    let s = some_shelf("a b c d")
+    s.choose("b")
+    assert s.drop_on([note("e")], "b", "p")
+    s.choose_to("d")
+    assert std.text.join(s.chosen, " ") == "p c d"
+    let m = some_shelf("a b c d")
+    m.choose("c")
+    assert m.move_on(["c"], "a", "p")
+    m.unfold("p")
+    assert names(m.shown()) == "p(a c) a c b d"
+    m.choose_none()
+    m.choose("c")
+    m.unfold("p")
+    m.unfold("p")
+    m.choose_to("d")
+    assert std.text.join(m.chosen, " ") == "c b d"
+}
+test "an open pile stays open where it is moved to" {
+    let s = some_shelf("a b c d")
+    assert s.move_on(["b"], "a", "p")
+    s.unfold("p")
+    assert s.move_on(["c"], "p", "x")
+    assert s.open.contains("p")
+    assert names(s.items) == "p(a b c) d"
+}
+test "a pile dropped on something of its own stays as it was" {
+    let s = Shelf {}
+    assert s.add(pile("p", [note("a"), note("b")]))
+    s.unfold("p")
+    assert !s.move_on(["p"], "a", "x")
+    assert names(s.items) == "p(a b)"
+}
+test "dragging the first thing out of a pile leaves the pile" {
+    let s = some_shelf("a b c")
+    assert s.move_on(["b", "c"], "a", "p")
+    assert names(s.taken("a")) == "a"
+    assert names(s.taken("p")) == "a b c"
+    let _ = s.remove(["a"])
+    assert names(s.items) == "p(b c)"
+}
+test "a saved shelf reads back the same" {
+    let s = Shelf {}
+    let ids = ["00000000-0000-4000-8000-00000000000A", "00000000-0000-4000-8000-00000000000B", "00000000-0000-4000-8000-00000000000C", "00000000-0000-4000-8000-00000000000D"]
+    let t = if text(ids[1], "  say \"hi\"\n\\ and é \u{1F600}\u{1}") is .Some(t) { t.clone() } else { return }
+    assert s.add(pile(ids[3], [file(ids[0], "/here/a b.txt", "bWFyaw=="), t]))
+    assert s.add(link(ids[2], "https://a.b/c?d=\"e\"", "a.b"))
+    s.pin(ids[3])
+    s.pin(ids[2])
+    match read(.Some(s.write())) {
+        .All { items, pins } => {
+            let back = Shelf {}
+            back.restore(items, pins, { => "none" })
+            assert back.items == s.items
+            assert back.pins.len() == 2
+            assert back.write() == s.write()
+        }
+        _ => { assert false }
+    }
+}
+test "nothing saved is an empty shelf, and what can't be read is left alone" {
+    match read(.None) { .All { items, .. } => { assert items.is_empty() }, _ => { assert false } }
+    match read(.Some("nonsense")) { .Unreadable => {}, _ => { assert false } }
+    match read(.Some("[{\"kind\":\"text\",\"title\":\"\",\"text\":\"a\"},{\"kind\":\"film\",\"title\":\"\"}]")) { .Part { items, .. } => { assert items.len() == 1 }, _ => { assert false } }
+}
+test "restoring gives every thing a name of its own" {
+    let s = some_shelf("now")
+    let old: Vec<Item> = [pile("a", [note("a"), note("b")]), note("?1"), note("?2"), note("now")]
+    s.restore(old, ["a", "?2"], { => "new" })
+    assert names(s.items) == "a(new b) new new new now"
+    assert std.text.join(s.pins, " ") == "a new"
+}
+test "restoring keeps to the room there is" {
+    let s = Shelf {}
+    assert s.add(pile("p", notes(198)))
+    s.restore([pile("q", [note("a"), note("b"), note("c")]), note("d")], [], { => "f" })
+    assert s.items.len() == 2
+    assert s.items[0].id == "d"
+}
+test "a file that moved is followed, unless something else is there now" {
+    provide { Made } {
+        let pins: Vec<str> = ["1"]
+        let gone = Item { id: "1", kind: .File, title: "old.txt", path: "/old.txt", mark: "bW92ZWQ=" }
+        let other = Item { id: "2", kind: .File, title: "old.txt", path: "/old.txt", mark: "dGFrZW4=" }
+        let lost = Item { id: "3", kind: .File, title: "lost", path: "/lost", mark: "" }
+        let v = sound([gone, other, lost], mut pins)
+        assert v.len() == 2
+        assert v[0].path == "/new/moved.txt" && v[0].title == "moved.txt" && v[0].mark == "bW92ZWQ="
+        assert v[1].path == "/old.txt" && v[1].title == "old.txt"
+    }
+}
+test "a tile takes a file's new place, unless it changed meanwhile" {
+    let s = Shelf {}
+    let was = file("1", "/a/one.txt", "x")
+    assert s.add(pile("p", [was.clone(), note("n")]))
+    assert s.moved("1", was, "/b/two.txt", "y")
+    assert s.items[0].inside[0].title == "two.txt"
+    assert s.items[0].title == "one.txt +1"
+    assert !s.moved("1", was, "/c", "z")
+}
+test "long texts are cut in their tip" {
+    let t = ""
+    for _ in 0u64..500 { t.push("e\u{301}") }
+    let i = Item { id: "1", kind: .Text, text: t.clone() }
+    assert i.tip("", { _ => false }) == t
+    i.text.push("x")
+    assert i.tip("", { _ => false }) == "$t…"
+    let p = pile("p", [file("a", "/a.png", ""), file("b", "/b.zip", ""), note("c"), note("d")])
+    assert p.tip("", { f => f.ends_with(".png") }) == "4 items: 1 image, 1 file, 2 notes"
+}
+test "shaking takes three turns, far enough and a second after the last" {
+    let s = Shake {}
+    let went: Vec<bool> = []
+    for (k, x) in [(0i64, 0.0f64), (1, 80.0), (2, 0.0), (3, 80.0), (4, 0.0)] { went.push(s.step(5.0 + k.to_f64() * 0.05, x)) }
+    assert went == [false, false, false, false, true]
+    s.done(5.2)
+    for (k, x) in [(0i64, 0.0f64), (1, 80.0), (2, 0.0), (3, 80.0), (4, 0.0)] { assert !s.step(5.3 + k.to_f64() * 0.05, x) }
+    s.clear()
+    // Slowly is no shake.
+    for (k, x) in [(0i64, 0.0f64), (1, 80.0), (2, 0.0), (3, 80.0), (4, 0.0)] { assert !s.step(9.0 + k.to_f64() * 0.3, x) }
+}
+test "a whole picture is told from a cut one" {
+    let png: Vec<u8> = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]
+    assert all_there(png.view_of(), "public.png")
+    let short = png.clone()
+    let _ = try short.pop()
+    assert !all_there(short.view_of(), "public.png")
+    let webp: Vec<u8> = [82, 73, 70, 70, 6, 0, 0, 0, 87, 69, 66, 80, 1, 2]
+    assert all_there(webp.view_of(), "org.webmproject.webp")
+    assert !all_there(webp.view_of(), "com.compuserve.gif")
+    let gif: Vec<u8> = [71, 73, 70, 56, 57, 97, 0x3B]
+    assert all_there(gif.view_of(), "com.compuserve.gif")
+    let jpeg: Vec<u8> = [0xFF, 0xD8, 0xFF, 1, 0xFF, 0xD9]
+    assert all_there(jpeg.view_of(), "public.jpeg")
+}
+test "a panel at the side shows a third, then all" {
+    let e = Edge { left: false, screen: core.layout.Rect { x: 0.0, y: 0.0, w: 1000.0, h: 800.0 } }
+    let free = core.layout.Rect { x: 0.0, y: 40.0, w: 1000.0, h: 730.0 }
+    assert e.place(304.0, 280.0, free, 900.0, false) == core.layout.Rect { x: 899.0, y: 482.0, w: 304.0, h: 280.0 }
+    assert e.place(304.0, 280.0, free, 0.0, true) == core.layout.Rect { x: 688.0, y: 48.0, w: 304.0, h: 280.0 }
+    assert at_pointer(10.0, 60.0, 304.0, 280.0, free) == core.layout.Rect { x: 8.0, y: 48.0, w: 304.0, h: 280.0 }
+}

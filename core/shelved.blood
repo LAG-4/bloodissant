@@ -1,0 +1,241 @@
+/// When the shelf opens by itself, where it goes, and what it says about its things.
+namespace core.shelf
+
+/// How long the pointer rests somewhere before that means the shelf.
+pub const REST: f64 = 0.15
+
+/// One press of the mouse, followed to see whether it drags something. Counts are the drag clipboard's: it keeps what the last
+/// drag left there, so only a change since the press tells of a new one.
+pub struct Gesture { pub on: bool = false, opened: bool = false, base: i64 = 0, rest: i64 = 0, pub dock: bool = false, pub from: str = "" }
+pub fn Gesture.begin(mut g: Gesture, count: i64, dock: bool, from: str) {
+    g.on = true
+    g.opened = false
+    g.base = count
+    g.dock = dock
+    g.from = from.clone()
+}
+pub fn Gesture.end(mut g: Gesture, count: i64) {
+    g.on = false
+    g.opened = false
+    g.base = count
+    g.rest = count
+}
+/// A drag out of the shelf itself is seen by nobody else, so what it left is taken note of here.
+pub fn Gesture.own(mut g: Gesture, count: i64) { g.rest = count }
+/// Whether the clipboard changed for this drag. The Dock can put its things there before the press is seen.
+pub fn Gesture.carries(g: Gesture, count: i64) -> bool { count != (if g.dock { g.rest } else { g.base }) }
+/// Shift opens the shelf once for each time it goes down.
+pub fn Gesture.shifted(mut g: Gesture, shift: bool, carries: bool) -> bool {
+    if !g.on { return false }
+    if !shift {
+        g.opened = false
+        return false
+    }
+    if g.opened || !carries { return false }
+    g.opened = true
+    true
+}
+
+/// The last half second of a drag, to tell when it is shaken.
+pub struct Shake { seen: Vec<(f64, f64)> = [], last: f64 = 0.0 }
+pub fn Shake.clear(mut s: Shake) { s.seen = [] }
+pub fn Shake.done(mut s: Shake, t: f64) {
+    s.last = t
+    s.seen = []
+}
+/// Whether the pointer went back and forth three times and far enough.
+pub fn Shake.step(mut s: Shake, t: f64, x: f64) -> bool {
+    let now: Vec<(f64, f64)> = []
+    for (at, was) in s.seen { if t - at <= 0.5 { now.push((at, was)) } }
+    now.push((t, x))
+    s.seen = now
+    if s.seen.len() < 5 { return false }
+    let turns = 0i64
+    let far = 0.0f64
+    let way = 0i64
+    for k in 1..s.seen.len() {
+        let dx = s.seen[k].1 - s.seen[k - 1].1
+        far += std.f64.abs(dx)
+        let d: i64 = if dx > 6.0 { 1 } else if dx < -6.0 { -1 } else { 0 }
+        if d != 0 {
+            if way != 0 && d != way { turns += 1 }
+            way = d
+        }
+    }
+    turns >= 3 && far > 220.0 && t - s.last > 1.0
+}
+
+/// A screen, and the part of it that the menu bar and the Dock leave free.
+@derive(Copy)
+pub struct Area { pub all: core.layout.Rect, pub free: core.layout.Rect }
+/// The side of a screen a drag is taken to.
+@derive(Copy, Eq)
+pub struct Edge { pub left: bool, pub screen: core.layout.Rect }
+/// How near the side counts, and how far away it no longer does.
+pub const NEAR: f64 = 200.0
+pub const FAR: f64 = 330.0
+fn away(x: f64, y: f64, r: core.layout.Rect) -> f64 {
+    let dx = std.f64.max(std.f64.max(r.x - x, 0.0), x - (r.x + r.w))
+    let dy = std.f64.max(std.f64.max(r.y - y, 0.0), y - (r.y + r.h))
+    dx * dx + dy * dy
+}
+fn within(r: core.layout.Rect, x: f64, y: f64) -> bool { r.w > 0.0 && r.h > 0.0 && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h }
+fn grown(r: core.layout.Rect, by: f64) -> core.layout.Rect { core.layout.Rect { x: r.x - by, y: r.y - by, w: r.w + by * 2.0, h: r.h + by * 2.0 } }
+/// The outer side of a screen near this point. Where two screens meet is no side, nor is the room a Dock takes.
+pub fn edge_at(x: f64, y: f64, all: Vec<Area>, near: f64) -> Option<Edge> {
+    let order: Vec<u64> = []
+    for k in 0..all.len() {
+        let at = order.len()
+        while at > 0 && away(x, y, all[order[at - 1]].all) > away(x, y, all[k].all) { at -= 1 }
+        let _ = try order.insert(at, k)
+    }
+    for k in order {
+        let f = all[k].all
+        if f.w <= 0.0 || f.h <= 0.0 || x < f.x - near || x > f.x + f.w + near || y < f.y - near || y > f.y + f.h + near { continue }
+        let left = x <= f.x + near && x >= all[k].free.x
+        let right = x >= f.x + f.w - near && x <= all[k].free.x + all[k].free.w
+        for o in 0..all.len() { if o != k {
+            let g = grown(all[o].all, 1.0)
+            if within(g, f.x - near - 1.0, y) { left = false }
+            if within(g, f.x + f.w + near + 1.0, y) { right = false }
+        } }
+        if left { return .Some(Edge { left: true, screen: f }) }
+        if right { return .Some(Edge { left: false, screen: f }) }
+    }
+    .None
+}
+pub fn Edge.still(e: Edge, x: f64, y: f64, far: f64) -> bool {
+    if y < e.screen.y - far || y > e.screen.y + e.screen.h + far { return false }
+    if e.left { x <= e.screen.x + far } else { x >= e.screen.x + e.screen.w - far }
+}
+/// The panel looking in from the side with a third of itself, or wholly there.
+pub fn Edge.place(e: Edge, w: f64, h: f64, free: core.layout.Rect, y: f64, whole: bool) -> core.layout.Rect {
+    let third = std.f64.round(w / 3.0)
+    let x = if whole { if e.left { free.x + 8.0 } else { free.x + free.w - w - 8.0 } } else if e.left { free.x - w + third } else { free.x + free.w - third }
+    core.layout.Rect { x, y: std.f64.min(std.f64.max(free.y + 8.0, y), free.y + free.h - h - 8.0), w, h }
+}
+/// Below the pointer, and all of it on the screen.
+pub fn at_pointer(x: f64, y: f64, w: f64, h: f64, free: core.layout.Rect) -> core.layout.Rect {
+    core.layout.Rect {
+        x: std.f64.min(std.f64.max(free.x + 8.0, x - w / 2.0), free.x + free.w - w - 8.0), y: std.f64.min(std.f64.max(free.y + 8.0, y - h - 16.0), free.y + free.h - h - 8.0)
+        w, h
+    }
+}
+
+/// Where the shelf hangs from the menu bar: under the app's icon, or in the middle and below a camera. `icon` is where that icon is.
+pub fn hung(middle: bool, w: f64, h: f64, free: core.layout.Rect, safe: f64, icon: Option<core.layout.Rect>) -> core.layout.Rect {
+    let right = free.x + free.w
+    let x = if middle { free.x + free.w / 2.0 - w / 2.0 } else if icon is .Some(i) { i.x + i.w / 2.0 - w / 2.0 } else { right - w - 12.0 }
+    let top = free.y + free.h - 4.0
+    core.layout.Rect { x: std.f64.min(std.f64.max(free.x + 8.0, x), right - w - 8.0), y: (if middle { std.f64.min(top, safe) } else { top }) - h, w, h }
+}
+const AROUND: f64 = 16.0
+const LEAVES: f64 = 32.0
+fn real(r: Option<core.layout.Rect>) -> Option<core.layout.Rect> {
+    if r is .Some(r) { if r.w > 0.0 && r.h > 0.0 { return .Some(r) } }
+    .None
+}
+fn both(a: core.layout.Rect, b: core.layout.Rect) -> core.layout.Rect {
+    let x = std.f64.min(a.x, b.x)
+    let y = std.f64.min(a.y, b.y)
+    core.layout.Rect { x, y, w: std.f64.max(a.x + a.w, b.x + b.w) - x, h: std.f64.max(a.y + a.h, b.y + b.h) - y }
+}
+/// What a drag has to reach for the small shelf to open: itself and the icon above it.
+pub fn target(small: Option<core.layout.Rect>, icon: Option<core.layout.Rect>) -> Option<core.layout.Rect> {
+    let icon = real(icon)
+    if real(small) is .Some(p) {
+        let around = grown(p, AROUND)
+        return .Some(if icon is .Some(i) { both(around, core.layout.Rect { x: i.x - AROUND, y: i.y, w: i.w + AROUND * 2.0, h: i.h }) } else { around })
+    }
+    if icon is .Some(i) { .Some(both(grown(core.layout.Rect { x: i.x + i.w / 2.0 - 36.0, y: i.y - 36.0, w: 72.0, h: 32.0 }, AROUND), i)) } else { .None }
+}
+pub fn reaches(x: f64, y: f64, open: bool, panel: Option<core.layout.Rect>, icon: Option<core.layout.Rect>) -> bool {
+    if open { if real(panel) is .Some(p) { return within(grown(p, LEAVES), x, y) } }
+    if target(panel, icon) is .Some(t) { within(t, x, y) } else { false }
+}
+
+const TIP: u64 = 500
+fn cut(s: str) -> str {
+    let (t, whole) = start_of(s, TIP)
+    if whole { t } else { "$t…" }
+}
+fn some(n: u64, one: str, more: str) -> str { "$n ${if n == 1 { one } else { more }}" }
+/// What a tile says after a while. `picture` answers for a file, `sort` is what the Finder calls it.
+pub fn Item.tip(i: Item, sort: str, pictures: fn(str) -> bool) -> str {
+    match i.kind {
+        .File => if sort == "" { i.title.clone() } else { "${i.title}\n$sort" }
+        .Text => cut(trimmed(i.text))
+        .Link => cut(i.url)
+        .Pile => {
+            let n: Vec<u64> = [0, 0, 0, 0]
+            for l in leaves(i.inside) { n[match l.kind { .File => if pictures(l.path) { 0u64 } else { 1 }, .Text => 2, _ => 3 }] += 1 }
+            pile_tip(n[0], n[1], n[2], n[3])
+        }
+    }
+}
+pub fn pile_tip(pictures: u64, files: u64, notes: u64, links: u64) -> str {
+    let out: Vec<str> = []
+    for (n, one, more) in [(pictures, "image", "images"), (files, "file", "files"), (notes, "note", "notes"), (links, "link", "links")] { if n > 0 { out.push(some(n, one, more)) } }
+    let all = "${pictures + files + notes + links} items"
+    if out.is_empty() { all } else { "$all: ${std.text.join(out, ", ")}" }
+}
+
+/// In which order things from one drop go: as they were on the clipboard. `mine` has places of what could be read right away,
+/// `came` the promise each later file belongs to, and `promises` the places of those.
+pub fn in_order(mine: Vec<u64>, came: Vec<u64>, promises: Vec<u64>) -> Vec<u64> {
+    let at: Vec<u64> = mine.clone()
+    for k in came { at.push(if k < promises.len() { promises[k] } else { 0xFFFFFFFF }) }
+    let out: Vec<u64> = []
+    for k in 0..at.len() {
+        let i = out.len()
+        while i > 0 && at[out[i - 1]] > at[k] { i -= 1 }
+        let _ = try out.insert(i, k)
+    }
+    out
+}
+
+const PICTURES: [(str, str); 4] = [("public.png", "png"), ("public.jpeg", "jpeg jpg jpe"), ("org.webmproject.webp", "webp"), ("com.compuserve.gif", "gif")]
+/// The kind of picture a Chromium browser drags whole beside its promise of a file, "" when it doesn't.
+pub fn whole_picture(types: Vec<str>, promised: Vec<str>) -> str {
+    for t in ["org.chromium.chromium-initiated-drag", "com.apple.pasteboard.promised-file-url", "com.apple.pasteboard.promised-file-content-type"] { if !types.contains(t) { return "" } }
+    if types.contains("Apple files promise pasteboard type") || types.contains("public.file-url") || promised.len() != 1 { return "" }
+    for (t, _) in PICTURES { if t == promised[0] && types.contains(t) { return t.clone() } }
+    ""
+}
+/// Whether the bytes of a picture are all there, by how its format starts and ends.
+pub fn all_there(d: [u8], kind: str) -> bool {
+    let n = d.len
+    match kind {
+        "public.png" => n >= 20 && says(d, 0, [137, 80, 78, 71, 13, 10, 26, 10]) && says(d, n - 12, [0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130])
+        "public.jpeg" => n >= 4 && says(d, 0, [0xFF, 0xD8, 0xFF]) && says(d, n - 2, [0xFF, 0xD9])
+        "org.webmproject.webp" => n >= 12 && says(d, 0, [82, 73, 70, 70]) && says(d, 8, [87, 69, 66, 80]) && d[4].to_u64() + d[5].to_u64() * 256 + d[6].to_u64() * 65536 + d[7].to_u64() * 16777216 == n - 8
+        "com.compuserve.gif" => n >= 7 && says(d, 0, [71, 73, 70, 56]) && (d[4] == 55 || d[4] == 57) && d[5] == 97 && d[n - 1] == 0x3B
+        _ => false
+    }
+}
+fn says(d: [u8], at: u64, want: Vec<u8>) -> bool {
+    if at + want.len() > d.len { return false }
+    for k in 0..want.len() { if d[at + k] != want[k] { return false } }
+    true
+}
+/// A name for such a picture. `name` is the last part of the page address, decoded, "" when that can't be used.
+pub fn picture_name(name: str, kind: str, or: str) -> str {
+    let ends: Vec<str> = []
+    for (t, e) in PICTURES { if t == kind { for x in e.split(" ") { ends.push(x.clone()) } } }
+    if ends.is_empty() { return "" }
+    let plain = name != "" && name.len() <= 200 && !name.contains("..") && !name.starts_with(".") && !name.starts_with(" ") && !name.ends_with(".") && !name.ends_with(" ")
+    for c in name.chars() { if !letter(c) { plain = false } }
+    if !plain { return "$or.${ends[0]}" }
+    let dot: Option<u64> = .None
+    for k in 1..name.len() { if name.byte(k) == '.' { dot = .Some(k) } }
+    let end = if dot is .Some(k) { std.text.lower(name[k + 1..name.len()]) } else { "" }
+    if ends.contains(end) { return name.clone() }
+    let other = "png jpeg jpg jpe webp gif bmp tif tiff avif heif heic svg".split(" ").contains(end)
+    "${if other { name[0..dot ?? name.len()].clone() } else { name.clone() }}.${ends[0]}"
+}
+/// Letters, digits and accents in any writing, and what names commonly have.
+fn letter(c: std.text.Char) -> bool {
+    let one = ""
+    one.push_char(c)
+    std.text.is_alphanumeric(c) || " ._-+()[]@,".contains(one)
+}

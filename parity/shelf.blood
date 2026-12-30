@@ -1,0 +1,211 @@
+/// The shelf, against Vorssaint's own answers. A session keeps one shelf from line to line.
+namespace parity
+
+/// A made-up disk. Links are read as macOS reads them, which comes with the cases.
+layer Pretend(urls: view Map<str, str>): core.shelf.Disk {
+    fn there(path: str) -> bool { path.starts_with("/here") || path == "/" || (core.shelf.disk_of(path) ?? "") == "/Volumes/Out" }
+    fn follow(mark: str) -> Option<str> {
+        let b: Option<Vec<u8>> = try std.enc.base64_decode_vec(std.bytes.of_str(mark).view_of(), .Standard)
+        if b is .Some(b) { if b.is_empty() { .None } else { try std.bytes.to_str(b.view_of()) } } else { .None }
+    }
+    fn same(was: core.shelf.Item, path: str) -> bool { false }
+    fn opens(url: str) -> bool { (urls.lookup(url) ?? "").starts_with("true") }
+    fn host(url: str) -> str { if urls.lookup(url) is .Some(s) { if s.starts_with("true ") { plain_of(s[5..s.len()]) } else { "" } } else { "" } }
+}
+fn ids_of(s: str) -> Vec<str> { if s == "-" { [] } else { s.split(",") } }
+fn ids_text(v: Vec<str>) -> str { if v.is_empty() { "-" } else { std.text.join(v, ",") } }
+fn by_number(v: Vec<str>) -> str {
+    let k: Vec<i64> = []
+    for x in v { k.push(number(x)) }
+    k.sort()
+    let out: Vec<str> = []
+    for x in k { out.push("$x") }
+    ids_text(out)
+}
+fn names_in(v: Vec<core.shelf.Item>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in v { out.push(i.id.clone()) }
+    out
+}
+fn thing(k: i64) -> core.shelf.Item {
+    if k % 3 == 0 { core.shelf.file("$k", "/a/f$k", "") } else if k % 3 == 1 { core.shelf.Item { id: "$k", kind: .Text, title: "t$k", text: "t" } } else { core.shelf.Item { id: "$k", kind: .Link, title: "l$k", url: "https://a.b" } }
+}
+fn things(from: i64, n: i64) -> Vec<core.shelf.Item> {
+    let out: Vec<core.shelf.Item> = []
+    for k in from..from + n { out.push(thing(k)) }
+    out
+}
+fn tiles(v: Vec<core.shelf.Item>) -> str {
+    let out: Vec<str> = []
+    for i in v { out.push("${i.id}${std.text.join(i.title.split(" "), "_")}${if i.kind == .Pile { "(${tiles(i.inside)})" } else { "" }}") }
+    std.text.join(out, ";")
+}
+fn shelf_text(s: core.shelf.Shelf) -> str {
+    let newest = s.newest()
+    "${hex_of(tiles(s.items))} ${by_number(s.chosen)} ${by_number(s.open)} ${by_number(s.pins)} ${if newest == "" { "-" } else { newest }} ${s.adds} ${ids_text(names_in(s.shown()))} ${ids_text(names_in(s.meant()))}"
+}
+fn shelf_step(mut s: core.shelf.Shelf, what: str, id: str, with: str) -> str {
+    let f = with.split("/")
+    match what {
+        "add" => "${s.add(thing(number(with)))}"
+        "pile" => "${s.add(core.shelf.pile("${number(f[0]) + number(f[1])}", things(number(f[0]), number(f[1]))))}"
+        "drop" => "${s.drop_on(things(number(f[0]), number(f[1])), id, "${number(f[0]) + number(f[1])}")}"
+        "move" => {
+            let m = ids_of(f[1])
+            let may = s.may_stack(m, id)
+            let did = s.move_on(m, id, f[0])
+            if may == did { "$may" } else { "$may/$did" }
+        }
+        "drag" => {
+            let ids = names_in(s.taken(id))
+            let (goes, closes) = s.dropped(ids, f[2] == "true", f[0] == "true", f[1] == "true", f[3] == "true")
+            "${ids_text(ids)}|${ids_text(goes)}|$closes|${s.may_move(ids, f[0] == "true", f[4] == "true")}"
+        }
+        _ => {
+            match what {
+                "remove" => { let _ = s.remove(ids_of(with)) }
+                "clear" => { let _ = s.clear() }
+                "pin" => s.pin(id)
+                "choose" => s.choose(id)
+                "reach" => s.choose_to(id)
+                "every" => s.choose_all()
+                "none" => s.choose_none()
+                "unfold" => s.unfold(id)
+                _ => {}
+            }
+            "-"
+        }
+    }
+}
+fn stored_text(v: Vec<core.shelf.Item>, pins: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for i in v { out.push("${match i.kind { .File => "file", .Text => "text", .Link => "link", .Pile => "batch" }}/${hex_of(i.title)}/${hex_of(i.text)}/${hex_of(i.url)}/${hex_of(i.path)}/${pins.contains(i.id)}${if i.inside.is_empty() { "" } else { "(${stored_text(i.inside, pins)})" }}") }
+    std.text.join(out, ";")
+}
+fn four(s: str) -> core.layout.Rect {
+    let f = s.split("/")
+    core.layout.Rect { x: fl(f[0]), y: fl(f[1]), w: fl(f[2]), h: fl(f[3]) }
+}
+fn four_or(s: str) -> Option<core.layout.Rect> { if s == "-" { .None } else { .Some(four(s)) } }
+fn counts_of(s: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for x in ids_of(s) { out.push(number(x).to_u64()) }
+    out
+}
+fn no_picture(path: str) -> bool { false }
+fn shelf_case(f: Vec<str>) -> (str, str) needs { core.shelf.Disk } {
+    match f[0] {
+        "load" => {
+            let (how, items, pins) = match core.shelf.read(.Some(plain_of(f[1]))) {
+                .All { items, pins } => ("all", items.clone(), pins.clone())
+                .Part { items, pins } => ("part", items.clone(), pins.clone())
+                .Unreadable => { return ("bad", f[2].clone()) }
+            }
+            let kept = core.shelf.sound(items, mut pins)
+            ("$how ${hex_of(stored_text(kept, pins))}", "${f[2]} ${f[3]}")
+        }
+        "text" => {
+            let i = core.shelf.text("1", plain_of(f[1]))
+            let tip = core.shelf.Item { id: "1", kind: .Text, text: plain_of(f[4]) }
+            ("${if i is .Some(i) { "${i.text.len()} ${hex_of(i.title)}" } else { "- -" }} ${hex_of(tip.tip("", no_picture))}", "${f[2]} ${f[3]} ${f[5]}")
+        }
+        "grid" => {
+            let g = core.shelf.Grid {}
+            let n = g.across(fl(f[1]))
+            ("$n ${g.down(fl(f[1]))} ${as_text(g.at(number(f[2]).to_u64(), n))}", "${f[3]} ${f[4]} ${as_text(four(f[5]))}")
+        }
+        "click" => (match core.shelf.clicked(number(f[1]), f[2] == "true", f[3] == "true", f[4] == "true", f[5] == "true") { .Open => "openFile", .Unfold => "toggleBatchExpansion", .Reach => "extendSelection", .Choose => "toggleSelection", .Nothing => "ignore" }, f[6].clone())
+        "edge" => {
+            let all: Vec<core.shelf.Area> = []
+            for p in f[4].split(",") {
+                let h = p.split("+")
+                all.push(core.shelf.Area { all: four(h[0]), free: four(h[1]) })
+            }
+            let e = core.shelf.edge_at(fl(f[1]), fl(f[2]), all, fl(f[3]))
+            let there = if f[5] == "-" { "-" } else {
+                let h = f[5].split("/")
+                "${h[0]}/${as_text(four(std.text.join(h[1..h.len()].to_vec(), "/")))}"
+            }
+            (if e is .Some(e) { "${e.left}/${as_text(e.screen)} ${e.still(fl(f[6]), fl(f[7]), core.shelf.FAR)}" } else { "- -" }, "$there ${f[8]}")
+        }
+        "hung" => {
+            let r = core.shelf.hung(f[1] == "true", fl(f[2]), fl(f[3]), four(f[4]), fl(f[5]), four_or(f[6]))
+            ("${as_text(r)} ${core.shelf.reaches(fl(f[9]), fl(f[10]), f[11] == "true", four_or(f[8]), four_or(f[6]))}", "${as_text(four(f[7]))} ${f[12]}")
+        }
+        "order" => {
+            let out: Vec<str> = []
+            for k in core.shelf.in_order(counts_of(f[1]), counts_of(f[2]), counts_of(f[3])) { out.push("$k") }
+            (ids_text(out), f[4].clone())
+        }
+        "pile" => (hex_of(core.shelf.pile_tip(number(f[1]).to_u64(), number(f[2]).to_u64(), number(f[3]).to_u64(), number(f[4]).to_u64())), f[5].clone())
+        "whole" => {
+            let k = core.shelf.whole_picture(plain_of(f[1]).split("|"), if f[2] == "-" { [] } else { plain_of(f[2]).split("|") })
+            (if k == "" { "-" } else { k }, f[3].clone())
+        }
+        "name" => (hex_of(core.shelf.picture_name(plain_of(f[1]), f[2], "Image")), f[3].clone())
+        "disk" => (hex_of(core.shelf.disk_of(plain_of(f[1])) ?? ""), f[2].clone())
+        "drag" => {
+            let g = core.shelf.Gesture {}
+            let out: Vec<str> = []
+            for s in f[1].split(",") {
+                let what = s[0..1].clone()
+                let rest = s[1..s.len()].clone()
+                let dock = rest.ends_with("d")
+                let count = number(if dock { rest[0..rest.len() - 1].clone() } else { rest })
+                match what {
+                    "b" => g.begin(count, dock, "")
+                    "e" => g.end(count)
+                    "o" => g.own(count)
+                    "s" => {
+                        let c = g.carries(number(s[2..s.len()].clone()))
+                        out.push("$c/${g.shifted(s.starts_with("s1"), c)}")
+                        continue
+                    }
+                    _ => {}
+                }
+                out.push("-")
+            }
+            (ids_text(out), f[2].clone())
+        }
+        _ => ("?", "")
+    }
+}
+pub fn shelf(all: str) -> u64 needs { std.sys.Stdio } {
+    let urls: Map<str, str> = Map.new()
+    for l in all.split("\n") { if l.starts_with("url ") {
+        let f = l.split(" ")
+        urls.insert(plain_of(f[1]), "${f[2]} ${f[3]}")
+    } }
+    let bad: u64 = 0
+    let n: u64 = 0
+    let s = core.shelf.Shelf {}
+    let lost: u64 = 0
+    for l in all.split("\n") {
+        if l == "" || l.starts_with("url ") { continue }
+        if l == "new" {
+            s = core.shelf.Shelf {}
+            continue
+        }
+        let f = l.split(" ")
+        n += 1
+        let (mine, theirs) = ("", "")
+        if f[0] == "lost" {
+            lost += 1
+            continue
+        } else if f[0] == "step" {
+            let answer = shelf_step(mut s, f[1], f[2], f[3])
+            mine = "$answer ${shelf_text(s)}"
+            theirs = std.text.join(f[4..f.len()].to_vec(), " ")
+        } else {
+            let (a, b): (str, str) = provide { Pretend(urls) } { shelf_case(f) }
+            mine = a
+            theirs = b
+        }
+        if mine != theirs {
+            bad += 1
+            if bad < 6 { std.sys.Stdio.eprintln("$l\n   here $mine\n  there $theirs") }
+        }
+    }
+    std.sys.Stdio.eprintln("shelf: $n cases, $bad differ")
+    bad
+}

@@ -74,3 +74,24 @@ sed '/    static func screenIsInView(/,/^    }/d;/    static func shouldPausePre
     sed -n '/static let owningAppSearchDepth/p;/    static func owningRegularAppPid(/,/^    }/p;/    static func regularAppOwnerPid(/,/^    }/p' "$src"/Audio/MixerRoutingSupport.swift
     echo "}"
 } > build/oracle/radial.swift
+# The shelf's own changes to its things, with plain items in place of the ones that carry pictures. Vorssaint names a new pile
+# after the thing it lands on, so both answer to one name; here the pile gets a name of its own, which `mend` takes over.
+{
+    echo "import AppKit\nimport ImageIO\nimport UniformTypeIdentifiers"
+    echo 'enum PrivateFileStore { static let containerURL: URL? = nil; static func createDirectory(at: URL, container: URL? = nil) -> Bool { false }; static func write(_ d: Data, to: URL) -> Bool { false } }'
+    echo 'enum NotchSupport { static func isEnabled(in d: UserDefaults) -> Bool { false } }\nenum DefaultsKey { static let shelfDockPlacement = "x" }'
+    echo 'enum CountAgreement { case oneAndMany, byWholeNumber, byLastDigits }'
+    echo 'final class Shelf {'
+    echo '    struct Item: Equatable { let id: UUID; indirect enum Payload: Equatable { case file(URL), text(String), link(URL), batch([Item]) }; let payload: Payload; let title: String; var isBatch: Bool { if case .batch = payload { return true }; return false }'
+    sed -n '/        var batchItems: \[Item\]/,/^        }/p;/        var leafCount: Int/,/^        }/p;/        var holdsFile: Bool/,/^        }/p' "$src"/Shelf/ShelfService.swift
+    echo '    }'
+    echo '    var items: [Item] = [], selection: Set<UUID> = [], selectionAnchor: UUID?, expandedBatches: Set<UUID> = [], pinnedIDs: Set<UUID> = [], lastAddedID: UUID?, addSerial = 0, activeInternalDragIDs: [UUID] = [], internalDragWasMerged = false, fresh = UUID()'
+    echo '    var itemCount: Int { items.reduce(0) { $0 + $1.leafCount } }; var visibleItems: [Item] { visibleItems(in: items) }'
+    echo '    func noteInteraction() {}; func cancelRemovedPromiseTargets() {}; func retireOwnedPayloads(in: [Item]) {}; func startContentThumbnails(for: [Item]) {}; func discardOwnedPayloads(in: [Item]) {}; func cancelPendingPromiseDeliveries() {}'
+    echo '    func mend(_ id: UUID) { func swap(_ s: inout Set<UUID>) { if s.remove(id) != nil { s.insert(fresh) } }; swap(&selection); swap(&pinnedIDs); if selectionAnchor == id { selectionAnchor = fresh } }'
+    echo '    func batchItem(id: UUID = UUID(), children: [Item]) -> Item { let total = children.reduce(0) { $0 + $1.leafCount }; return Item(id: id, payload: .batch(children), title: children.first.map { "\($0.title) +\(max(0, total - 1))" } ?? "") }'
+    for f in 'var revealTargetID' 'private func revealNodes' 'func removeItems(_ ids: \[UUID\])' 'func clear()' 'func toggleItemPin' 'private var protectedIDs' 'func toggleSelection' 'func extendSelection' 'func selectAllVisibleItems' 'func clearSelection' 'func toggleBatchExpansion' 'func selectedItems()' 'func dragItemsForTile' 'func dragItems(for item:' 'func dragItems(for items:' 'private var selectionOrEverything' 'private func mergeExternalItems' 'private func append(' 'private func canMergeInternalDrag' 'private func mergeInternalDrag' 'private func merge(_ additions: \[Item\], into targetID: UUID) ' 'private func merge(_ additions: \[Item\], into targetID: UUID, in' 'private func removeItems(_ ids: Set' 'private func visibleItems' 'private func selectedItems(in' 'private func appendDragLeaves' 'private func item(withID id: UUID) ' 'private func item(withID id: UUID, in' 'private func items(withIDs' 'private func allIDs' 'private func batchIDs' 'private func cleanSelectionState' 'private func leafIDs'; do
+        sed -n "/^    $f/,/^    }/p" "$src"/Shelf/ShelfService.swift
+    done | sed -e '/shortcutSelectionRequests/d;/ShelfTooltipPopover/d;s/^    private /    /' -e 's/items\[index\] = batchItem(id: items\[index\].id, children: \[items\[index\]\] + additions)/mend(targetID); items[index] = batchItem(id: fresh, children: [items[index]] + additions)/'
+    echo '}'
+} > build/oracle/shelf.swift
