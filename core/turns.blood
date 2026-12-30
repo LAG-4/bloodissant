@@ -217,12 +217,13 @@ pub fn Turn.cost(t: Turn) -> Option<f64> { if t.unknown { .None } else { .Some(t
 /// Takes the events in, in order of time, and returns the turns that finished.
 pub fn Desk.hear(mut d: Desk, all: Vec<Event>, p: Prices) -> Vec<Done> {
     let out: Vec<Done> = []
+    // First, as a helper's log opens with a copy of the talk before it, whose turns began before the helper did.
+    for e in all { if e.kind == "meta" && !d.names.contains(e.key) { d.names.insert(e.key.clone(), (e.id.clone(), e.sub)) } }
     let order: Vec<(i64, u64)> = []
     for i in 0..all.len() { order.push(((all[i].at * 1000.0).to_i64(), i)) }
     order.sort()
     for (_, i) in order {
         let e = all[i]
-        if e.kind == "meta" { if !d.names.contains(e.key) { d.names.insert(e.key.clone(), (e.id.clone(), e.sub)) } }
         let key = e.key.clone()
         let sub = e.sub
         if d.names.lookup(e.key) is .Some(n) { key = n.0.clone(); sub = n.1 }
@@ -384,6 +385,16 @@ test "a Codex turn, a helper of it and an older tool" {
     let c = "/codex/c.jsonl"
     let old = hear(mut d, [(c.clone(), note("00:00", "session_meta", "\"id\":\"three\"")), (c.clone(), note("00:01", "event_msg", "\"type\":\"task_started\"")), (c.clone(), note("00:02", "turn_context", "\"model\":\"gpt-6.3-astra\"")), (c.clone(), count.clone()), (c.clone(), count.clone()), (c.clone(), note("00:41", "event_msg", "\"type\":\"task_complete\""))])
     assert old.len() == 1 && near(old[0].cost, 1.24)
+}
+test "a Codex helper that opens with a copy of the talk isn't a turn of its own" {
+    let d = Desk {}
+    let a = "/codex/a.jsonl"
+    let b = "/codex/b.jsonl"
+    let began = "\"type\":\"task_started\",\"started_at\":${(core.limits.stamp("2026-12-30T10:00:02Z") ?? 0.0).to_i64()}"
+    let _ = hear(mut d, [(a.clone(), note("00:00", "session_meta", "\"id\":\"one\",\"session_id\":\"one\",\"source\":\"cli\"")), (a.clone(), note("00:02", "event_msg", began))])
+    let _ = hear(mut d, [(b.clone(), note("00:20", "session_meta", "\"id\":\"two\",\"session_id\":\"one\",\"source\":{\"subagent\":{}}")), (b.clone(), note("00:20", "event_msg", began)), (b.clone(), note("00:20", "event_msg", "\"type\":\"turn_aborted\""))])
+    let live = d.live(d.turns[0].began + 30.0)
+    assert live.len() == 1 && live[0].key == "one"
 }
 test "how a turn is written" {
     assert clock(42.4) == "0:42" && clock(725.0) == "12:05" && clock(3725.0) == "1:02:05"
