@@ -1,6 +1,7 @@
 // All ones when nothing came in time.
 // Asks a MediaRemote function for one value and waits for it. The answer comes in a block on another thread.
 #include <dispatch/dispatch.h>
+#include <unistd.h>
 typedef unsigned long word;
 void *objc_retain(void *);
 word bl_ask(void (*f)(dispatch_queue_t, void (^)(word)), _Bool object, double seconds) {
@@ -11,4 +12,10 @@ word bl_ask(void (*f)(dispatch_queue_t, void (^)(word)), _Bool object, double se
         dispatch_semaphore_signal(done);
     });
     return dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, (long long)(seconds * 1e9))) ? ~0ul : got;
+}
+// The command leaves on another thread, so the program must not end at once.
+_Bool bl_tell(_Bool (*f)(int, void *), int command) {
+    _Bool sent = f(command, 0);
+    usleep(400000);
+    return sent;
 }

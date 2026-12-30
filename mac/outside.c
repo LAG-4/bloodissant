@@ -517,3 +517,87 @@ char *bl_read_clips(const char *folder, word cap) {
     close(fd);
     return s;
 }
+
+// The logs Claude Code and Codex keep of their sessions, changed since a time: "size\tpath\n" each.
+struct words { char *p; size_t n, room; };
+static void add(struct words *w, const char *s, size_t n) {
+    if (w->n + n + 1 > w->room) {
+        size_t room = (w->n + n + 1) * 2;
+        char *p = realloc(w->p, room);
+        if (!p) return;
+        w->p = p;
+        w->room = room;
+    }
+    memcpy(w->p + w->n, s, n);
+    w->n += n;
+    w->p[w->n] = 0;
+}
+char *bl_logs(const char *root, double since) {
+    struct words out = {0};
+    add(&out, "", 0);
+    char *paths[] = {(char *)root, 0};
+    FTS *f = fts_open(paths, FTS_PHYSICAL | FTS_COMFOLLOW | FTS_NOCHDIR, 0);
+    if (!f) return out.p;
+    for (FTSENT *e; (e = fts_read(f));) {
+        if (e->fts_info != FTS_F || e->fts_namelen < 7 || strcmp(e->fts_name + e->fts_namelen - 6, ".jsonl") || strpbrk(e->fts_path, "\n\t")) continue;
+        if ((double)e->fts_statp->st_mtime < since) continue;
+        char size[32];
+        add(&out, size, (size_t)snprintf(size, sizeof size, "%lld\t", (long long)e->fts_statp->st_size));
+        add(&out, e->fts_path, e->fts_pathlen);
+        add(&out, "\n", 1);
+    }
+    fts_close(f);
+    return out.p;
+}
+static int has(const char *s, size_t n, const char *what) { return memmem(s, n, what, strlen(what)) != 0; }
+// Whole lines from an offset on that say something about a turn; `next` is where to go on. A quote inside someone's words has a
+// backslash before it, so these patterns only find what the tools themselves wrote. Long ones are cut down to what counts.
+char *bl_log_lines(const char *path, word from, word codex, long *next) {
+    struct words out = {0};
+    add(&out, "", 0);
+    *next = (long)from;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return out.p;
+    enum { STEP = 4 << 20, LONG = 16384 };
+    size_t room = STEP, used = 0;
+    char *b = malloc(room);
+    off_t at = (off_t)from;
+    while (b) {
+        if (used == room) {
+            char *more = room < (256u << 20) ? realloc(b, room * 2) : 0;
+            if (!more) break;
+            b = more;
+            room *= 2;
+        }
+        ssize_t n = pread(fd, b + used, room - used, at + (off_t)used);
+        if (n <= 0) break;
+        used += (size_t)n;
+        char *s = b, *end = b + used, *e;
+        while ((e = memchr(s, '\n', (size_t)(end - s)))) {
+            size_t len = (size_t)(e - s), top = len < 700 ? len : 700;
+            if (codex) {
+                if (has(s, top, "\"token_usage_record\"") || has(s, top, "\"turn_context\"") || has(s, top, "\"token_count\"") || has(s, top, "\"task_started\"") || has(s, top, "\"task_complete\"") || has(s, top, "\"turn_aborted\"") || has(s, top, "\"thread_settings_applied\"") || has(s, top, "\"session_meta\"")) add(&out, s, len + 1);
+            } else if (has(s, len, "\"type\":\"assistant\"") && has(s, len, "\"usage\":")) add(&out, s, len + 1);
+            else if (has(s, len, "\"type\":\"user\"") && !has(s, len, "\"isMeta\":true") && !has(s, len, "\"isCompactSummary\":true")) {
+                if (len <= LONG) add(&out, s, len + 1);
+                else if (!has(s, len, "\"isSidechain\":true")) {
+                    const char *stamp = 0, *key = "\"timestamp\":\"";
+                    for (const char *p = s; (p = memmem(p, (size_t)(e - p), key, strlen(key))); p++) stamp = p + strlen(key);
+                    if (stamp && e - stamp > 24) {
+                        char line[160];
+                        add(&out, line, (size_t)snprintf(line, sizeof line, "{\"type\":\"user\",\"long\":%s,\"timestamp\":\"%.24s\"}\n", has(s, len, "\"tool_use_id\":") ? "true" : "false", stamp));
+                    }
+                }
+            }
+            s = e + 1;
+        }
+        size_t done = (size_t)(s - b);
+        at += (off_t)done;
+        used -= done;
+        memmove(b, s, used);
+    }
+    free(b);
+    close(fd);
+    *next = (long)at;
+    return out.p;
+}

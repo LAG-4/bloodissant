@@ -14,7 +14,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$app/Contents/Framewor
 cp build/bloodissant "$app/Contents/MacOS/"
 cp build/libtune.dylib "$app/Contents/Frameworks/"
 cp resources/Info.plist "$app/Contents/"
-cp LICENSE NOTICE.md resources/templates/Blank.* "$app/Contents/Resources/"
+cp LICENSE NOTICE.md resources/templates/Blank.* resources/agent-prices.json "$app/Contents/Resources/"
 strip -x "$app/Contents/MacOS/bloodissant"
 codesign --force --sign "${SIGN_ID:--}" "$app"
 codesign --verify --strict "$app"

@@ -2,7 +2,7 @@
 namespace mac
 
 /// Loads `libtune.dylib` and calls it. macOS answers only programs signed by Apple.
-const TUNE_SCRIPT: str = "use DynaLoader; my $$l = DynaLoader::dl_load_file($$ARGV[0], 0) or exit 1; my $$f = DynaLoader::dl_find_symbol($$l, 'bl_tune') or exit 1; DynaLoader::dl_install_xsub('main::tune', $$f); tune();"
+const TUNE_SCRIPT: str = "use DynaLoader; my $$l = DynaLoader::dl_load_file($$ARGV[0], 0) or exit 1; my $$f = DynaLoader::dl_find_symbol($$l, $$ARGV[1]) or exit 1; DynaLoader::dl_install_xsub('main::tune', $$f); tune();"
 
 fn tune_library() -> str needs { Rt } {
     let b = Rt.o(Rt.cls(c"NSBundle"), Rt.sel(c"mainBundle"))
@@ -11,14 +11,18 @@ fn tune_library() -> str needs { Rt } {
     }
     ""
 }
-/// What is playing, as `core.playing` reads it; empty when nobody says. Takes up to two seconds, so not on the main thread.
-pub fn playing_now() -> str needs { Rt, Beside } {
+fn tune(what: str) -> str needs { Rt, Beside } {
     let l = tune_library()
     if l == "" { return "" }
-    let s = listen_to("/usr/bin/perl", ["-e", TUNE_SCRIPT, l], "PATH=/usr/bin:/bin\u{1}LC_ALL=C", false, Patience { whole: 2.0 }, .None)
-    for line in s.words.split("\n") { if line.starts_with("{") { return line.clone() } }
+    listen_to("/usr/bin/perl", ["-e", TUNE_SCRIPT, l, what.clone()], "PATH=/usr/bin:/bin\u{1}LC_ALL=C", false, Patience { whole: 2.0 }, .None).words
+}
+/// What is playing, as `core.playing` reads it; empty when nobody says. Takes up to two seconds, so not on the main thread.
+pub fn playing_now() -> str needs { Rt, Beside } {
+    for line in tune("bl_tune").split("\n") { if line.starts_with("{") { return line.clone() } }
     ""
 }
+/// `toggle`, `next` or `back`, sent to the player itself and not as a key, which macOS takes only from trusted apps.
+pub fn tell_player(what: str) needs { Rt, Beside } { let _ = tune("bl_tune_$what") }
 
 layer Family: core.playing.Kin needs { Rt, Proc } {
     fn regular(pid: i64) -> bool { is_regular(app_of(pid)) }

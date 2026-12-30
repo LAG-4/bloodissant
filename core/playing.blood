@@ -3,7 +3,7 @@ namespace core.playing
 
 /// `art` is the cover in Base64. `app` and `pid` say who plays it; either may be missing.
 @derive(Eq)
-pub struct Playing { pub title: str = "", pub artist: str = "", pub album: str = "", pub art: str = "", pub app: str = "", pub pid: i64 = 0 }
+pub struct Playing { pub title: str = "", pub artist: str = "", pub album: str = "", pub art: str = "", pub app: str = "", pub pid: i64 = 0, pub on: bool = true }
 /// The largest cover taken, in bytes.
 pub const ART: u64 = 12582912
 const LONG: u64 = 300
@@ -29,20 +29,24 @@ fn words(v: std.json.Value, key: str) -> str {
 }
 /// Reads the script's answer. Nothing when nothing plays or nobody can be named.
 pub fn read(s: str) -> Option<Playing> {
+    if known(s) is .Some(p) { if p.on { return .Some(p) } }
+    .None
+}
+/// The same with a paused song too, so that it can be started again.
+pub fn known(s: str) -> Option<Playing> {
     let v: Option<std.json.Value> = try std.json.Value.parse(s)
     let v = if v is .Some(v) { v } else { return .None }
     if !v.is_object() { return .None }
     let on: Option<bool> = if v.get_view("playing") is .Some(x) { x.as_bool() } else { .None }
     let rate = if v.get_view("rate") is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 }
-    if !(on ?? (rate > 0.0)) { return .None }
-    let p = Playing { title: words(v, "title"), artist: words(v, "artist"), album: words(v, "album") }
+    let p = Playing { on: on ?? (rate > 0.0), title: words(v, "title"), artist: words(v, "artist"), album: words(v, "album") }
     let app = if v.get_view("app") is .Some(x) { core.scan.bare(x.as_str() ?? "") } else { "" }
     let odd = app.len() > 255
     for c in app.chars() { if control(c) { odd = true } }
     if !odd { p.app = app }
     if v.get_view("pid") is .Some(x) { p.pid = std.num.max(x.as_i64() ?? 0, 0) }
     if v.get_view("art") is .Some(x) { if x.as_str() is .Some(a) { if a.len() / 4 * 3 <= ART + 2 { p.art = a } } }
-    if p.title == "" && p.app == "" && p.pid == 0 { .None } else { .Some(p) }
+    if p.title == "" && (!p.on || p.app == "" && p.pid == 0) { .None } else { .Some(p) }
 }
 /// The words on the wheel: the title, and the artist under it.
 pub fn Playing.label(p: Playing) -> str { if p.title != "" && p.artist != "" { "${p.title}\n${p.artist}" } else if p.title != "" { p.title.clone() } else { p.artist.clone() } }

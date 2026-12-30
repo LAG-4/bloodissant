@@ -1,0 +1,233 @@
+/// How much of the Claude and Codex plans is left, from what their own command-line tools answer.
+namespace core.limits
+
+/// `resets` is in seconds since 1970, 0 when not said. `minutes` is how long it lasts, 0 when not said.
+@derive(Eq)
+pub struct Window { pub kind: str = "session", pub scope: str = "", pub minutes: i64 = 0, pub used: f64 = 0.0, pub resets: f64 = 0.0 }
+/// `trouble` says why the last question had no answer; the windows are then from the one before.
+pub struct Reading { pub windows: Vec<Window> = [], pub at: f64 = 0.0, pub trouble: str = "" }
+fn failed(why: str) -> Reading { Reading { trouble: why.clone() } }
+
+fn share(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(x) { if x.as_f64() is .Some(n) { if n == n { return .Some(std.f64.clamp(n, 0.0, 100.0)) } } }
+    .None
+}
+fn part(v: std.json.Value, key: str) -> Option<std.json.Value> {
+    if v.get_view(key) is .Some(x) { if x.is_object() { return .Some(x.to_owned()) } }
+    .None
+}
+fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+fn number(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn digits(s: str, from: u64, n: u64) -> Option<i64> {
+    if from + n > s.len() { return .None }
+    let out: i64 = 0
+    for i in from..from + n {
+        let b = s.byte(i)
+        if b < 48 || b > 57 { return .None }
+        out = out * 10 + (b - 48).to_i64()
+    }
+    .Some(out)
+}
+/// `2026-12-30T20:00:00+00:00` or with `Z` and parts of a second, as seconds since 1970.
+pub fn stamp(s: str) -> Option<f64> {
+    let y = digits(s, 0, 4)?
+    let m = digits(s, 5, 2)?
+    let d = digits(s, 8, 2)?
+    let hour = digits(s, 11, 2)?
+    let minute = digits(s, 14, 2)?
+    let second = digits(s, 17, 2)?
+    if m < 1 || m > 12 || d < 1 || d > 31 { return .None }
+    let at: u64 = 19
+    let b = std.bytes.of_str(s)
+    if at < b.len() && b[at] == 46 { at += 1; while at < b.len() && b[at] >= 48 && b[at] <= 57 { at += 1 } }
+    let shift: i64 = 0
+    if at < b.len() && b[at] != 90 {
+        shift = digits(s, at + 1, 2)? * 60 + digits(s, at + 4, 2)?
+        if b[at] == 45 { shift = 0 - shift } else if b[at] != 43 { return .None }
+    }
+    // Days since 1970, with the year starting in March.
+    let year = if m <= 2 { y - 1 } else { y }
+    let of_year = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + of_year - 719468
+    .Some((days * 86400 + hour * 3600 + minute * 60 + second - shift * 60).to_f64())
+}
+
+fn lines(said: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for line in said.split("\n") {
+        if !line.starts_with("{") { continue }
+        let v: Option<std.json.Value> = try std.json.Value.parse(line)
+        if v is .Some(v) { out.push(v) }
+    }
+    out
+}
+/// Claude Code answers from its own copy when it can't reach the account; one saved this long before the question is no answer.
+const REUSE: f64 = 60.0
+/// `began` is when it was asked.
+pub fn claude(said: str, began: f64, now: f64) -> Reading {
+    let answer: Option<std.json.Value> = .None
+    let fetched = now
+    for v in lines(said) {
+        if v.get_view("missing").is_some() { return failed("missing") }
+        if v.get_view("fetched").is_some() { fetched = number(v, "fetched") / 1000.0 }
+        if part(v, "response") is .Some(r) { answer = .Some(r) }
+    }
+    let r = if answer is .Some(r) { r } else { return failed("unreachable") }
+    if word(r, "subtype") != "success" {
+        let why = word(r, "error").lower()
+        return failed(if why.contains("supported") || why.contains("unknown") { "outdated" } else if why.contains("auth") || why.contains("login") || why.contains("sign in") { "signin" } else { "unreachable" })
+    }
+    let body = if part(r, "response") is .Some(b) { b } else { return failed("unreachable") }
+    let has = if body.get_view("rate_limits_available") is .Some(x) { x.as_bool() ?? false } else { false }
+    if !has { return failed("signin") }
+    if began - fetched > REUSE { return failed("unreachable") }
+    let list = if part(body, "rate_limits") is .Some(l) { l } else { return failed("unreachable") }
+    let out = Reading { at: std.f64.min(now, fetched) }
+    for (key, kind, minutes, scope) in [("five_hour", "session", 300i64, ""), ("seven_day", "weekly", 10080, ""), ("seven_day_opus", "weekly", 10080, "Opus"), ("seven_day_sonnet", "weekly", 10080, "Sonnet")] {
+        let w = if part(list, key) is .Some(w) { w } else { continue }
+        let used = if share(w, "utilization") is .Some(u) { u } else { continue }
+        let when = word(w, "resets_at")
+        let resets = stamp(when) ?? 0.0
+        // One that renewed before the answer says nothing about now.
+        if when != "" && resets <= out.at { continue }
+        out.windows.push(Window { kind: kind.clone(), scope: scope.clone(), minutes, used, resets })
+    }
+    if out.windows.is_empty() { failed("unreachable") } else { out }
+}
+fn kind(minutes: i64) -> str { if minutes > 0 && minutes <= 720 { "session" } else if minutes >= 8640 && minutes <= 11520 { "weekly" } else { "other" } }
+pub fn codex(said: str, now: f64) -> Reading {
+    let answer: Option<std.json.Value> = .None
+    for v in lines(said) {
+        if v.get_view("missing").is_some() { return failed("missing") }
+        if v.get_view("method").is_none() && number(v, "id") == 2.0 { answer = .Some(v.clone()) }
+    }
+    let v = if answer is .Some(v) { v } else { return failed("unreachable") }
+    if part(v, "error") is .Some(e) {
+        let why = word(e, "message").lower()
+        return failed(if number(e, "code") == -32601.0 || why.contains("unknown variant") || why.contains("method not found") { "outdated" } else if why.contains("auth") || why.contains("logged in") { "signin" } else { "unreachable" })
+    }
+    let r = if part(v, "result") is .Some(r) { r } else { return failed("unreachable") }
+    let main: Option<std.json.Value> = .None
+    if part(r, "rateLimitsByLimitId") is .Some(all) { main = part(all, "codex") }
+    if main.is_none() { if part(r, "rateLimits") is .Some(one) {
+        let id = word(one, "limitId").lower()
+        if id == "" || id == "codex" { main = .Some(one) }
+    } }
+    let m = if main is .Some(m) { m } else { return failed("signin") }
+    let out = Reading { at: now }
+    for key in ["primary", "secondary"] {
+        let w = if part(m, key) is .Some(w) { w } else { continue }
+        let used = if share(w, "usedPercent") is .Some(u) { u } else { continue }
+        let minutes = number(w, "windowDurationMins").to_i64()
+        out.windows.push(Window { kind: kind(minutes), minutes, used, resets: number(w, "resetsAt") })
+    }
+    if out.windows.is_empty() { if part(m, "individualLimit") is .Some(w) { if share(w, "remainingPercent") is .Some(left) {
+        out.windows.push(Window { kind: "other", used: 100.0 - left, resets: number(w, "resetsAt") })
+    } } }
+    if out.windows.is_empty() { failed("signin") } else { out }
+}
+/// A failed question keeps the numbers known before it.
+pub fn after(old: Reading, new: Reading) -> Reading { if new.trouble == "" || old.windows.is_empty() { new.clone() } else { Reading { windows: old.windows.clone(), at: old.at, trouble: new.trouble.clone() } } }
+/// The windows that still say something: one that renewed since has an unknown use, and one without a date lasts its length or a day.
+pub fn current(r: Reading, now: f64) -> Vec<Window> {
+    let out: Vec<Window> = []
+    for w in r.windows {
+        let live = if w.resets > 0.0 { w.resets > now } else { now - r.at < (if w.kind == "session" { w.minutes.to_f64() * 60.0 } else { 86400.0 }) }
+        if live { out.push(w.clone()) }
+    }
+    out
+}
+/// The two a card has room for: the session and the fuller of the longer ones.
+pub fn shown(r: Reading, now: f64) -> Vec<Window> {
+    let out: Vec<Window> = []
+    let long: Option<Window> = .None
+    for w in current(r, now) {
+        if w.kind == "session" { if out.is_empty() { out.push(w.clone()) }; continue }
+        if long is .Some(l) { if l.used >= w.used { continue } }
+        long = .Some(w.clone())
+    }
+    if long is .Some(l) { out.push(l) }
+    out
+}
+/// The one that will stop work first; on a tie the one that renews last.
+pub fn tightest(all: Vec<(str, Reading)>, now: f64) -> Option<(str, Window)> {
+    let best: Option<(str, Window)> = .None
+    for (who, r) in all { for w in current(r, now) {
+        if best is .Some(b) { if b.1.used > w.used || b.1.used == w.used && b.1.resets >= w.resets { continue } }
+        best = .Some((who.clone(), w.clone()))
+    } }
+    best
+}
+/// The share of the window's time that has passed, when its end is known.
+pub fn pace(w: Window, now: f64) -> Option<f64> {
+    let length = w.minutes.to_f64() * 60.0
+    let gone = now - (w.resets - length)
+    if length <= 0.0 || w.resets <= now || gone <= 0.0 { .None } else { .Some(std.f64.min(1.0, gone / length)) }
+}
+pub fn percent(share: f64) -> str { "${std.f64.round(std.f64.clamp(share, 0.0, 100.0)).to_i64()}%" }
+/// `4d 12h`, `3h 5m` or `12m`.
+pub fn wait(seconds: f64) -> str {
+    let m = std.num.max(1, (seconds / 60.0).to_i64())
+    if m >= 1440 { "${m / 1440}d ${m % 1440 / 60}h" } else if m >= 60 { "${m / 60}h ${m % 60}m" } else { "${m}m" }
+}
+pub fn title(w: Window) -> str {
+    if w.kind == "session" { return "Session" }
+    if w.kind == "weekly" { return if w.scope == "" { "Week" } else { w.scope.clone() } }
+    if w.minutes == 0 { "Limit" } else { wait(w.minutes.to_f64() * 60.0) }
+}
+/// Seconds between two questions. Only the person can install, update or sign in, so those wait longest.
+pub fn rest(trouble: str, failures: i64, watched: bool) -> f64 {
+    if trouble == "" { return if watched { 60.0 } else { 300.0 } }
+    if trouble != "unreachable" { return 1800.0 }
+    let n: f64 = 300.0
+    let times: i64 = std.num.clamp(failures, 1, 4)
+    for _ in 1..times { n *= 2.0 }
+    std.f64.min(n, 1800.0)
+}
+pub fn advice(who: str, trouble: str) -> str {
+    match trouble { "missing" => "$who isn't installed", "signin" => "Sign in to $who with a plan", "outdated" => "Update $who to see limits", "" => "Checking…", _ => "Couldn't check $who" }
+}
+
+const SAID: str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"usage","response":{"rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":7,"resets_at":"1970-01-01T05:00:00+00:00"},"seven_day":{"utilization":43.5,"resets_at":"1970-01-05T00:00:00Z"},"seven_day_opus":null,"seven_day_sonnet":{"utilization":60,"resets_at":null}}}}}"#
+test "dates with an offset, a fraction or a leap day" {
+    assert stamp("1970-01-01T00:00:00Z") == .Some(0.0)
+    assert stamp("2026-12-30T20:00:00+00:00") == .Some(1798660800.0)
+    assert stamp("2026-12-31T01:30:00.123456+05:30") == .Some(1798660800.0)
+    assert stamp("2024-02-29T00:00:00Z") == .Some(1709164800.0)
+    assert stamp("soon").is_none() && stamp("").is_none()
+}
+test "Claude's answer, its old copy and its refusals" {
+    let r = claude("noise\n$SAID\n{\"fetched\":1000}", 1.0, 100.0)
+    assert r.trouble == "" && r.at == 1.0
+    assert r.windows.len() == 3
+    assert r.windows[1].used == 43.5 && r.windows[1].resets == 345600.0
+    let two = shown(r, 100.0)
+    assert two.len() == 2 && title(two[1]) == "Sonnet"
+    assert claude("$SAID\n{\"fetched\":1000}", 100.0, 100.0).trouble == "unreachable"
+    assert claude(SAID.replace("available\":true", "available\":false"), 1.0, 2.0).trouble == "signin"
+    assert claude("", 1.0, 2.0).trouble == "unreachable"
+    assert claude("{\"missing\":true}", 1.0, 2.0).trouble == "missing"
+    assert claude(r#"{"response":{"subtype":"error","error":"Unsupported control request subtype"}}"#, 1.0, 2.0).trouble == "outdated"
+}
+test "Codex's answer, by name or alone" {
+    let one = r#"{"limitId":"codex","primary":{"usedPercent":81,"windowDurationMins":300,"resetsAt":900},"secondary":{"usedPercent":16,"windowDurationMins":10080,"resetsAt":9000}}"#
+    let r = codex("{\"id\":1,\"result\":{}}\n{\"id\":2,\"result\":{\"rateLimits\":$one}}", 10.0)
+    assert r.windows.len() == 2 && r.windows[0].kind == "session" && r.windows[1].kind == "weekly"
+    assert codex("{\"id\":2,\"result\":{\"rateLimitsByLimitId\":{\"codex\":$one}}}", 10.0).windows.len() == 2
+    assert codex("{\"id\":2,\"result\":{\"rateLimits\":${one.replace("codex", "other")}}}", 10.0).trouble == "signin"
+    assert codex(r#"{"id":2,"error":{"code":-32600,"message":"codex account authentication required"}}"#, 1.0).trouble == "signin"
+    // The session has renewed, the week has not.
+    assert current(r, 1000.0).len() == 1
+    assert tightest([("codex", r.clone()), ("claude", claude(SAID, 1.0, 2.0))], 10.0) == .Some(("codex", r.windows[0].clone()))
+    let kept = after(r, failed("unreachable"))
+    assert kept.windows.len() == 2 && kept.trouble == "unreachable"
+}
+test "times and rests" {
+    assert wait(30.0) == "1m" && wait(11100.0) == "3h 5m" && wait(388800.0) == "4d 12h"
+    assert percent(56.5) == "57%" && percent(120.0) == "100%"
+    assert pace(Window { minutes: 100, resets: 6000.0 }, 1500.0) == .Some(0.25)
+    assert rest("", 0, true) == 60.0 && rest("", 0, false) == 300.0
+    assert rest("unreachable", 1, true) == 300.0 && rest("unreachable", 3, true) == 1200.0 && rest("unreachable", 9, true) == 1800.0
+    assert rest("signin", 1, true) == 1800.0
+}

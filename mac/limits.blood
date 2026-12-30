@@ -1,0 +1,137 @@
+/// Asks Claude Code and Codex how much of the plan is left. Each signs in by itself; no token is read here, and no message is sent to a model.
+namespace mac
+
+/// Finds the tool, asks it over its own protocol, prints the one line wanted and stops it. An app opened from the Finder has
+/// only the system folders on its path, so the usual ones are looked in too.
+const LIMITS_SCRIPT: str = r#"
+use strict; use IPC::Open2; use JSON::PP; use File::Glob ':bsd_glob'; use File::Basename;
+my $who = shift; my $h = $ENV{HOME}; my ($pid, $in, $out);
+sub newest { map { $_->[1] } sort { $b->[0] <=> $a->[0] } map { [/v?(\d+)\.(\d+)[^\/]*\/(?:installation\/)?bin$/ ? $1 * 1000 + $2 : 0, $_] } bsd_glob($_[0]) }
+my @dirs = ("$h/.local/bin", "$h/.claude/local", '/opt/homebrew/bin', '/usr/local/bin', "$h/.volta/bin", newest("$h/.nvm/versions/node/*/bin"),
+  newest("$h/{Library/Application\\ Support/fnm,.local/share/fnm,.fnm}/node-versions/*/installation/bin"), newest("$h/.asdf/installs/nodejs/*/bin"),
+  newest("$h/.local/share/mise/installs/node/*/bin"), "$h/.bun/bin", "$h/Library/pnpm", "$h/.local/share/pnpm", "$h/.npm-global/bin");
+my @where = map { "$_/$who" } @dirs;
+if ($who eq 'codex') { unshift @where, map { my $a = $_; map { "$a/Contents/Resources/$_" } 'codex-cli/bin/codex', 'codex' } '/Applications/Codex.app', '/Applications/ChatGPT.app' }
+my ($exe) = grep { -f $_ && -x _ } @where;
+if (!$exe) { print "{\"missing\":true}\n"; exit }
+# This app may have been started by an agent; its account must not replace the person's own.
+for (keys %ENV) { delete $ENV{$_} if /^(CLAUDE|ANTHROPIC_)/ && $_ ne 'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' }
+$ENV{PATH} = join ':', dirname($exe), @dirs, '/usr/bin', '/bin', '/usr/sbin', '/sbin';
+my (@cmd, @say, $want);
+if ($who eq 'claude') {
+  $ENV{DISABLE_AUTOUPDATER} = 1;
+  if (open my $f, '<', "$h/.claude/settings.json") {
+    local $/; my $s = eval { decode_json(<$f>)->{env} } || {};
+    for (qw(HTTPS_PROXY HTTP_PROXY NO_PROXY NODE_EXTRA_CA_CERTS DISABLE_TELEMETRY DISABLE_ERROR_REPORTING CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC)) { $ENV{$_} = "$s->{$_}" if defined $s->{$_} && !ref $s->{$_} }
+  }
+  @cmd = ($exe, qw(--print --input-format stream-json --output-format stream-json --verbose --no-session-persistence --tools), '', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--setting-sources', '', '--settings', '{"disableAllHooks":true}');
+  @say = ('{"type":"control_request","request_id":"initialize","request":{"subtype":"initialize"}}', '{"type":"control_request","request_id":"usage","request":{"subtype":"get_usage","skip_behaviors":true}}');
+  $want = qr/"request_id"\s*:\s*"usage"/;
+} else {
+  @cmd = ($exe, '-c', 'features.plugins=false', 'app-server');
+  @say = ('{"id":1,"method":"initialize","params":{"clientInfo":{"name":"bloodissant","title":"Bloodissant","version":"0"},"capabilities":null}}', '{"method":"initialized"}', '{"id":2,"method":"account/rateLimits/read","params":{}}');
+  $want = qr/^\{(?!.*"method"\s*:).*"id"\s*:\s*2\b/;
+}
+sub stop { return if !$pid; close $in; kill 'TERM', $pid; for (1..30) { return if waitpid($pid, 1) == $pid; select undef, undef, undef, 0.1 } kill 'KILL', $pid; waitpid $pid, 0 }
+$SIG{PIPE} = 'IGNORE'; $SIG{ALRM} = $SIG{TERM} = sub { stop(); exit 3 };
+open STDERR, '>', '/dev/null';
+chdir '/';
+alarm 25;
+$pid = eval { open2($out, $in, @cmd) } or exit 2;
+select((select($in), $| = 1)[0]);
+print $in "$_\n" for @say;
+my $line;
+while (defined($line = <$out>)) { last if $line =~ $want }
+print $line if defined $line;
+stop();
+# When Claude Code last asked the account; it answers from this copy when it can't.
+if ($who eq 'claude' && open my $f, '<', "$h/.claude.json") { local $/; my $s = <$f>; print "{\"fetched\":$1}\n" if $s =~ /"cachedUsageUtilization"\s*:\s*\{\s*"fetchedAtMs"\s*:\s*(\d+)/ }
+"#
+
+/// The tool's answer for `core.limits`. Takes seconds, so not on the main thread.
+pub fn ask_limits(who: str) -> str needs { Rt, Beside } {
+    listen_to("/usr/bin/perl", ["-e", LIMITS_SCRIPT, who.clone()], own_environment(), true, Patience { whole: 32.0 }, .None).words
+}
+pub fn unix_clock() -> f64 needs { Rt } { wall_clock() + 978307200.0 }
+
+fn agent_name(who: str) -> str { if who == "claude" { "Claude" } else { "Codex" } }
+fn agent_tint(who: str, used: f64) -> str { if used >= 95.0 { "red" } else if used >= 80.0 { "orange" } else if who == "claude" { "#D97857" } else { "#7D99FF" } }
+/// A ring filled clockwise from the top.
+fn ring_picture(share: f64, tint: str, size: f64) -> Obj needs { Rt, Draw } {
+    let image = Rt.o(Draw.sized(alloc(Rt.cls(c"NSImage")), Rt.sel(c"initWithSize:"), size, size), Rt.sel(c"autorelease"))
+    Rt.v(image, Rt.sel(c"lockFocus"))
+    for (part, ink) in [(1.0f64, "#FFFFFF38"), (std.f64.clamp(share, 0.0, 1.0), tint.clone())] {
+        if part <= 0.0 { continue }
+        let path = new(c"NSBezierPath")
+        Rt.v_f(path, Rt.sel(c"setLineWidth:"), 2.5)
+        Rt.v_i(path, Rt.sel(c"setLineCapStyle:"), 1)
+        Rt.v(color(ink), Rt.sel(c"setStroke"))
+        Draw.arc(path, Rt.sel(c"appendBezierPathWithArcWithCenter:radius:startAngle:endAngle:clockwise:"), size / 2.0, size / 2.0, size / 2.0 - 1.5, 90.0, 90.0 - 360.0 * part, true)
+        Rt.v(path, Rt.sel(c"stroke"))
+    }
+    Rt.v(image, Rt.sel(c"unlockFocus"))
+    image
+}
+fn block(p: Page, tint: str, radius: f64, x: f64, y: f64, w: f64, h: f64) needs { Rt, Draw } {
+    let b = marker(tint)
+    Rt.v_f(b, Rt.sel(c"setCornerRadius:"), radius)
+    place(p, b, x, y, w, h)
+}
+/// One account's card. `used` shows what is spent instead of what is left.
+fn limits_card(p: Page, who: str, r: core.limits.Reading, busy: bool, used: bool, now: f64, x: f64, y: f64, w: f64) needs { Rt, Draw } {
+    let own = agent_tint(who, 0.0)
+    block(p, "#FFFFFF14", 14.0, x, y, w, LIMITS_CARD)
+    let left = x + 13.0
+    let wide = w - 26.0
+    place(p, agent_sign(who, 10.0, own), left - 1.0, y + 11.0, 16.0, 16.0)
+    place(p, label(agent_name(who), 13.0, true, "white"), left + 18.0, y + 10.0, wide - 40.0, 18.0)
+    let list = core.limits.shown(r, now)
+    if list.is_empty() {
+        let l = label(if busy && r.trouble == "" { "Checking…" } else { core.limits.advice(if who == "claude" { "Claude Code" } else { "Codex" }, r.trouble) }, 12.0, false, ISLE_SECONDARY)
+        Rt.v_i(l, Rt.sel(c"setLineBreakMode:"), 0)
+        Rt.v_i(l, Rt.sel(c"setMaximumNumberOfLines:"), 3)
+        Rt.v_b(Rt.o(l, Rt.sel(c"cell")), Rt.sel(c"setWraps:"), true)
+        place(p, l, left - 2.0, y + 38.0, wide + 4.0, 50.0)
+        return
+    }
+    let row = y + 37.0
+    for l in list {
+        let tint = agent_tint(who, l.used)
+        let share = if used { l.used } else { 100.0 - l.used }
+        let name = core.limits.title(l)
+        let until = if l.resets > now { core.limits.wait(l.resets - now) } else { "" }
+        place(p, label(name, 11.0, true, "white"), left - 2.0, row, 58.0, 15.0)
+        place(p, label(until, 11.0, false, ISLE_SECONDARY), left + 50.0, row, wide - 88.0, 15.0)
+        let n = label(core.limits.percent(share), 13.0, true, if l.used >= 80.0 { tint } else { "white" })
+        Rt.v_i(n, Rt.sel(c"setAlignment:"), 2)
+        Rt.v_o(n, Rt.sel(c"setFont:"), Rt.o_ff(Rt.cls(c"NSFont"), Rt.sel(c"monospacedDigitSystemFontOfSize:weight:"), 13.0, 0.3))
+        Rt.v_o(n, Rt.sel(c"setAccessibilityLabel:"), ns("${agent_name(who)} $name, ${core.limits.percent(share)} ${if used { "used" } else { "left" }}${if until == "" { "" } else { ", renews in $until" }}"))
+        place(p, n, left + wide - 44.0, row - 2.0, 46.0, 18.0)
+        block(p, "#FFFFFF26", 2.5, left, row + 18.0, wide, 5.0)
+        if share > 0.0 { block(p, tint, 2.5, left, row + 18.0, std.f64.max(5.0, wide * share / 100.0), 5.0) }
+        // Where even spending would be by now.
+        if core.limits.pace(l, now) is .Some(gone) { block(p, "white", 0.75, left + (wide - 1.5) * (if used { gone } else { 1.0 - gone }), row + 16.0, 1.5, 9.0) }
+        row += 35.0
+    }
+}
+const LIMITS_CARD: f64 = 110.0
+fn limits_page(p: Page, v: IslandView, y: f64) needs { Rt, Draw, Win } {
+    let now = unix_clock()
+    let n = v.agents.len()
+    if n == 0 { place(p, middled("Choose Claude or Codex in settings", 13.0, false, ISLE_SECONDARY), 20.0, y + 40.0, p.w - 40.0, 20.0); return }
+    let gap = 10.0
+    let w = (p.w - 28.0 - gap * (n - 1).to_f64()) / n.to_f64()
+    let oldest = now
+    let busy = false
+    let stale = false
+    for i in 0..n {
+        let a = v.agents[i]
+        limits_card(p, a.0, a.1, a.2, v.used, now, 14.0 + (w + gap) * i.to_f64(), y, w)
+        if a.2 { busy = true }
+        if !a.1.windows.is_empty() { oldest = std.f64.min(oldest, a.1.at); if a.1.trouble != "" { stale = true } }
+    }
+    let age = now - oldest
+    let words = if busy { "Checking…" } else if stale { "Couldn't check, last updated ${core.limits.wait(age)} ago" } else if age < 90.0 { "Updated just now" } else { "Updated ${core.limits.wait(age)} ago" }
+    place(p, label("${if v.used { "Used" } else { "Left" }}  ·  $words", 11.0, false, ISLE_SECONDARY), 24.0, y + LIMITS_CARD + 9.0, p.w - 80.0, 16.0)
+    island_sign(p, "isle|refresh", "arrow.clockwise", "Check now", p.w - 44.0, y + LIMITS_CARD + 1.0, ISLE_SECONDARY)
+}

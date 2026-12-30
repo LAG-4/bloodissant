@@ -19,6 +19,12 @@ test "paused, empty and broken answers are nothing playing" {
     assert read("{\"title\":\"a\",\"rate\":1}").is_some()
     assert read("{\"title\":\"a\",\"rate\":0}").is_none()
 }
+test "a paused song is known but not playing, and a player without one is neither" {
+    let p = known(SONG.replace("true", "false")) ?? Playing {}
+    assert p.title == "HarbourLights" && !p.on
+    assert (known(SONG) ?? Playing {}).on
+    assert known("{\"title\":\"\",\"app\":\"com.example.tune\",\"pid\":7,\"playing\":false}").is_none()
+}
 test "a cover that is too large is left out" {
     let fits = std.text.repeat("A", ART / 3 * 4)
     assert (read("{\"title\":\"a\",\"playing\":true,\"art\":\"$fits\"}") ?? Playing {}).art.len() == fits.len()

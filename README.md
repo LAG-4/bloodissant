@@ -5,7 +5,7 @@ A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS me
 or Objective-C, and only [four C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 69 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 70 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -61,6 +61,15 @@ Open **System → Top Processes** to see the five busiest processes and the five
 Turn on **Dynamic Island** in Settings. Hover over the centre of the menu bar or click the capsule.
 The music note opens playback controls. The timer supports countdowns, a stopwatch and Pomodoro sessions.
 A break starts only when you choose it. Pin the panel to keep it open.
+
+The gauge shows how much of your Claude and Codex plans is left and when each limit renews. The mark on a bar is where
+even use would be by now. With nothing running, the closed island hides behind the camera; it can show the tightest limit there instead. The numbers come from the `claude` and `codex`
+tools on your Mac, which use their own sign-in; no message is sent. Turn it off in Settings → Dynamic Island.
+
+While Claude Code or Codex works on something, a clock beside the camera counts how long. When it finishes, the island says
+how long it took and what the same work would cost through the API; a plan pays its own price. The gauge's page lists what is
+running and what finished last. Each tool shows its own logo when its maker's app is on your Mac. This is read from the logs both tools keep on your Mac. A model without a known price
+shows no cost.
 
 | Pomodoro | Completed timer |
 |---|---|

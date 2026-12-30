@@ -195,8 +195,16 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
 
 /// Runs on another thread. Returns the job's name, with what went wrong after a `!`.
 fn work(job: str) -> str needs { mac.Mac } {
-    if job == "isle-track" { return "isle-track|${mac.playing_now()}" }
     let f = job.split("|")
+    if f[0] == "isle-track" {
+        if f[2] != "" { mac.tell_player(f[2]) }
+        return "isle-track|${f[1]}|${mac.playing_now()}"
+    }
+    if f[0] == "limits" {
+        let began = mac.unix_clock()
+        return "limits|${f[1]}|$began|${mac.ask_limits(f[1])}"
+    }
+    if f[0] == "turns" { return "turns|${std.json.encode(mac.read_turns(std.json.decode<Map<str, u64>>(job[f[0].len() + f[1].len() + 2..job.len()]) ?? Map.new(), real(f[1])))}" }
     if f[0] == "agenda" { return "agenda|${f[1]}|${mac.agenda_read(real(f[2]))}" }
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
@@ -278,12 +286,14 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
         return
     }
     if result.starts_with("isle-track|") {
+        let prefix = "isle-track|${a.isle.press}|"
+        if !result.starts_with(prefix) { return }
         a.isle.asking = false
-        a.isle.track = core.playing.read(result[11..result.len()])
+        a.isle.track = core.playing.known(result[prefix.len()..result.len()])
         if a.isle.open && a.isle.section == "music" { paint_island(mut a) }
         return
     }
-    if shelf_done(mut a, result) || tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
+    if turns_done(mut a, result) || limits_done(mut a, result) || shelf_done(mut a, result) || tune_done(mut a, result) || icon_done(mut a, result) || switch_done(mut a, result) || peek_done(mut a, result) || sweep_done(mut a, result) || leave_done(mut a, result) || brew_done(mut a, result) || news_done(mut a, result) || reel_done(mut a, result) || wall_done(mut a, result) || finder_done(mut a, result) || bar_done(mut a, result) || extra_done(mut a, result) { return }
     if result.starts_with("!") { a.note = result[1..result.len()].clone() }
     if result == "paste" { sync_keys(mut a) }
     if result.starts_with("apps|") {
