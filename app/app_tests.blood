@@ -259,3 +259,16 @@ test "an older move that ends leaves a newer cut alone" { provide { mac.Mac, Hoo
     assert after_old == (["/new.txt"], true)
     assert after_new == (["/new.txt"], false)
 } }
+test "a sound output with a bar in its name for itself can be chosen" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.list(OUTPUTS)
+    let a = bare()
+    mac.save_list(OUTPUTS, [])
+    act(mut a, "skip|$OUTPUTS|Desk | USB")
+    let on = core.settings.Store.list(OUTPUTS)
+    act(mut a, "skip|$OUTPUTS|Desk | USB")
+    let off = core.settings.Store.list(OUTPUTS)
+    if was.is_empty() { mac.drop_key(OUTPUTS) } else { mac.save_list(OUTPUTS, was) }
+    drop_bare(move a)
+    assert on == ["Desk | USB"]
+    assert off.is_empty()
+} }

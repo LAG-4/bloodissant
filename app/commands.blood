@@ -97,9 +97,10 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         }
         "skip" => {
             let list = core.settings.Store.list(f[1])
+            let one = joined_from(f, 2)
             let kept: Vec<str> = []
-            for id in list { if id != f[2] { kept.push(id.clone()) } }
-            if kept.len() == list.len() { kept.push(f[2].clone()) }
+            for id in list { if id != one { kept.push(id.clone()) } }
+            if kept.len() == list.len() { kept.push(one) }
             mac.save_list(f[1], kept)
             sync(mut a)
         }
