@@ -62,7 +62,8 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
                 one = p.clone()
                 break
             } }
-            if a.tools.shown() && a.tool == room_of(WALLS) {
+            // An app is no wallpaper: it goes to its own page below.
+            if a.tools.shown() && a.tool == room_of(WALLS) && !std.text.lower(one).ends_with(".app") {
                 wall_command(mut a, "wall|added|$given", "wall|added|$given".split("|"))
                 return
             }
