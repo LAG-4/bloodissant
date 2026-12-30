@@ -79,6 +79,8 @@ fn fill_settings(a: App, keep: bool) needs { mac.Mac } {
         x if x == NOTES => fill_notes(mut p, a)
         x if x == SHELF => fill_shelf(mut p, a)
         x if x == SOUND => {
+            mixer_page(mut p, a)
+            p.heading("Devices")
             for t in core.settings.sound_toggles() { add_row(mut p, a, t) }
             let chosen = core.settings.Store.list(OUTPUTS)
             let items: Vec<(str, str, bool)> = []

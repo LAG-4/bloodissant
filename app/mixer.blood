@@ -1,0 +1,147 @@
+/// Only adjusted apps need a tap. Keep it open across level changes.
+namespace app
+
+const MIX_PREFS: str = "bloodissantAppVolumes"
+struct Stream {
+    id: str, objects: Vec<u32>, output: str, tap: mac.Mix
+    callbacks: i32 = 0, stalled: u64 = 0
+}
+struct Mixer {
+    saved: Vec<core.mixer.Setting> = []
+    streams: Vec<Stream> = []
+    failed: Vec<str> = []
+    timer: Timer = Timer {}
+}
+
+fn audio_rows() -> Vec<core.mixer.Row> needs { mac.Mac } {
+    core.mixer.rows(mac.mix_sources(), mac.own_pid())
+}
+fn stop_mixer(mut a: App) needs { mac.Mac } {
+    for stream in a.sound.mix.streams { stream.tap.stop() }
+    a.sound.mix.streams = []
+    a.sound.mix.timer.set(0.0, 0.0, a.target, c"mix:")
+}
+fn refresh_mix(mut a: App) needs { mac.Mac } {
+    if a.sound.mix.saved.is_empty() { stop_mixer(mut a); return }
+    a.sound.mix.timer.set(1.0, 0.15, a.target, c"mix:")
+    let rows = audio_rows()
+    // Forget anonymous players when they quit. A future process may reuse their PID.
+    let i = a.sound.mix.saved.len()
+    while i > 0 {
+        i -= 1
+        let key = a.sound.mix.saved[i].id.clone()
+        if !key.starts_with("pid:") { continue }
+        let present = false
+        for row in rows { if row.id == key { present = true } }
+        if !present { let _: Option<core.mixer.Setting> = try a.sound.mix.saved.remove(i) }
+    }
+    if a.sound.mix.saved.is_empty() { stop_mixer(mut a); return }
+    let now = mac.sound_now(false)
+    let devices = mac.sound_devices(false)
+    let next: Vec<Stream> = []
+    for s in a.sound.mix.saved {
+        let output = core.mixer.route(s, devices, now)
+        if output == "" || a.sound.mix.failed.contains(s.id) { continue }
+        for row in rows {
+            if row.id != s.id { continue }
+            let kept = false
+            for i in 0..a.sound.mix.streams.len() {
+                if a.sound.mix.streams[i].id != s.id { continue }
+                let removed: Option<Stream> = try a.sound.mix.streams.remove(i)
+                if removed is .Some(old) {
+                    if old.output == output && old.objects == row.objects {
+                        let count = old.tap.state()
+                        old.stalled = if row.playing && count == old.callbacks { old.stalled + 1 } else { 0 }
+                        old.callbacks = count
+                        if count >= 0 && old.stalled < 3 {
+                            old.tap.change(s.level())
+                            next.push(old)
+                            kept = true
+                        } else {
+                            old.tap.stop()
+                            a.sound.mix.failed.push(s.id.clone())
+                            kept = true
+                        }
+                    } else { old.tap.stop() }
+                }
+                break
+            }
+            if kept || !row.playing { continue }
+            if mac.mix_start(row.objects, output, s.level()) is .Some(tap) {
+                next.push(Stream { id: s.id.clone(), objects: row.objects.clone(), output: output.clone(), tap })
+            } else { a.sound.mix.failed.push(s.id.clone()) }
+        }
+    }
+    for old in a.sound.mix.streams { old.tap.stop() }
+    a.sound.mix.streams = next
+}
+fn mix_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
+    if f.len() < 3 || (f[1] == "level" && f.len() < 4) { return }
+    let all = core.mixer.options(audio_rows(), a.sound.mix.saved)
+    let saved: Vec<core.mixer.Setting> = []
+    for item in all {
+        let s = item.clone()
+        if s.id == f[2] {
+            match f[1] {
+                "reset" => continue
+                "mute" => s.muted = !s.muted
+                "level" => {
+                    let level = std.f64.round(real(f[3])).to_i64()
+                    if level < 0 || level > 200 { return }
+                    s.percent = level
+                    s.muted = false
+                }
+                "route" => s.output = std.text.join(f[3..f.len()].to_vec(), "|")
+                _ => {}
+            }
+        }
+        if s.needed() { saved.push(s) }
+    }
+    a.sound.mix.saved = saved
+    let failed: Vec<str> = []
+    for id in a.sound.mix.failed { if id != f[2] { failed.push(id.clone()) } }
+    a.sound.mix.failed = failed
+    mac.save_text(MIX_PREFS, core.mixer.write(a.sound.mix.saved))
+    refresh_mix(mut a)
+}
+fn mixer_menu(a: App, menu: mac.Obj) needs { mac.Mac } {
+    mac.menu_note(menu, "App volume")
+    let list = core.mixer.options(audio_rows(), a.sound.mix.saved)
+    if list.is_empty() { mac.menu_note(menu, "No apps playing audio") }
+    let devices = mac.sound_devices(false)
+    for s in list {
+        let sub = mac.menu(s.name)
+        let id = s.id
+        let level = if a.sound.mix.failed.contains(id) { "Unavailable" } else if s.muted { "Muted" } else { "${s.percent}%" }
+        mac.menu_sub(mac.menu_item(menu, "${s.name}    $level", mac.NIL, "", false), sub)
+        let _ = mac.menu_item(sub, "Mute", a.target, "mix|mute|$id", s.muted)
+        for n in [0i64, 10, 25, 50, 75, 100, 125, 150, 175, 200] {
+            let _ = mac.menu_item(sub, "$n%", a.target, "mix|level|$id|$n", !s.muted && s.percent == n)
+        }
+        mac.menu_line(sub)
+        let _ = mac.menu_item(sub, "System output", a.target, "mix|route|$id|", s.output == "")
+        for d in devices { let _ = mac.menu_item(sub, d.name, a.target, "mix|route|$id|${d.uid}", s.output == d.uid) }
+        mac.menu_line(sub)
+        let _ = mac.menu_item(sub, "Reset", a.target, "mix|reset|$id", false)
+    }
+    mac.menu_line(menu)
+}
+fn mixer_page(mut p: mac.Page, a: App) needs { mac.Mac } {
+    let t = a.target
+    p.heading("App volume")
+    let list = core.mixer.options(audio_rows(), a.sound.mix.saved)
+    if list.is_empty() { p.note("Play audio in an app, then refresh to adjust its volume or choose an output.") }
+    let devices = mac.sound_devices(false)
+    for s in list {
+        let id = s.id
+        p.row(s.name, [mac.slider(t, "mix|level|$id", s.percent.to_f64(), 0.0, 200.0, "${s.name} volume", 150.0),
+            mac.status("${s.percent}%", "dim"), mac.button(t, "mix|mute|$id", if s.muted { "Unmute" } else { "Mute" })], false)
+        let choices: Vec<(str, str, bool)> = [("System output", "mix|route|$id|", s.output == "")]
+        for d in devices { choices.push((d.name.clone(), "mix|route|$id|${d.uid}", s.output == d.uid)) }
+        if core.mixer.route(s, devices, "") != s.output { choices.push(("Disconnected", "mix|route|$id|${s.output}", true)) }
+        p.row("Output", [mac.popup(t, choices, 195.0), mac.button(t, "mix|reset|$id", "Reset")], true)
+        if a.sound.mix.failed.contains(id) { p.row("Check audio recording permission and output", [mac.button(t, "mix|retry|$id", "Retry")], true) }
+    }
+    p.row("Apps playing audio", [mac.button(t, "mix|refresh|all", "Refresh")], false)
+    p.note("Adjusting an app requires System Audio Recording access. Levels above 100% boost quiet audio. Disconnected outputs fall back to the system output.")
+}

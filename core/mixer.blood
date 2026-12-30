@@ -45,3 +45,50 @@ test "a balanced slider is unity, half is minus twelve dB and double is four tim
     assert gain(150) == 2.25 && gain(200) == 4.0
     assert gain(201) == 1.0
 }
+
+@derive(std.Json, Eq)
+pub struct Setting {
+    pub id: str, pub name: str, pub percent: i64 = 100, pub muted: bool = false, pub output: str = ""
+}
+pub fn Setting.level(s: Setting) -> i64 { if s.muted { 0 } else { s.percent } }
+pub fn Setting.needed(s: Setting) -> bool { s.level() != 100 || s.output != "" }
+pub fn read(raw: str) -> Vec<Setting> {
+    let out: Vec<Setting> = []
+    let list = std.json.decode<Vec<Setting>>(raw) ?? []
+    for s in list {
+        if s.id != "" && !s.id.starts_with("pid:") && s.percent >= 0 && s.percent <= 200 && s.needed() { out.push(s.clone()) }
+    }
+    out
+}
+pub fn write(list: Vec<Setting>) -> str {
+    let out: Vec<Setting> = []
+    for s in list { if !s.id.starts_with("pid:") && s.needed() { out.push(s.clone()) } }
+    std.json.encode(out)
+}
+pub fn options(rows: Vec<Row>, saved: Vec<Setting>) -> Vec<Setting> {
+    let all = saved.clone()
+    for r in rows {
+        if !r.playing || r.id.contains("|") { continue }
+        let seen = false
+        for s in saved { if s.id == r.id { seen = true } }
+        if !seen { all.push(Setting { id: r.id.clone(), name: r.name.clone() }) }
+    }
+    all
+}
+pub fn route(s: Setting, devices: Vec<core.sound.Device>, current: str) -> str {
+    if s.output != "" { for d in devices { if d.uid == s.output { return s.output.clone() } } }
+    current.clone()
+}
+
+test "mute remembers the previous level, a route survives at unity and process IDs never persist" {
+    let a = Setting { id: "app", name: "Player", percent: 55, muted: true }
+    let b = Setting { id: "radio", name: "Radio", output: "usb" }
+    let temp = Setting { id: "pid:71", name: "", percent: 0 }
+    let plain = Setting { id: "plain", name: "" }
+    let saved = read(write([a.clone(), b.clone(), temp, plain]))
+    assert saved == [a.clone(), b.clone()]
+    assert saved[0].level() == 0
+    assert route(b, [], "main") == "main"
+    assert route(b, [core.sound.Device { id: 5, uid: "usb", name: "", tier: .Hardware }], "main") == "usb"
+    assert read("oops").is_empty()
+}

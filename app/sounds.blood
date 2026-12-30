@@ -2,6 +2,7 @@
 namespace app
 
 struct Sound {
+    mix: Mixer = Mixer {}
     watching: bool = false
     /// The devices at the last look, by direction. Only a change in these moves the default: picking a device by hand stands.
     outputs: Vec<str> = []

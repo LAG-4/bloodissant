@@ -138,3 +138,15 @@ The comparison also turned up mistakes in Vorssaint 3.4.7. The port does these r
 - a table in a note reads as a loose paragraph for every cell
 
 What hasn't been run for real is marked **Untried** in [the status list](STATUS.md).
+
+### App volume
+
+Run the callback against synthetic buffers with
+`clang -O2 -fsanitize=address,undefined -framework CoreAudio parity/mixer/render.c -o build/render && build/render`.
+It checks channel layout, linked limiting, silence and loss of the tap on a device with microphone input.
+
+The live trial used a separate player looping a quiet 200 Hz test tone on the default output.
+A temporary build measured peaks inside the callback. At 50% the input was 0.000348086
+and output 0.0000870214. At 200% after relaunch they were 0.000362595 and 0.00145038.
+Mute gave zero with a nonzero input. Reset removed the saved setting and stopped the tap.
+These are digital sample levels before the hardware output.

@@ -96,6 +96,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
             sync(mut a)
         }
         "awake" => awake_command(mut a, f)
+        "mix" => mix_command(mut a, f)
         "sound" => sound_command(mut a, command, f)
         "mic" => mute(mut a, !core.settings.on("micMuteActive"))
         "paste" => {
@@ -164,6 +165,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "end" | "finder" | "eject" | "display" => send(a, command)
         // Hand the taps back before the process goes, so no event waits on them.
         "quit" => {
+            stop_mixer(mut a)
             end_reel(mut a)
             hide_notes(mut a)
             stop_input(std.mem.replace(mut a.input, .None))

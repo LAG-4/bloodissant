@@ -2,10 +2,10 @@
 
 A port of the [Vorssaint](https://github.com/vorssaint/vorssaint-utils) macOS menu bar toolkit to the
 [Blood](https://github.com/anomalyco/blood) language. AppKit is called directly from Blood: the app contains no Swift
-or Objective-C, and only [three small C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
+or Objective-C, and only [four C files](docs/ARCHITECTURE.md). The Swift here is for [testing](docs/PARITY.md) and
 [timing](docs/BENCHMARKS.md) the port against Vorssaint's own code.
 
-> **Early work in progress.** 63 of the original's 81 features work today, most with gaps.
+> **Early work in progress.** 64 of the original's 81 features work today, most with gaps.
 > For a complete app, use Vorssaint.
 
 [Feature status](docs/STATUS.md) · [Architecture](docs/ARCHITECTURE.md) · [Parity testing](docs/PARITY.md) · [Benchmarks](docs/BENCHMARKS.md) · [Credits and license](NOTICE.md)
@@ -29,7 +29,7 @@ Things to do are in the menu bar item, and everything is set in one window. [Fea
 - **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, in the menu or the menu bar
 - **Clipboard**: removes trackers from copied links, pastes without formatting, and remembers copied text until you quit
 - **Screen**: copies text out of anything on screen, sets the brightness, and takes simple screenshots
-- **Sound**: switches devices, mutes the microphones, and can keep your best device selected
+- **Sound**: mixes app volumes, routes apps to outputs, switches devices, mutes the microphones, and can keep your best device selected
 - **Search panel**: finds apps, tools, layouts and settings from a few typed letters, even with a slip
 - **Text snippets**: type a short word and a longer text takes its place, with dates and the clipboard filled in
 - **Shelf**: a place to drop files, pictures, links and text on the way from one app to another
@@ -52,7 +52,7 @@ Everything is set in one window:
 |---|---|
 | ![Mouse wheel settings](docs/images/wheel.png) | ![Button settings](docs/images/pointer.png) |
 | ![Window and Dock settings](docs/images/windows.png) | ![Window layout shortcuts](docs/images/layouts.png) |
-| ![Text snippet settings](docs/images/snippets.png) | |
+| ![Text snippet settings](docs/images/snippets.png) | ![Per-app volume and output](docs/images/mixer.png) |
 
 Holding ⌘Q too briefly shows a reminder:
 

@@ -569,6 +569,7 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 mac.in_background(this, c"work:", mac.ns("copied|${a.copies}"))
             }
             "devices:" => mac.later(this, c"settle:", 0.25)
+            "mix:" => refresh_mix(mut a)
             "settle:" => settle(mut a, false)
             "place:" => settle(mut a, true)
             "resound:" => sync_sound(mut a)
@@ -622,6 +623,7 @@ fn event(mut a: App, name: str) needs { mac.Mac, Hooks } {
         "NSWorkspaceSessionDidBecomeActiveNotification" => { a.here = true }
         // At log out too, when nobody chose Quit.
         "NSApplicationWillTerminateNotification" => {
+            stop_mixer(mut a)
             save_notes(mut a)
             save_shelf(mut a)
             peek_end(mut a)
@@ -737,7 +739,7 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"drag:", c"pulse:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"mix:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"drag:", c"pulse:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
@@ -756,6 +758,8 @@ pub fn main() {
         b.awake.locked = mac.screen_locked()
         bluetooth_back()
         sync(mut b)
+        b.sound.mix.saved = core.mixer.read(core.settings.Store.text(MIX_PREFS) ?? "")
+        refresh_mix(mut b)
         resume(mut b)
         redraw(mut b)
         let print = mac.argument(1) == "--menus"

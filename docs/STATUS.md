@@ -3,7 +3,7 @@
 The target is parity with the 81 features in Vorssaint's feature catalog.
 
 **Done** means every part of the original feature is ported and tried in the running app. **0 of 81 are done.**
-**Working** means you can use it, with the gaps listed. **63 of 81 work.**
+**Working** means you can use it, with the gaps listed. **64 of 81 work.**
 **Basic** means it covers only a small part of the original: 2 more. The app is in English only. **Untried** marks what is written but hasn't been run for real.
 
 ## Windows and Dock
@@ -56,7 +56,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `mixer` | Not started |
+| `mixer` | Working. Per-app mute, 0–200% volume, saved levels and output selection in Sound. Tested with a quiet player on the default output. Stereo tap with linked peak limiting. No lookahead, direct multichannel path, AirPlay chooser or screen sharing rules. Untried with another output, device changes and permission denial |
 | `soundOutputSwitcher` | Working. Untried: the shortcut |
 | `audioPriority` | Working. Off until you turn it on (on in Vorssaint). The order can't be edited. Untried on a real device change |
 | `micMute` | Working. Mutes every input. No call app following |

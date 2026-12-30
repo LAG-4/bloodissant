@@ -157,6 +157,7 @@ fn fill_awake(a: App, m: mac.Obj) needs { mac.Mac } {
 }
 
 fn fill_sound(a: App, m: mac.Obj) needs { mac.Mac } {
+    mixer_menu(a, m)
     let t = a.target
     for (input, title) in [(false, "Output"), (true, "Input")] {
         mac.menu_note(m, title)

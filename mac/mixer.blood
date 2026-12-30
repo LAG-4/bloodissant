@@ -1,0 +1,65 @@
+/// Private per-process CoreAudio taps. Only the IOProc touches sample data.
+namespace mac
+
+pub fn mix_sources() -> Vec<core.mixer.Source> needs { Hal, Rt, Ev, Proc, Dl } {
+    let size: u32 = 0
+    let property = anywhere("prs#")
+    if Hal.size(SYSTEM, property, 0, 0, mut size) != 0 || size == 0 { return [] }
+    let ids: Vec<u32> = Vec.filled((size / 4).to_u64(), 0)
+    if Hal.words(SYSTEM, property, 0, 0, mut size, mut ids) != 0 { return [] }
+    let out: Vec<core.mixer.Source> = []
+    for i in 0..(size / 4).to_u64() {
+        let object = ids[i]
+        let pid = (word(object, anywhere("ppid")) ?? 0).to_i64()
+        if pid <= 0 || pid == own_pid() { continue }
+        let playing = (word(object, anywhere("piro")) ?? 0) != 0
+        let bundle = hal_text(object, "pbid")
+        let owner = if bundle == "" { pid } else { owner_of(pid, true) }
+        let app = app_of(if owner > 0 { owner } else { pid })
+        let name = text(Rt.o(app, Rt.sel(c"localizedName")))
+        if name == "" {
+            let info: Vec<u8> = Vec.filled(136, 0)
+            if Proc.info(pid.to_i32(), 3, 0, mut info, 136) == 136 { name = proc_name(info) }
+        }
+        let parent = text(Rt.o(app, Rt.sel(c"bundleIdentifier")))
+        let id = if parent == "" { bundle } else { parent }
+        out.push(core.mixer.Source { object, pid, id, name, playing })
+    }
+    out
+}
+
+pub struct Mix { pub tap: u32 = 0, device: u32 = 0, io: u64 = 0 }
+pub fn Mix.stop(m: Mix) needs { Hal } {
+    if m.io != 0 { Hal.mix_stop(m.io) }
+    if m.device != 0 { let _ = Hal.drop_device(m.device) }
+    if m.tap != 0 { let _ = Hal.drop_tap(m.tap) }
+}
+pub fn Mix.state(m: Mix) -> i32 needs { Hal } { if m.io == 0 { -1 } else { Hal.mix_state(m.io) } }
+pub fn Mix.change(m: Mix, percent: i64) needs { Hal } { Hal.mix_gain(m.io, core.mixer.gain(percent)) }
+
+fn properties(pairs: Vec<(str, Obj)>) -> Obj needs { Rt } {
+    let d = Rt.o(Rt.cls(c"NSMutableDictionary"), Rt.sel(c"dictionary"))
+    for (key, value) in pairs { Rt.v_oo(d, Rt.sel(c"setObject:forKey:"), value, ns(key)) }
+    d
+}
+pub fn mix_start(objects: Vec<u32>, output: str, percent: i64) -> Option<Mix> needs { Hal, Rt } {
+    if objects.is_empty() || output == "" { return .None }
+    let processes: Vec<Obj> = []
+    for id in objects { processes.push(boxed(id.to_i64())) }
+    let desc = Rt.o(Rt.o_o(alloc(Rt.cls(c"CATapDescription")), Rt.sel(c"initStereoMixdownOfProcesses:"), array(processes)), Rt.sel(c"autorelease"))
+    if !desc.ok() { return .None }
+    Rt.v_b(desc, Rt.sel(c"setPrivate:"), true)
+    Rt.v_i(desc, Rt.sel(c"setMuteBehavior:"), 2)
+    let m = Mix {}
+    if Hal.tap(desc, mut m.tap) != 0 || m.tap == 0 { return .None }
+    let uid = Rt.o(Rt.o(desc, Rt.sel(c"UUID")), Rt.sel(c"UUIDString"))
+    let route = properties([("name", ns("Bloodissant Mixer")), ("uid", ns(new_id())), ("private", boxed(1)),
+        ("master", ns(output)), ("subdevices", array([properties([("uid", ns(output))])])),
+        ("taps", array([properties([("uid", uid), ("drift", boxed(1))])])), ("tapautostart", boxed(1))])
+    if Hal.aggregate(route, mut m.device) == 0 && m.device != 0 {
+        m.io = Hal.mix_start(m.device, core.mixer.gain(percent))
+        if m.io != 0 { return .Some(m) }
+    }
+    m.stop()
+    .None
+}

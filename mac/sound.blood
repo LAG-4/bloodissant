@@ -5,6 +5,14 @@ namespace mac
 struct Address { selector: u32, scope: u32, element: u32 }
 
 pub extern service Hal {
+    fn tap(description: Obj, mut id: u32) -> i32 = "AudioHardwareCreateProcessTap";
+    fn drop_tap(id: u32) -> i32 = "AudioHardwareDestroyProcessTap";
+    fn aggregate(description: Obj, mut id: u32) -> i32 = "AudioHardwareCreateAggregateDevice";
+    fn drop_device(id: u32) -> i32 = "AudioHardwareDestroyAggregateDevice";
+    fn mix_start(device: u32, gain: f32) -> u64 = "bl_mix_start";
+    fn mix_gain(io: u64, gain: f32) -> () = "bl_mix_gain";
+    fn mix_state(io: u64) -> i32 = "bl_mix_state";
+    fn mix_stop(io: u64) -> () = "bl_mix_stop";
     fn size(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32) -> i32 = "AudioObjectGetPropertyDataSize";
     fn words(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32, @ptr mut out: [u32]) -> i32 = "AudioObjectGetPropertyData";
     fn object(object: u32, at: Address, qualifier_size: u32, qualifier: u64, mut size: u32, mut out: Obj) -> i32 = "AudioObjectGetPropertyData";
