@@ -92,6 +92,8 @@ linear struct App {
     cut: Vec<str> = []
     cut_count: i64 = 0
     moving: bool = false
+    /// Which cut this is, so that an older move that ends leaves it alone.
+    cut_turn: i64 = 0
     /// The click on the Dock being followed: what it will do, and whether the button is up.
     dock_turn: i64 = 0
     /// What quits apps without windows, while that is on.
@@ -235,17 +237,31 @@ fn stop_input(move w: Option<mac.Input>) needs { mac.Mac } {
     if move w is .Some(i) { mac.input_stop(move i) }
 }
 
+/// Registers one shortcut, or says who has it. macOS gives the same keys to an app only once.
+fn take_keys(mut a: App, mut mine: Vec<(core.shortcut.Shortcut, str)>, s: core.shortcut.Shortcut, id: u32, title: str) needs { mac.Mac } {
+    for (keys, who) in mine { if keys == s {
+        a.note = "${s.title()} is already used by “$who”"
+        return
+    } }
+    let k = mac.hotkey(s, id)
+    if !k.ok() {
+        a.note = "Another app already uses ${s.title()}"
+        return
+    }
+    a.keys.push(k)
+    mine.push((s, title.clone()))
+}
 /// Registers the shortcuts that are on. One that another app holds is mentioned in the menu.
 fn sync_keys(mut a: App) needs { mac.Mac } {
     for k in a.keys { mac.hotkey_drop(k) }
     a.keys = []
     let id: u32 = 0
+    let mine: Vec<(core.shortcut.Shortcut, str)> = []
     for h in core.shortcut.hotkeys() {
         // The history's shortcut starts on, but means nothing while the history is off.
         if core.settings.on(h.on) && (h.command != "history" || core.settings.on(HISTORY_ON)) && (h.command != "shelf" || shelf_on()) {
             let s = core.settings.hotkey(h)
-            let k = mac.hotkey(s, id)
-            if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+            take_keys(mut a, mut mine, s, id, h.title)
         }
         id += 1
     }
@@ -253,8 +269,7 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
         id = LAYOUT_KEYS
         for l in core.layout.actions() {
             if core.settings.layout_key(l) is .Some(s) {
-                let k = mac.hotkey(s, id)
-                if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+                take_keys(mut a, mut mine, s, id, l.title)
             }
             id += 1
         }
@@ -264,8 +279,7 @@ fn sync_keys(mut a: App) needs { mac.Mac } {
         id = DIAL_KEYS
         for w in a.dial.wheels {
             if core.shortcut.parse(w.shortcut) is .Some(s) {
-                let k = mac.hotkey(s, id)
-                if k.ok() { a.keys.push(k) } else { a.note = "Another app already uses ${s.title()}" }
+                take_keys(mut a, mut mine, s, id, w.title())
             }
             id += 1
         }
@@ -313,7 +327,7 @@ fn sync(mut a: App) needs { mac.Mac, Hooks } {
 /// The menu bar picture: a filled drop, a ringed one while the Mac is kept awake, a struck microphone while muted.
 fn redraw(mut a: App) needs { mac.Mac } {
     let symbol = if a.rec.active() { "stop.circle.fill" } else if core.settings.on("micMuteActive") { "mic.slash.fill" } else if a.awake.session.awake() { "drop.circle.fill" } else { "drop.fill" }
-    let words = bar_text(a.latest)
+    let words = bar_text(a.latest, mark_of(a))
     let now = "$symbol $words"
     if now == a.shown { return }
     a.shown = now
@@ -347,6 +361,13 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
         }
         if name == "bring:" {
             mac.bring_own(mac.unboxed(arg))
+            return
+        }
+        // A button doesn't end an edit by itself. What was typed counts before what the button does.
+        if name == "control:" { mac.end_edit(mac.pressed_in(arg)) }
+        // Closing a window doesn't end an edit either.
+        if name == "closing:" {
+            mac.end_edit(mac.notification_object(arg))
             return
         }
         // An open menu runs the event loop, which needs the state.
@@ -469,7 +490,8 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 act(mut a, command)
                 // Once the switch has finished moving.
                 if a.settings.shown() && !mac.is_typing(arg) { mac.later(this, c"refill:", 0.25) }
-                if a.tools.shown() && !mac.is_typing(arg) { mac.later(this, c"retool:", if command.starts_with("toggle") { 0.25 } else { 0.0 }) }
+                // After Return in one of Media's fields the page shows what was made of the number.
+                if a.tools.shown() && (!mac.is_typing(arg) || command.starts_with("reel|") && mac.on_return()) { mac.later(this, c"retool:", if command.starts_with("toggle") { 0.25 } else { 0.0 }) }
             }
             "textDidChange:" => {
                 let t = mac.notification_object(arg)
@@ -539,10 +561,10 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 fill_menu(a)
                 a.note = ""
             } else { fill_sub(mut a, arg) }
-            "ranks:" => a.ranks.refresh(a.ranked)
+            "ranks:" => a.ranks.refresh(a.ranked, mark_of(a))
             "menuWillOpen:" => if mac.menu_title(arg) == RANKS {
                 a.ranked = arg
-                a.ranks.refresh(arg)
+                a.ranks.refresh(arg, mark_of(a))
                 a.ranking.set(core.settings.monitor_seconds().to_f64(),0.1,a.target,c"ranks:")
             } else if mac.menu_title(arg) == SYSTEM {
                 a.open = arg
@@ -768,13 +790,14 @@ pub fn main() {
             return
         } }
         let methods: Vec<mac.Method> = []
-        for name in [c"ranks:", c"agendaAccess:", c"isleSwipe:", c"island:", c"isleHover:", c"takeTick:", c"takeOwn:", c"takeStarted:", c"takeFilter:", c"takeCancel:", c"takeStartResult:", c"takeFinished:", c"takeFailed:", c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"mix:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"drag:", c"pulse:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
+        for name in [c"ranks:", c"agendaAccess:", c"isleSwipe:", c"island:", c"isleHover:", c"takeTick:", c"takeOwn:", c"takeStarted:", c"takeFilter:", c"takeCancel:", c"takeStartResult:", c"takeFinished:", c"takeFailed:", c"control:", c"command:", c"refill:", c"retool:", c"clean:", c"news:", c"pictured:", c"renamed:", c"choose:", c"work:", c"done:", c"poll:", c"mice:", c"mouse:", c"keyboards:", c"keyboard:", c"event:", c"running:", c"awake:", c"jiggle:", c"meter:", c"clip:", c"devices:", c"mix:", c"settle:", c"place:", c"resound:", c"hotkey:", c"color:", c"show:", c"popup:", c"dock:", c"drag:", c"pulse:", c"notice:", c"hush:", c"confirmed:", c"side:", c"shut:", c"bring:", c"window:", c"windows:", c"activity:", c"mouseMoved:", c"mouseEntered:", c"mouseExited:", c"textDidChange:", c"controlTextDidChange:", c"pick:", c"pick-away:", c"closing:", c"outside:", c"camera:", c"glow:", c"dial:", c"launched:", c"mounted:", c"lent:", c"restore:", c"menuNeedsUpdate:", c"menuWillOpen:", c"menuDidClose:"] { methods.push(mac.Method { name, f: Hooks.message() }) }
         let t = mac.target(c"BLTarget", methods, Hooks.running(), id)
         mac.recorder_methods(t)
         mac.menu_delegate(menu, t)
         mac.edit_menu()
         for n in ["SessionDidResignActive", "SessionDidBecomeActive", "WillSleep", "DidWake", "ActiveSpaceDidChange"] { mac.on_workspace("NSWorkspace${n}Notification", t, c"event:") }
         for n in ["NSApplicationDidChangeScreenParametersNotification", "NSApplicationDidBecomeActiveNotification", "NSApplicationWillTerminateNotification"] { mac.on_app(n, t, c"event:") }
+        mac.on_app("NSWindowWillCloseNotification", t, c"closing:")
         for n in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] { mac.on_system(n, t, c"event:") }
         mac.on_system("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged", t, c"event:")
         for n in ["WillLaunch", "DidLaunch"] { mac.on_workspace("NSWorkspace${n}ApplicationNotification", t, c"launched:") }

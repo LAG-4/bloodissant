@@ -160,3 +160,36 @@ test "Spaces go back to how they were" {
     assert core.order.step(false, .Off, "absent", .None) == .Release { remove: true } && core.order.step(true, .On, "absent", .None) == .LetGo
     assert core.order.step(true, .Off, "on", .Some(false)) == .Restart
 }
+test "function keys and the keypad have names" {
+    assert core.shortcut.Shortcut { code: 96 }.title() == "F5"
+    assert core.shortcut.Shortcut { code: 111, option: true }.title() == "⌥F12"
+    assert core.shortcut.Shortcut { code: 82, option: true }.title() == "⌥0"
+}
+layer Lower: core.search.Folding { fn fold(s: str) -> str { std.text.lower(s) } }
+test "any blank parts a link's name from what follows" { provide { Lower } {
+    for gap in [" ", "\t", "\u{3000}", "\u{A0}"] { assert core.quick.rest("wiki${gap}blood  type", "Wiki") == .Some("blood type") }
+    assert core.quick.rest("wiki\u{3000}", "Wiki") == .None
+} }
+test "any blank parts the words of a file search" { assert core.files.query("foo\u{3000}bar") == core.files.query("foo bar") }
+test "copied words of any language aren't taken for links" {
+    for s in ["Pizză", "café au lait", "日本語", "httpă", "aaaa😀"] { assert !core.links.maybe(s) }
+    assert core.links.maybe("https://example.com/ă")
+}
+test "a feed may hold any letter anywhere" {
+    let feed = "<?xml version=\"1.0\"?><!DOCTYPE rss><rss><!-- a --><channel><title>R</title><item><title>2.0</title><enclosure url=\"https://x.org/a.zip\" sparkle:version=\"2.0\"/><b><![CDATA[x]]></b></item></channel></rss>"
+    let flat = "version: 2.0\npath: a.zip\nreleaseName: 'x'\nnotes: \"y\" # z\n"
+    for letter in ["é", "日", "😀"] {
+        for i in 0..feed.len() + 1 { let _ = core.feeds.releases("${feed[0..i]}$letter${feed[i..feed.len()]}", false) }
+        for i in 0..flat.len() + 1 { let _ = core.feeds.releases("${flat[0..i]}$letter${flat[i..flat.len()]}", true) }
+    }
+    let named = core.feeds.releases("version: 2.0\npath: a.zip\nreleaseName: Été\n", true)
+    assert named is .Some(_)
+}
+test "a pinned package can't be updated" {
+    let p = core.brew.Package { cask: false, name: "tool", title: "tool", here: "1.0" }
+    assert !p.can_update()
+    p.next = "2.0"
+    assert p.can_update()
+    p.pinned = true
+    assert !p.can_update()
+}

@@ -152,6 +152,8 @@ pub fn trim(from: f64, to: f64, length: f64) -> (f64, f64) {
     let b = if std.f64.is_finite(to) && to > 0.0 { to } else { length }
     (a, std.f64.max(a, std.f64.min(b, length)))
 }
+/// Why there is nothing between the two ends: the times leave nothing, or the film has no length.
+pub fn empty(length: f64) -> str { if std.f64.is_finite(length) && length > 0.0 { "times" } else { "kind" } }
 /// A film's length to a tenth of a second, or nothing when it has none.
 pub fn tenths(length: f64) -> Option<f64> {
     if !std.f64.is_finite(length) { return .None }

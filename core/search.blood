@@ -35,6 +35,22 @@ pub fn normal(s: str) -> str needs { Folding } {
     out
 }
 
+/// The words of a text, parted by blanks of any kind.
+pub fn words(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let w = ""
+    for c in s.chars() {
+        if !std.text.is_whitespace(c) {
+            w.push_char(c)
+            continue
+        }
+        if w != "" { out.push(w) }
+        w = ""
+    }
+    if w != "" { out.push(w) }
+    out
+}
+
 /// One row to look for. Both texts are already normal.
 pub struct Row { pub title: str, pub words: str = "", pub priority: i64 = 0, pub boost: i64 = 0 }
 

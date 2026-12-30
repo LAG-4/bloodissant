@@ -72,7 +72,7 @@ pub fn fields(text: str) -> Option<Map<str, str>> {
         } else {
             let c: Option<u64> = try v.find(" #")
             if c is .Some(i) { v = v[0..i].clone() }
-            if v != "" && "&*!{|>[".contains(v[0..1].clone()) { continue }
+            if v != "" && v.byte(0) < 128 && "&*!{|>[".contains(v[0..1].clone()) { continue }
         }
         out.insert(key, v)
     }
@@ -370,7 +370,7 @@ fn appcast(s: str) -> Option<Vec<Release>> {
             }
             continue
         }
-        let rest = s[r.at..std.num.min(r.at + 9, s.len())].clone()
+        let rest = s[r.at..s.floor_char_boundary(std.num.min(r.at + 9, s.len()))].clone()
         if rest.starts_with("<!--") {
             r.at += 4
             let _ = xml_past(s, mut r, "--")

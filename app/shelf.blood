@@ -84,6 +84,13 @@ fn tail(job: str, f: Vec<str>, n: u64) -> str {
 /// What the background finds out for a menu.
 @derive(std.Json)
 struct Choices { files: mac.Shelved, apps: Vec<mac.Opener> }
+/// Files to open, and the app to open them with. Its path may hold a bar.
+@derive(std.Json)
+struct Opening { with_app: str, items: str }
+fn do_job(a: App, command: str, f: Vec<str>) -> str {
+    let o = Opening { with_app: tail(command, f, 4), items: shelf_text(files_only(a.shelf.s.taken(f[3]))) }
+    "shelf|do|${f[2]}|${std.json.encode(o)}"
+}
 /// Runs on another thread, as anything that asks the disk can take its time.
 fn shelf_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
     match f[1] {
@@ -97,10 +104,12 @@ fn shelf_work(target: mac.Obj, job: str, f: Vec<str>) -> str needs { mac.Mac } {
         }
         // Opens or shows files, each only when it is surely the one on its tile.
         "do" => {
-            let files = mac.shelved_files(read_items(tail(job, f, 4)), true, false)
+            let read: Option<Opening> = try std.json.decode<Opening>(tail(job, f, 3))
+            let o = if read is .Some(o) { o } else { return "" }
+            let files = mac.shelved_files(read_items(o.items), true, false)
             let refs: Vec<mac.Obj> = []
             for l in files.living { if l.ref != 0 { refs.push(mac.from_ref(l.ref)) } }
-            if !refs.is_empty() { if f[2] == "reveal" { mac.reveal_refs(refs) } else { mac.open_refs(refs, f[3]) } }
+            if !refs.is_empty() { if f[2] == "reveal" { mac.reveal_refs(refs) } else { mac.open_refs(refs, o.with_app) } }
             "shelf|did|${std.json.encode(files)}"
         }
         // A double click. A file that may be a newer save of what was put here is asked about first.
@@ -704,16 +713,16 @@ fn open_tile_menu(mut a: App, id: str, items: Vec<core.shelf.Item>, found: mac.S
     for l in found.living { paths.push(l.path.clone()) }
     if !paths.is_empty() {
         mac.menu_line(m)
-        let _ = mac.menu_item(m, "Open", t, "shelf|do|open||$id", false)
+        let _ = mac.menu_item(m, "Open", t, "shelf|do|open|$id|", false)
         let with = mac.menu_item(m, "Open With", mac.NIL, "", false)
         if apps.is_empty() { mac.menu_enable(with, false) } else {
             let sub = mac.menu("Open With")
-            for o in apps { mac.menu_icon(mac.menu_item(sub, o.name, t, "shelf|do|open|${o.path}|$id", false), o.path, "") }
+            for o in apps { mac.menu_icon(mac.menu_item(sub, o.name, t, "shelf|do|open|$id|${o.path}", false), o.path, "") }
             mac.menu_sub(with, sub)
         }
         mac.menu_share(m, paths)
         mac.menu_line(m)
-        let _ = mac.menu_item(m, "Show in Finder", t, "shelf|do|reveal||$id", false)
+        let _ = mac.menu_item(m, "Show in Finder", t, "shelf|do|reveal|$id|", false)
     }
     a.shelf.busy = true
     mac.on_main(t, c"popup:", m)
@@ -881,7 +890,7 @@ fn shelf_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac, Hooks }
             a.shelf.busy = false
             touched(mut a)
         }
-        "do" => send(a, "shelf|do|$word|${f[3]}|${shelf_text(files_only(a.shelf.s.taken(f[4])))}")
+        "do" => send(a, do_job(a, command, f))
         // The question about a newer save was answered with yes.
         "newer" => if a.shelf.s.item(word) is .Some(i) { send(a, "shelf|open|yes|${shelf_text([i.clone()])}") }
         "share" => {

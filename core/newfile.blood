@@ -58,6 +58,14 @@ pub fn tidy(i: Item) -> Option<Item> {
     if o.suffix != "" && (!part(o.suffix) || o.suffix.starts_with(".") || o.suffix.ends_with(".")) || o.file().len() > 220 { return .None }
     .Some(o)
 }
+/// How many kinds of their own a person can have.
+pub const MOST_OWN: u64 = 32
+/// Whether there is room for one more.
+pub fn room(list: Vec<Item>) -> bool {
+    let own: u64 = 0
+    for i in list { if i.own() { own += 1 } }
+    own < MOST_OWN
+}
 /// What is stored, with any kind the store doesn't know about yet at the end.
 pub fn items(stored: str) -> Vec<Item> {
     let out: Vec<Item> = []
@@ -66,7 +74,7 @@ pub fn items(stored: str) -> Vec<Item> {
     let list: Vec<Item> = if stored == "" { [] } else { std.json.decode<Vec<Item>>(stored) ?? [] }
     for i in list {
         if tidy(i) is .Some(t) {
-            if seen.contains(t.id) || t.own() && own == 32 { continue }
+            if seen.contains(t.id) || t.own() && own == MOST_OWN { continue }
             if t.own() { own += 1 }
             seen.insert(t.id.clone(), true)
             out.push(t)
@@ -86,4 +94,9 @@ test "new files" {
     assert mine.len() == 10
     assert mine[0].file() == "Log.log"
     assert mine[0].on() && mine[0].own()
+    let many: Vec<Item> = []
+    for i in 0..31 { many.push(Item { id: "own$i", title: "Kind $i" }) }
+    assert room(items(write(many)))
+    many.push(Item { id: "last", title: "Last" })
+    assert !room(items(write(many)))
 }

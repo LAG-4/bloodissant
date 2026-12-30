@@ -1,0 +1,292 @@
+namespace app
+
+/// The app without any window.
+fn bare() -> App needs { mac.Mac } { App { menu: mac.NIL, item: mac.NIL, target: mac.NIL, input: .None, monitor: mac.monitor(), book: core.calc.book(), turn: new_turn(), marks: mac.number_marks() } }
+fn drop_bare(move a: App) needs { mac.Mac } {
+    let App { input, .. } = move a
+    stop_input(move input)
+}
+
+test "a copy made while the list of copies is open doesn't change what is chosen" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.history = ["first", "second", "third"]
+    a.picking = "clips"
+    a.offers = clips(a, "")
+    a.picked = 1
+    remember(mut a, "new", true)
+    let after_new = (a.offers[0].title.clone(), a.history[clip_at(a.offers[a.picked])].clone())
+    // One that was there already moves to the top.
+    remember(mut a, "third", true)
+    let after_old = (a.offers[0].title.clone(), a.history[clip_at(a.offers[a.picked])].clone())
+    remember(mut a, "second", true)
+    let itself = a.history[clip_at(a.offers[a.picked])].clone()
+    drop_bare(move a)
+    assert after_new == ("new", "second")
+    assert after_old == ("third", "second")
+    assert itself == "second"
+} }
+test "files found for a longer text don't stay under one letter" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.files = [mac.Offer { title: "report.pdf", section: "Files", command: "file|/x/report.pdf" }]
+    a.files_for = "report"
+    let there = false
+    for o in bar(mut a, "x") { if o.title == "report.pdf" { there = true } }
+    let sought = a.files_for.clone()
+    drop_bare(move a)
+    assert !there && sought == ""
+} }
+test "only the search that is on can fail" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 2
+    a.brew.seeking = true
+    a.brew.loading = true
+    let _ = brew_done(mut a, "brew|bad|1|Error: older search")
+    let older = a.brew.seeking && a.brew.problem == ""
+    let _ = brew_done(mut a, "brew|bad|list|Error: no list")
+    let list = a.brew.seeking && !a.brew.loading && a.brew.problem != ""
+    let _ = brew_done(mut a, "brew|bad|2|Error: this search")
+    let this = !a.brew.seeking
+    drop_bare(move a)
+    assert older
+    assert list
+    assert this
+} }
+test "an answer is gone on with only where it was worked out" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    let _ = answers(mut a, "2+2")
+    let had = a.again != ""
+    a.picking = "clips"
+    refresh_picker(mut a)
+    let left = a.again.clone()
+    drop_bare(move a)
+    assert had && left == ""
+} }
+test "a new file's name may have bars in it" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    let was = core.settings.Store.text(NEW_FILES)
+    let id = new_files()[0].id.clone()
+    new_file_command(mut a, "newfile|title|$id|A | B | C".split("|"))
+    let got = new_files()[0].title.clone()
+    if was is .Some(s) { mac.save_text(NEW_FILES, s) } else { mac.drop_key(NEW_FILES) }
+    drop_bare(move a)
+    assert got == "A | B | C"
+} }
+test "files with bars in their names stay whole on their way" { provide { mac.Mac, Hooks } {
+    let paths: Vec<str> = ["/x/Report | 2026.pdf", "/x/b \"c\".txt"]
+    assert unpacked(joined_from("move|0|${packed(paths)}".split("|"), 2)) == paths
+    let a = bare()
+    let _ = finder_done(mut a, "moved|0|0|0|${packed(paths)}")
+    let left = a.cut.clone()
+    drop_bare(move a)
+    assert left == paths
+} }
+test "an app with a bar in its name leaves the others alone" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    done(mut a, "apps|${packed(["Notes | Work", "/Applications/Notes | Work.app", "Safari", "/Applications/Safari.app"])}")
+    let paths: Vec<str> = []
+    for o in a.apps { paths.push(o.path.clone()) }
+    drop_bare(move a)
+    assert paths == ["/Applications/Notes | Work.app", "/Applications/Safari.app"]
+} }
+test "the calendar follows the date until a day is picked" { provide { mac.Mac, Hooks } {
+    mac.save_flag("notchCalendarEnabled", true)
+    mac.save_flag("notchCalendarCountdown", true)
+    let a = bare()
+    let _ = agenda_tick(mut a, 0.0)
+    let today = a.isle.agenda.selected
+    a.isle.agenda.selected = today - 86400.0
+    let _ = agenda_tick(mut a, 10.0)
+    let followed = a.isle.agenda.selected
+    a.isle.agenda.selected = today - 86400.0
+    a.isle.agenda.picked = true
+    let _ = agenda_tick(mut a, 20.0)
+    let stayed = a.isle.agenda.selected
+    mac.drop_key("notchCalendarEnabled")
+    mac.drop_key("notchCalendarCountdown")
+    drop_bare(move a)
+    assert followed == today
+    assert stayed == today - 86400.0
+} }
+test "another page or filter doesn't lose a wallpaper on its way" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.text("wallpaperFilter")
+    let a = bare()
+    a.walls.fresh = true
+    a.walls.busy = true
+    let turn = a.walls.turn
+    wall_command(mut a, "wall|page|1", "wall|page|1".split("|"))
+    wall_command(mut a, "wall|filter|own", "wall|filter|own".split("|"))
+    // It couldn't be fetched, which also ends the wait.
+    let _ = wall_done(mut a, "wall|fetched|$turn|")
+    let busy = a.walls.busy
+    wall_command(mut a, "wall|page|0", "wall|page|0".split("|"))
+    let next = a.walls.turn
+    drop_bare(move a)
+    if was is .Some(s) { mac.save_text("wallpaperFilter", s) } else { mac.drop_key("wallpaperFilter") }
+    assert !busy
+    assert next == turn + 1
+} }
+test "what was typed is not kept with what was used" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.text(USAGE)
+    mac.save_text(USAGE, "{\"quick|go|ID2|old words\":{\"count\":1,\"lastUsed\":1}}")
+    count_use("quick|go|ID1|my words")
+    count_use("open|https://example.com/path")
+    count_use("open|emoji")
+    let used = core.usage.read(core.settings.Store.text(USAGE) ?? "")
+    if was is .Some(s) { mac.save_text(USAGE, s) } else { mac.drop_key(USAGE) }
+    assert used.len() == 2
+    assert used.contains("quick|go|ID1|") && used.contains("open|emoji")
+} }
+fn row(name: str) -> mac.Offer { mac.Offer { title: name.clone(), command: "type|$name" } }
+test "a selected row stays selected when others come in late" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.picking = "emoji"
+    a.emoji = [row("a"), row("b")]
+    refresh_picker(mut a)
+    a.picked = 1
+    a.emoji = [row("c"), row("a"), row("b")]
+    late_offers(mut a)
+    let moved = a.picked
+    a.picked = 0
+    a.emoji = [row("d"), row("c")]
+    late_offers(mut a)
+    let top = a.picked
+    drop_bare(move a)
+    assert moved == 2
+    assert top == 0
+} }
+test "the same keys twice name the feature that has them" { provide { mac.Mac, Hooks } {
+    let s = core.shortcut.Shortcut { code: 105, control: true, option: true, shift: true, command: true }
+    let a = bare()
+    let mine: Vec<(core.shortcut.Shortcut, str)> = []
+    take_keys(mut a, mut mine, s, 1, "Pick a color")
+    take_keys(mut a, mut mine, s, 2, "Camera")
+    let note = a.note.clone()
+    let n = a.keys.len()
+    for k in a.keys { mac.hotkey_drop(k) }
+    drop_bare(move a)
+    assert n == 1
+    assert note == "${s.title()} is already used by “Pick a color”"
+} }
+test "stopping tells how many pictures were saved" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.reel.going = true
+    a.reel.files = ["/a.png", "/b.png", "/c.png"]
+    a.reel.done = [Kept { path: "/a.png", out: "/a.jpg", before: 2, after: 1, bad: "" }]
+    reel_command(mut a, "reel|stop", "reel|stop".split("|"))
+    let some = why_not(a.reel.bad)
+    let n = a.reel.done.len()
+    a.reel.going = true
+    a.reel.done = []
+    reel_command(mut a, "reel|stop", "reel|stop".split("|"))
+    let none = why_not(a.reel.bad)
+    drop_bare(move a)
+    assert some == "Stopped. 1 of 3 pictures were saved." && n == 1
+    assert none == "Stopped. Nothing was saved."
+} }
+test "readings use the mark this Mac writes" { provide { mac.Mac, Hooks } {
+    let r = mac.Reading { swap: 1288490189, disk_free: 1500000000, disk_total: 2500000000 }
+    let all = std.text.join(readings(r, ","), "\n")
+    assert all.contains("Swap  1,2 GB")
+    assert !all.contains("1.")
+} }
+test "a setting keeps the bars in its value" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.text(PLAYER)
+    let a = bare()
+    act(mut a, "set|$PLAYER|/Applications/Radio | Live.app")
+    let got = core.settings.Store.text(PLAYER)
+    if was is .Some(s) { mac.save_text(PLAYER, s) } else { mac.drop_key(PLAYER) }
+    drop_bare(move a)
+    assert got == .Some("/Applications/Radio | Live.app")
+} }
+test "a new search takes away what went wrong with the last one" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 1
+    let _ = brew_done(mut a, "brew|bad|1|Error: not a valid regex")
+    let had = a.brew.problem != ""
+    brew_search(mut a)
+    let gone = a.brew.problem == ""
+    // A list that couldn't be read is still missing.
+    let _ = brew_done(mut a, "brew|bad|list|Error: no list")
+    brew_search(mut a)
+    let list = a.brew.problem != ""
+    drop_bare(move a)
+    assert had && gone
+    assert list
+} }
+test "what a search found follows what is installed" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.brew.turn = 1
+    let seen: Vec<core.brew.Package> = [core.brew.Package { cask: false, name: "tool", title: "tool", count: 7, rank: 3 }]
+    let here: Vec<core.brew.Package> = [core.brew.Package { cask: false, name: "tool", title: "tool", here: "1.0" }]
+    let news: Vec<core.brew.Newer> = [core.brew.Newer { id: "formula:tool", next: "2.0", here: "1.0", pinned: false }]
+    let _ = brew_done(mut a, "brew|found|1|${std.json.encode(seen)}")
+    let _ = brew_done(mut a, "brew|listed|${std.json.encode(here)}")
+    let put = a.brew.found[0].clone()
+    let _ = brew_done(mut a, "brew|news|${std.json.encode(news)}")
+    let next = a.brew.found[0].next.clone()
+    let _ = brew_done(mut a, "brew|listed|[]")
+    let gone = a.brew.found[0].clone()
+    drop_bare(move a)
+    assert put.here == "1.0" && put.count == 7 && put.rank == 3
+    assert next == "2.0"
+    assert gone.here == "" && gone.next == "" && gone.count == 7
+} }
+test "looking at the last recording leaves the countdown alone" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    // Nothing is there, so nothing opens.
+    a.rec.last = "/nowhere/take.mov"
+    a.rec.pending = mac.ns("a chosen window")
+    act(mut a, "record|show")
+    let shown = a.rec.pending.ok()
+    act(mut a, "record|convert")
+    let converted = a.rec.pending.ok()
+    act(mut a, "record|toggle")
+    let left = a.rec.pending.ok()
+    drop_bare(move a)
+    assert shown && converted
+    assert !left
+} }
+test "an older move that ends leaves a newer cut alone" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.cut = ["/new.txt"]
+    a.cut_turn = 2
+    a.moving = true
+    let _ = finder_done(mut a, "moved|1|1|0|[\"/old.txt\"]")
+    let after_old = (a.cut.clone(), a.moving)
+    let _ = finder_done(mut a, "moved|2|0|0|[\"/new.txt\"]")
+    let after_new = (a.cut.clone(), a.moving)
+    drop_bare(move a)
+    assert after_old == (["/new.txt"], true)
+    assert after_new == (["/new.txt"], false)
+} }
+test "a sound output with a bar in its name for itself can be chosen" { provide { mac.Mac, Hooks } {
+    let was = core.settings.Store.list(OUTPUTS)
+    let a = bare()
+    mac.save_list(OUTPUTS, [])
+    act(mut a, "skip|$OUTPUTS|Desk | USB")
+    let on = core.settings.Store.list(OUTPUTS)
+    act(mut a, "skip|$OUTPUTS|Desk | USB")
+    let off = core.settings.Store.list(OUTPUTS)
+    if was.is_empty() { mac.drop_key(OUTPUTS) } else { mac.save_list(OUTPUTS, was) }
+    drop_bare(move a)
+    assert on == ["Desk | USB"]
+    assert off.is_empty()
+} }
+test "an app with a bar in its path can open what is on the shelf" { provide { mac.Mac, Hooks } {
+    let a = bare()
+    a.shelf.s.items = [core.shelf.Item { id: "00000000-0000-4000-8000-00000000000A", kind: .File, title: "a.txt", path: "/a | b.txt" }]
+    let command = "shelf|do|open|00000000-0000-4000-8000-00000000000A|/Applications/Notes | Work.app"
+    let job = do_job(a, command, command.split("|"))
+    let o: Option<Opening> = try std.json.decode<Opening>(tail(job, job.split("|"), 3))
+    drop_bare(move a)
+    let o = o ?? Opening { with_app: "", items: "" }
+    let items = read_items(o.items)
+    assert o.with_app == "/Applications/Notes | Work.app"
+    assert items.len() == 1 && items[0].path == "/a | b.txt"
+} }
+test "times that leave nothing of a film are named as such" {
+    let (from, to) = core.media.trim(4.0, 2.0, 6.0)
+    assert to <= from
+    assert why_not(core.media.empty(6.0)) == "There is nothing between From and To. To has to be the later one."
+    assert why_not(core.media.empty(0.0)) == "This tool can't read that"
+}

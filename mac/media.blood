@@ -330,7 +330,7 @@ fn tell_share(target: Obj, run: u64, share: f64, mut last: i64) needs { Rt } {
 }
 fn shrink_film(target: Obj, run: u64, q: Order, r: Reel, to: str) -> str needs { Rt, Win, Lab, Ev, Beside } {
     let (from, end) = core.media.trim(q.from, q.to, r.length)
-    if end <= from { return "kind" }
+    if end <= from { return core.media.empty(r.length) }
     if q.target > 0 {
         let scale = 1.0
         for pass in 0..3 {
@@ -451,7 +451,7 @@ fn encode(target: Obj, run: u64, r: Reel, from: f64, length: f64, plan: core.med
 }
 fn make_gif(target: Obj, run: u64, q: Order, r: Reel, to: str) -> str needs { Rt, Draw, Lab } {
     let (from, end) = core.media.trim(q.from, q.to, r.length)
-    if end <= from { return "kind" }
+    if end <= from { return core.media.empty(r.length) }
     let (wide, fps) = if q.target > 0 { core.media.first_gif(end - from, r.shown.w) } else { (q.most, core.media.rate(q.fps, 12.0, 30.0)) }
     for pass in 0..4 {
         let bad = write_gif(target, run, q, r, from, end, wide, fps, to)

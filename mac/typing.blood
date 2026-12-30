@@ -150,11 +150,14 @@ pub fn end_loan(a: Obj) needs { Rt } {
     let _ = Rt.i(b, Rt.sel(c"clearContents"))
     if count(items) > 0 { let _ = Rt.b_o(b, Rt.sel(c"writeObjects:"), items) }
 }
+/// Marks a copy of ours that is taken back soon.
+const LENT: str = "io.github.lag-4.bloodissant.lent"
 /// A copy that clipboard histories should not keep.
 fn copy_private(b: Obj, s: str) needs { Rt } {
     let _ = Rt.i(b, Rt.sel(c"clearContents"))
     let _ = write_text(b, ns(s), TEXT)
     let _ = write_text(b, ns(""), "org.nspasteboard.TransientType")
+    let _ = write_text(b, ns(""), LENT)
 }
 /// Puts the old items back, unless something was copied since.
 fn give_clipboard_back(b: Obj, ours: i64, old: Vec<Obj>) needs { Rt } {
@@ -176,6 +179,11 @@ pub fn play_alert(name: str) needs { Rt, Typist } {
 }
 /// Puts a snippet into the app in front, typed when it is one line and pasted when it isn't.
 pub fn insert_text(s: str, code: i64) needs { Rt, Ax, Ev, Typist } {
+    // Another snippet may still have the clipboard on loan. What was there before comes back within half a second.
+    for _ in 0..40 {
+        if !kinds(clipboard()).contains(LENT) { break }
+        let _ = Ev.usleep(25000)
+    }
     let words = provide { Calendar } { core.snippets.fill(s, if core.snippets.wants_clipboard(s) { board_text(clipboard()) } else { "" }) }
     // The panel it was chosen in has to give the keyboard back first.
     let _ = Ev.usleep(80000)

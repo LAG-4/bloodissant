@@ -52,6 +52,12 @@ fn record_command(mut a: App, op: str) needs { mac.Mac } {
         return
     }
     if op == "desktop" { mac.drop_key("recorderSaveFolder"); return }
+    // The last recording can be looked at while the next one is counting down.
+    if op == "show" { if mac.is_file(a.rec.last) { mac.reveal(a.rec.last) }; return }
+    if op == "convert" {
+        if mac.is_file(a.rec.last) && drop_reels(mut a, [a.rec.last.clone()]) { a.tool = room_of(REELS); open_tools(mut a) }
+        return
+    }
     if a.rec.pending.ok() {
         a.rec.pending = mac.NIL
         mac.pick_capture(a.target, false)
@@ -61,11 +67,6 @@ fn record_command(mut a: App, op: str) needs { mac.Mac } {
     if op == "trial" {
         if mac.argument(1) != "--settings" || a.rec.active() || a.rec.picking { return }
         mac.own_content(a.target)
-        return
-    }
-    if op == "show" { if mac.is_file(a.rec.last) { mac.reveal(a.rec.last) }; return }
-    if op == "convert" {
-        if mac.is_file(a.rec.last) && drop_reels(mut a, [a.rec.last.clone()]) { a.tool = room_of(REELS); open_tools(mut a) }
         return
     }
     if a.rec.active() { stop_take(mut a); return }

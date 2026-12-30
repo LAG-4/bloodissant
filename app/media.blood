@@ -261,10 +261,14 @@ fn reel_pictured(mut a: App, list: mac.Obj) needs { mac.Mac } {
 fn reel_command(mut a: App, command: str, f: Vec<str>) needs { mac.Mac } {
     let rest = if f.len() > 2 { command[6 + f[1].len()..command.len()].clone() } else { "" }
     match f[1] {
-        "stop" => {
+        "stop" => if a.reel.going {
             stop_reel(mut a)
-            a.reel.bad = "stopped"
-            a.reel.done = []
+            a.reel.took = mac.now_seconds() - a.reel.began
+            // Of several pictures, those that were ready are in place already.
+            let good: u64 = 0
+            for k in a.reel.done { if k.bad == "" { good += 1 } }
+            a.reel.bad = if good == 0 { "stopped" } else { "stopped|$good|${a.reel.files.len()}" }
+            if good == 0 { a.reel.done = [] }
         }
         "show" => {
             let all: Vec<str> = []
@@ -355,6 +359,7 @@ fn why_not(bad: str) -> str {
     if bad.starts_with("!") { return bad[1..bad.len()].clone() }
     match bad.split("|")[0] {
         "kind" => "This tool can't read that"
+        "times" => "There is nothing between From and To. To has to be the later one."
         "film" => "There is no video in this file"
         "large" => "That picture is too large to convert"
         "logo" => "The logo isn't there any more"
@@ -362,7 +367,7 @@ fn why_not(bad: str) -> str {
         "small" => "It doesn't fit in so few megabytes. Allow more, or trim it."
         "long" => "At this rate a GIF holds ${bad.split("|")[1]} seconds. Trim it, or use fewer frames."
         "place" => "It couldn't be saved there"
-        "stopped" => "Stopped. Nothing was saved."
+        "stopped" => if bad == "stopped" { "Stopped. Nothing was saved." } else { "Stopped. ${bad.split("|")[1]} of ${bad.split("|")[2]} pictures were saved." }
         _ => bad.clone()
     }
 }
@@ -383,7 +388,7 @@ fn fill_result(mut p: mac.Page, a: App) needs { mac.Mac } {
     let r = a.reel
     let t = a.target
     if r.bad != "" {
-        p.item([mac.view_of(mac.tile(if r.bad == "stopped" { "xmark" } else { "exclamationmark" }, if r.bad == "stopped" { "gray" } else { "orange" }, 26.0), 26.0)], why_not(r.bad), "", [], 0.0)
+        p.item([mac.view_of(mac.tile(if r.bad.starts_with("stopped") { "xmark" } else { "exclamationmark" }, if r.bad.starts_with("stopped") { "gray" } else { "orange" }, 26.0), 26.0)], why_not(r.bad), "", [], 0.0)
         p.end()
     }
     if r.done.is_empty() || r.going { return }

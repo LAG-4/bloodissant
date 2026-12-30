@@ -27,6 +27,8 @@ struct Brews {
     more: u64 = 1
     job: Option<BrewJob> = .None
     problem: str = ""
+    /// The problem came from a search, so the next one takes it away.
+    unfound: bool = false
     /// A tap Homebrew won't load before it is trusted, and what to do again afterwards.
     tap: str = ""
     again: str = ""
@@ -83,7 +85,7 @@ fn fill_brew(mut p: mac.Page, mut a: App) -> (str, Vec<(mac.Obj, f64, f64)>) nee
     let typed = std.text.lower(std.text.trim(b.typed))
     for i in 0..b.all.len() {
         let k = b.all[i]
-        if k.next != "" && !k.pinned { news += 1 }
+        if k.can_update() { news += 1 }
         if k.cask { apps += 1 }
         if b.only == "apps" && !k.cask || b.only == "tools" && k.cask { continue }
         if typed == "" || b.sought != "" || std.text.lower(k.title).contains(typed) || std.text.lower(k.name).contains(typed) || std.text.lower(k.about).contains(typed) { shown.push(i) }
@@ -110,10 +112,10 @@ fn fill_package(mut p: mac.Page, t: mac.Obj, b: Brews, k: core.brew.Package, und
     let open = b.open.contains(id)
     let turn: Vec<(mac.Obj, f64, f64)> = []
     let late: u64 = 0
-    for d in under { if b.all[d].next != "" { late += 1 } }
+    for d in under { if b.all[d].can_update() { late += 1 } }
     if late > 0 && k.next == "" { turn.push(mac.status("$late inside", "orange")) }
     if k.count > 0 { turn.push(mac.status(core.brew.short_count(k.count), "dim")) }
-    if k.next != "" && !b.busy() { turn.push(mac.button(t, "brew|do|upgrade|${if k.cask { "1" } else { "0" }}|${k.name}", "Update")) }
+    if k.can_update() && !b.busy() { turn.push(mac.button(t, "brew|do|upgrade|${if k.cask { "1" } else { "0" }}|${k.name}", "Update")) }
     if !under.is_empty() { turn.push(mac.sign(t, "brew|fold|$id", if open { "chevron.down" } else { "chevron.right" }, if open { "Tuck away" } else { "Show the ${under.len()} it brought along" })) }
     let version = if k.next != "" { "${k.here} → ${k.next}" } else if k.here != "" { k.here.clone() } else { k.newest.clone() }
     let detail = if version == "" { k.about.clone() } else if k.about == "" { version } else { "$version  ·  ${k.about}" }
@@ -219,6 +221,10 @@ fn brew_search(mut a: App) needs { mac.Mac } {
     a.brew.more = 1
     a.brew.sought = q.clone()
     a.brew.seeking = q != ""
+    if a.brew.unfound {
+        a.brew.problem = ""
+        a.brew.unfound = false
+    }
     if q != "" { send(a, "brew|search|${a.brew.turn}|$q") }
 }
 
@@ -278,23 +284,19 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
         "listed" => {
             let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(rest)
             a.brew.all = read ?? []
+            core.brew.match_up(mut a.brew.found, a.brew.all)
             a.brew.loading = false
         }
         "news" => {
             let read: Option<Vec<core.brew.Newer>> = try std.json.decode<Vec<core.brew.Newer>>(rest)
             core.brew.mark(mut a.brew.all, read ?? [])
+            core.brew.match_up(mut a.brew.found, a.brew.all)
             a.brew.checking = false
         }
         "found" => if number(first).to_u64() == a.brew.turn {
             let read: Option<Vec<core.brew.Package>> = try std.json.decode<Vec<core.brew.Package>>(after)
             let l = read ?? []
-            // What is here already says more about itself.
-            for i in 0..l.len() { for k in a.brew.all { if k.name == l[i].name && k.cask == l[i].cask {
-                let q = k.clone()
-                q.count = l[i].count
-                q.rank = l[i].rank
-                l[i] = q
-            } } }
+            core.brew.match_up(mut l, a.brew.all)
             a.brew.found = l
             a.brew.seeking = false
         }
@@ -308,14 +310,19 @@ fn brew_done(mut a: App, result: str) -> bool needs { mac.Mac } {
                 a.brew.found[i] = k
             } } }
         }
-        "bad" => {
-            a.brew.loading = false
-            a.brew.checking = false
-            a.brew.seeking = false
+        // An older search that failed says nothing about the one that is on.
+        "bad" => if first == "list" || number(first).to_u64() == a.brew.turn {
+            if first == "list" {
+                a.brew.loading = false
+                a.brew.checking = false
+            } else { a.brew.seeking = false }
             if core.brew.tap_named(after) is .Some(t) {
                 a.brew.tap = t.clone()
                 a.brew.again = "brew|refresh"
-            } else { a.brew.problem = if std.text.trim(after) == "" { "It took too long." } else { core.brew.problem(after) } }
+            } else {
+                a.brew.problem = if std.text.trim(after) == "" { "It took too long." } else { core.brew.problem(after) }
+                a.brew.unfound = first != "list"
+            }
         }
         "trusted" => {
             let again = std.mem.replace(mut a.brew.again, "")
