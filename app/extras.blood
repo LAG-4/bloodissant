@@ -110,6 +110,10 @@ fn new_file_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
             return
         }
         "add" => {
+            if !core.newfile.room(list) {
+                say(mut a, "There is room for ${core.newfile.MOST_OWN} kinds of your own")
+                return
+            }
             id = mac.new_id()
             a.editing = id.clone()
             list.insert(0, core.newfile.Item { id: id.clone(), title: "New kind", suffix: "txt" }) ?? ()
