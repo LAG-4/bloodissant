@@ -164,7 +164,7 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "scan" | "shot" => send(a, command)
         "layout" => arrange(mut a, f[1])
         "color" => mac.pick_color(a.target, c"color:")
-        "open" => match f[1] { "clips" | "snippets" | "tools" | "bar" | "emoji" => open_picker(mut a, f[1]), _ => mac.open_url(f[1]) }
+        "open" => match f[1] { "clips" | "snippets" | "tools" | "bar" | "emoji" => open_picker(mut a, f[1]), _ => mac.open_url(joined_from(f, 1)) }
         "copy" => mac.copy_text(f[1])
         "dark" => if mac.dark() is .Some(d) { mac.set_dark(!d) }
         "lock" => mac.lock_screen()

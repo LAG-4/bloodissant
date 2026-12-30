@@ -236,7 +236,9 @@ pub fn typed_address(s: str) -> Option<str> needs { Rt } {
     let scheme = std.text.lower(text(Rt.o(Rt.o(at(hits, 0), Rt.sel(c"URL")), Rt.sel(c"scheme"))))
     if r.at != 0 || r.len != len || (scheme != "http" && scheme != "https") { return .None }
     let small = std.text.lower(t)
-    .Some(if small.starts_with("http://") || small.starts_with("https://") { t } else { "https://$t" })
+    // A bar isn't allowed in an address as it is.
+    let whole = std.text.replace(t, "|", "%7C")
+    .Some(if small.starts_with("http://") || small.starts_with("https://") { whole } else { "https://$whole" })
 }
 
 /// Unicode's own name for a character, such as `grinning face`.
@@ -350,3 +352,4 @@ pub fn open_place(path: str) -> bool needs { Rt } { open_file(text(Rt.o(ns(std.t
 test "cities in India have a time" { provide { Mac } {
     for s in ["time in mumbai", "time in new delhi", "time in kolkata", "time in calcutta", "time in tokyo"] { assert answer_date(core.when.ask(s)).is_some() }
 } }
+test "a typed address keeps what comes after a bar" { provide { Mac } { assert typed_address("example.com/a|b") == .Some("https://example.com/a%7Cb") } }
