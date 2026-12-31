@@ -160,3 +160,17 @@ test "Spaces go back to how they were" {
     assert core.order.step(false, .Off, "absent", .None) == .Release { remove: true } && core.order.step(true, .On, "absent", .None) == .LetGo
     assert core.order.step(true, .Off, "on", .Some(false)) == .Restart
 }
+
+test "deleting a word forgets the trigger that was begun" {
+    let all: Vec<core.snippets.Snippet> = [core.snippets.Snippet { id: "a", name: "", trigger: "btw", replacement: "by the way", expansion: "immediate", enabled: true }]
+    let t = core.snippets.Typed {}
+    for c in ["b", "x"] { assert t.key(1, 0, 0, c, all) is .Pass }
+    // Option-Delete takes both letters.
+    assert t.key(1, 51, 0x80000, "\u{7F}", all) is .Pass
+    for c in ["t", "w"] { assert t.key(1, 0, 0, c, all) is .Pass }
+    // Delete alone takes one, and the trigger still works.
+    for c in ["b", "x"] { assert t.key(1, 0, 0, c, all) is .Pass }
+    assert t.key(1, 51, 0, "\u{7F}", all) is .Pass
+    assert t.key(1, 0, 0, "t", all) is .Pass
+    assert t.key(1, 0, 0, "w", all) is .Expand { .. }
+}
