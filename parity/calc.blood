@@ -3,7 +3,7 @@ namespace parity
 /// Labels the port writes in a clearer way, put back to macOS's.
 fn as_macos(shown: str) -> str {
     let s = shown.clone()
-    for p in [(" metric cups", " metric cup"), (" US cups", " US cup"), (" cups", " c"), (" bytes", " byte"), (" bits", " bit"), (" Pa", " N/m²"), (" ct", " CD"), (" kΩ", " kohm"), (" mΩ", " mohm"), (" Ah", " ah")] { if s.ends_with(p.0) { s = "${s[0..s.len() - p.0.len()]}${p.1}" } }
+    for p in [(" kbit", " kb"), (" metric cups", " metric cup"), (" US cups", " US cup"), (" cups", " c"), (" bytes", " byte"), (" bits", " bit"), (" Pa", " N/m²"), (" ct", " CD"), (" kΩ", " kohm"), (" mΩ", " mohm"), (" Ah", " ah")] { if s.ends_with(p.0) { s = "${s[0..s.len() - p.0.len()]}${p.1}" } }
     if s.ends_with(" cup") && !s.ends_with("metric cup") && !s.ends_with("US cup") { s = "${s[0..s.len() - 3]}c" }
     if s.ends_with("°") && s.len() > 2 && std.text.is_ascii_digit(s.byte(s.len() - 3)) { s = "${s[0..s.len() - 2]} deg" }
     s

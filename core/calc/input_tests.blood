@@ -10,3 +10,9 @@ test "calculator reads its own Indian digit grouping" { provide { Lower } {
     assert a.shown == "12,34,567"
     assert (evaluate(b, "${a.shown}+1", m) ?? Result { shown: "" }).shown == "12,34,568"
 } }
+test "calculator copied kilobits keep their value" { provide { Lower } {
+    let b = book()
+    let m = Marks {}
+    let a = evaluate(b, "1000 bits to kbit", m) ?? Result { shown: "" }
+    assert (evaluate(b, "${a.shown} to bits", m) ?? Result { shown: "" }).shown == "1,000 bits"
+} }

@@ -191,7 +191,7 @@ mib|68719476736|8388608|0|MiB| MiB|mib,mebibyte,mebibytes|
 gib|68719476736|8589934592|0|GiB| GiB|gib,gibibyte,gibibytes|
 tib|68719476736|8796093022208|0|TiB| TiB|tib,tebibyte,tebibytes|
 bit|68719476736|1|0|bit| bit~|bit,bits|
-kbit|68719476736|1000|0|kb| kb|kbit,kilobit,kilobits|Kb
+kbit|68719476736|1000|0|kb| kbit|kbit,kilobit,kilobits|Kb
 mbit|68719476736|1000000|0|Mb| Mb|mbit,megabit,megabits|Mb
 gbit|68719476736|1000000000|0|Gb| Gb|gbit,gigabit,gigabits|Gb
 tbit|68719476736|1000000000000|0|Tb| Tb|tbit,terabit,terabits|Tb
