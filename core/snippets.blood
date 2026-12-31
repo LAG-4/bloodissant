@@ -95,7 +95,8 @@ pub fn Typed.key(mut t: Typed, pid: i64, code: i64, flags: u64, text: str, list:
     }
     match code {
         51 => {
-            t.buffer = drop_last(t.buffer, 1)
+            // With Option it takes a whole word, and how much that is depends on the app.
+            t.buffer = if flags & 0x80000 != 0 { "" } else { drop_last(t.buffer, 1) }
             return .Pass
         }
         // Arrows, Escape, Home, End, the page keys and forward delete.
