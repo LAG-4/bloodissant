@@ -66,11 +66,11 @@ fn hundredth(s: str) -> Option<f64> {
     if !s.ends_with("%") { return .None }
     if within(s[0..s.len() - 1], 0.0, 100.0) is .Some(v) { .Some(v / 100.0) } else { .None }
 }
-fn words(s: str) -> Vec<str> {
+fn words(s: str, components: bool) -> Vec<str> {
     let out: Vec<str> = []
     let w = ""
     for c in s.chars() {
-        if c == ',' || c == '/' || std.text.is_whitespace(c) {
+        if (components && (c == ',' || c == '/')) || std.text.is_whitespace(c) {
             if w != "" { out.push(w) }
             w = ""
         } else { w.push_char(c) }
@@ -109,7 +109,7 @@ pub fn parse(typed: str) -> Option<Color> {
     }
     let rgb = inside(s, "rgba") ?? inside(s, "rgb") ?? ""
     let hsl = inside(s, "hsla") ?? inside(s, "hsl") ?? ""
-    let w = words(if rgb != "" { rgb } else { hsl })
+    let w = words(if rgb != "" { rgb } else { hsl }, true)
     if w.len() < 3 || w.len() > 4 { return .None }
     let a = if w.len() == 4 { hundredth(w[3]) ?? within(w[3], 0.0, 1.0) ?? -1.0 } else { 1.0 }
     if a < 0.0 { return .None }
@@ -137,8 +137,7 @@ pub fn parse(typed: str) -> Option<Color> {
 }
 /// `#ff8800 to hsl`
 pub fn convert(typed: str) -> Option<(Color, str)> {
-    let w: Vec<str> = []
-    for x in typed.split(" ") { if std.text.trim(x) != "" { w.push(std.text.trim(x).clone()) } }
+    let w = words(typed, false)
     let n = w.len()
     if n < 3 || typed.len() > 112 || !core.calc.asks(std.text.lower(w[n - 2])) { return .None }
     let to = std.text.lower(w[n - 1])
@@ -150,4 +149,9 @@ pub fn convert(typed: str) -> Option<(Color, str)> {
         first.push(w[i])
     }
     if parse(first) is .Some(c) { .Some((c, write(c, format, false, to == "rgba" || to == "hsla"))) } else { .None }
+}
+test "color conversion accepts full width and nonbreaking spaces" {
+    for space in [" ", "\u{3000}", "\u{A0}"] {
+        assert convert("#f00${space}to${space}rgb") is .Some(r) && r.1 == "rgb(255, 0, 0)"
+    }
 }
