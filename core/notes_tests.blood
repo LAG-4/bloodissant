@@ -25,3 +25,11 @@ test "damaged notes are refused, and old ones are emptied" {
     n.expire("day", 1001.0 + 86400.0)
     assert(n.text() == "")
 }
+test "scratchpad numbering skips blank lines in Windows text" {
+    for gap in ["\r\n", "\n", "\r", "\u{2028}", "\u{2029}", "\u{85}"] {
+        let s = "one${gap}${gap}two$gap"
+        let edit = mark("numbered", s, 0, units(s).len())
+        assert edit.with == "1. one${gap}${gap}2. two$gap"
+        assert mark("numbered", edit.with, edit.sel_at, edit.sel_len).with == s
+    }
+}

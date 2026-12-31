@@ -185,19 +185,17 @@ fn number_mark(t: Vec<u16>, a: u64, b: u64) -> u64 {
 fn lead(what: str, t: Vec<u16>, at: u64, len: u64) -> Edit {
     let steps: Vec<str> = match what { "heading" => ["# ", "## ", "### "], "bullet" => ["- "], "numbered" => ["1. "], "quote" => ["> "], _ => [] }
     if steps.is_empty() { return stays(t, at, at + len, at, len) }
-    let (from, _, end) = lines(t, at, len)
-    let stop = if end > from && unit(t, end - 1) == 10 && !(end - from > 1 && unit(t, end - 2) == 13) { end - 1 } else { end }
+    let (from, stop, end) = lines(t, at, len)
     // Each line's start, where its indent ends, and its end.
     let rows: Vec<(u64, u64, u64)> = []
     let i = from
     loop {
-        let e = i
-        while e < stop && unit(t, e) != 10 { e += 1 }
+        let (e, next_line) = line_to(t, i)
         let words = i
         while words < e && gap(unit(t, words)) { words += 1 }
         rows.push((i, words, e))
         if e >= stop { break }
-        i = e + 1
+        i = next_line
     }
     let next = steps[0].clone()
     for k in 0..steps.len() {
@@ -218,7 +216,7 @@ fn lead(what: str, t: Vec<u16>, at: u64, len: u64) -> Edit {
     let first_change: i64 = 0
     for k in 0..rows.len() {
         let (a, words, e) = rows[k]
-        if k > 0 { out.push("\n") }
+        if k > 0 { out.push(part(t, rows[k - 1].2, a)) }
         let was = out.len()
         out.push(part(t, a, words))
         if words == e && rows.len() > 1 { continue }
@@ -229,7 +227,7 @@ fn lead(what: str, t: Vec<u16>, at: u64, len: u64) -> Edit {
         out.push(part(t, body, e))
         if k == 0 { first_change = units(out[was..out.len()]).len().to_i64() - (e - a).to_i64() }
     }
-    if stop < end { out.push("\n") }
+    if stop < end { out.push(part(t, stop, end)) }
     let change = units(out).len().to_i64() - (end - from).to_i64()
     let sel = std.num.max(from.to_i64(), at.to_i64() + first_change)
     let last = std.num.max(sel, (at + len).to_i64() + change)
