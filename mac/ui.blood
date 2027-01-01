@@ -417,6 +417,7 @@ fn fill(scroll: Obj, p: Page, keep: bool) needs { Rt, Draw, Win } {
 pub fn Settings.fill(s: Settings, move p: Page, keep: bool) needs { Rt, Draw, Win } {
     p.end()
     fill(s.main, p, keep)
+    if !keep { reveal_page(p.view) }
 }
 const FOOT: f64 = 56.0
 /// A strip under the page for its main button, which stays in view while the page scrolls. No controls takes it away.
