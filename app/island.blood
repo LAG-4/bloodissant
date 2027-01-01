@@ -135,6 +135,8 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
     if !island_enabled(a) { return }
     let now = mac.elapsed_clock()
     let mode = timer_mode()
+    let was_open = a.isle.open
+    let previous = a.isle.section.clone()
     match f[1] {
         "roll" => if mac.argument(1) == "--settings" { a.isle.panel.roll(number(f[2]),number(f[3])); return }
         "touch" => if mac.argument(1) == "--settings" {
@@ -179,13 +181,14 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
         _ => {}
     }
     if f[1] == "today" || f[1] == "prev" || f[1] == "next" || f[1] == "date" { a.isle.reload = 0.0 }
+    if (was_open != a.isle.open || previous != a.isle.section) && core.settings.on("notchHapticFeedback") { a.isle.panel.feedback() }
     island_tick(mut a,true)
 }
 fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
     let t = a.target
     add_row(mut p,a,core.settings.Toggle { key: "notchEnabled", title: "Show Dynamic Island" })
     if !core.settings.on("notchEnabled") { p.note("Open a compact player and timer from the centre of the menu bar."); return }
-    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchGesturesEnabled","Swipe to open, switch and close"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer"),("notchCalendarEnabled","Calendar"),(AGENTS,"AI usage limits")] {
+    for (key,title) in [("notchHoverExpands","Expand on hover"),("notchGesturesEnabled","Swipe to open, switch and close"),("notchHapticFeedback","Haptic feedback"),("notchLiquidGlassEnabled","Liquid Glass"),("notchTimerEnabled","Timer"),("notchCalendarEnabled","Calendar"),(AGENTS,"AI usage limits")] {
         add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() })
     }
     let links: Vec<(mac.Obj,f64,f64)> = [mac.button(t,"isle|music","Now playing")]

@@ -303,3 +303,10 @@ pub fn Island.roll(b: Island, x: i64, y: i64) needs { Rt, Ev } {
         Ev.release(e)
     }
 }
+
+pub fn Island.feedback(b: Island) needs { Rt } {
+    if !b.window.ok() || !Rt.b(b.window,Rt.sel(c"isVisible")) { return }
+    let performer = Rt.o(Rt.cls(c"NSHapticFeedbackManager"),Rt.sel(c"defaultPerformer"))
+    // NSHapticFeedbackPatternAlignment, NSHapticFeedbackPerformanceTimeDefault.
+    if performer.ok() { Rt.v_ii(performer,Rt.sel(c"performFeedbackPattern:performanceTime:"),1,0) }
+}
