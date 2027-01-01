@@ -1,0 +1,18 @@
+namespace core.calc
+
+layer Lower: core.search.Folding { fn fold(s: str) -> str { std.text.lower(s) } }
+test "calculator reads its own Indian digit grouping" { provide { Lower } {
+    let b = book()
+    let m = Marks { rest: 2 }
+    let a = evaluate(b, "1234566+1", m) ?? Result { shown: "" }
+    assert (evaluate(b, "1,234,567+1", m) ?? Result { shown: "" }).shown == "12,34,568"
+    assert evaluate(b, "12,34,567+1", Marks {}).is_none()
+    assert a.shown == "12,34,567"
+    assert (evaluate(b, "${a.shown}+1", m) ?? Result { shown: "" }).shown == "12,34,568"
+} }
+test "calculator copied kilobits keep their value" { provide { Lower } {
+    let b = book()
+    let m = Marks {}
+    let a = evaluate(b, "1000 bits to kbit", m) ?? Result { shown: "" }
+    assert (evaluate(b, "${a.shown} to bits", m) ?? Result { shown: "" }).shown == "1,000 bits"
+} }

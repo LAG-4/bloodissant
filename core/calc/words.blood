@@ -12,11 +12,11 @@ namespace core.calc
 /// How numbers are written: 1,234.5 or 1.234,5 or 1 234,5.
 /// `rest` is the size of every group but the last: 12,34,567 in India. Numbers under `least` digits aren't grouped in Spain.
 @derive(Copy) pub struct Marks { pub decimal: u32 = '.', pub grouping: u32 = ',', pub rest: u64 = 3, pub least: u64 = 4 }
-@derive(Copy) struct Style { decimal: u32, other: u32, only: u32 }
+@derive(Copy) struct Style { decimal: u32, other: u32, only: u32, rest: u64 }
 fn style(m: Marks) -> Style {
     let mark = m.grouping == '.' || m.grouping == ','
-    if mark && m.grouping != m.decimal { return Style { decimal: m.decimal, other: m.grouping, only: 0 } }
-    Style { decimal: m.decimal, other: if m.decimal == ',' { '.' } else { ',' }, only: if m.grouping == m.decimal { 0 } else { m.grouping } }
+    if mark && m.grouping != m.decimal { return Style { rest: m.rest, decimal: m.decimal, other: m.grouping, only: 0 } }
+    Style { rest: m.rest, decimal: m.decimal, other: if m.decimal == ',' { '.' } else { ',' }, only: if m.grouping == m.decimal { 0 } else { m.grouping } }
 }
 fn is_digit(c: std.text.Char) -> bool { if c < 0x80 { c >= '0' && c <= '9' } else { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) } }
 fn is_letter(c: std.text.Char) -> bool { std.text.is_alphabetic(c) }
@@ -119,13 +119,16 @@ fn splits_calls(r: Reader, p: u64) -> bool {
     f != Fun.Log && r.style.decimal != ','
 }
 /// 1,234,567 rather than 1,23.
-fn grouped(raw: str, sep: u32) -> bool {
+fn grouped(raw: str, sep: u32, rest: u64) -> bool {
+    groups_of(raw, sep, 3) || (rest == 2 && groups_of(raw, sep, 2))
+}
+fn groups_of(raw: str, sep: u32, width: u64) -> bool {
     let run: u64 = 0
     let groups: u64 = 0
     let first = true
     for ch in raw.chars() {
         if ch == sep {
-            if if groups == 0 { run == 0 || run > 3 } else { run != 3 } { return false }
+            if if groups == 0 { run == 0 || run > width } else { run != width } { return false }
             groups += 1
             run = 0
             first = false
@@ -191,7 +194,7 @@ fn number(b: Book, r: Reader, start: u64) -> Num needs { core.search.Folding } f
             if c == s.decimal || c == s.other { inside = false }
             if inside { whole.push_char(c) } else { rest.push_char(c) }
         }
-        if !grouped(whole, m) || has(rest, m) { fail Stuck {} }
+        if !grouped(whole, m, s.rest) || has(rest, m) { fail Stuck {} }
         raw = swap(raw, m, "")
     }
     let exponent = ""
@@ -211,7 +214,7 @@ fn number(b: Book, r: Reader, start: u64) -> Num needs { core.search.Folding } f
         let last: u32 = 0
         for c in raw.chars() { if c == s.decimal || c == s.other { last = c + 0 } }
         tidy = if last == s.decimal { swap(swap(raw, s.other, ""), s.decimal, ".") } else { swap(swap(raw, s.decimal, ""), s.other, ".") }
-    } else if has(raw, s.other) { tidy = swap(raw, s.other, if grouped(raw, s.other) { "" } else { "." }) } else { tidy = swap(raw, s.decimal, ".") }
+    } else if has(raw, s.other) { tidy = swap(raw, s.other, if grouped(raw, s.other, s.rest) { "" } else { "." }) } else { tidy = swap(raw, s.decimal, ".") }
     let v = plain_number("$tidy$exponent")?
     let whole = !tidy.contains(".") && exponent == ""
     let out = Num { n: v, end: p }
