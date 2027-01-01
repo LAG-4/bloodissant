@@ -694,3 +694,13 @@ pub fn log_view(words: str) -> Obj needs { Rt, Win, Draw } {
     Rt.v_uu(t, Rt.sel(c"scrollRangeToVisible:"), Rt.i(ns(words), Rt.sel(c"length")).to_u64(), 0)
     s
 }
+
+/// Fade only a newly selected page. Refreshes keep their controls at full opacity.
+fn reveal_page(view: Obj) needs { Rt } {
+    Rt.v_f(view,Rt.sel(c"setAlphaValue:"),0.0)
+    let context = Rt.cls(c"NSAnimationContext")
+    Rt.v(context,Rt.sel(c"beginGrouping"))
+    Rt.v_f(Rt.o(context,Rt.sel(c"currentContext")),Rt.sel(c"setDuration:"),0.14)
+    Rt.v_f(Rt.o(view,Rt.sel(c"animator")),Rt.sel(c"setAlphaValue:"),1.0)
+    Rt.v(context,Rt.sel(c"endGrouping"))
+}

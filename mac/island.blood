@@ -8,6 +8,11 @@ pub struct Island {
     window: Obj = NIL
     body: Obj = NIL
     page: Obj = NIL
+    face: str = ""
+    width: f64 = 0.0
+    centre: f64 = 0.0
+    edge: f64 = 0.0
+    height: f64 = 0.0
     digits: Obj = NIL
     /// How many letters the running clock was laid out for.
     fits: u64 = 0
@@ -209,8 +214,38 @@ pub fn Island.show(mut b: Island, target: Obj, v: IslandView) needs { Mac } {
     }
     if b.page.ok() { Rt.v(b.page,Rt.sel(c"removeFromSuperview")) }
     b.page = p.view
-    Win.v_rect(b.window,Rt.sel(c"setFrame:display:"),frame.x+(frame.w-w)/2.0,frame.y+frame.h-h-gap,w,h+above,true)
+    let face = if v.open { v.section.clone() } else if note > 0.0 { "notice" } else { "closed" }
+    let visible = Rt.b(b.window,Rt.sel(c"isVisible"))
+    let changed = b.face != face
+    let resize = b.width != w || b.height != h+above
+    let centre = frame.x+frame.w/2.0
+    let edge = frame.y+frame.h-gap
+    let relocated = centre != b.centre || edge != b.edge
+    let animate = visible && !relocated && resize && !calm()
+    let x = frame.x+(frame.w-w)/2.0
+    let y = frame.y+frame.h-h-gap
+    if animate {
+        let context = Rt.cls(c"NSAnimationContext")
+        Rt.v(context,Rt.sel(c"beginGrouping"))
+        let group = Rt.o(context,Rt.sel(c"currentContext"))
+        Rt.v_f(group,Rt.sel(c"setDuration:"),if v.open { 0.2 } else { 0.14 })
+        Rt.v_o(group,Rt.sel(c"setTimingFunction:"),Rt.o_o(Rt.cls(c"CAMediaTimingFunction"),Rt.sel(c"functionWithName:"),ns("easeOut")))
+        Win.v_rect(Rt.o(b.window,Rt.sel(c"animator")),Rt.sel(c"setFrame:display:"),x,y,w,h+above,true)
+        Rt.v(context,Rt.sel(c"endGrouping"))
+    } else if !visible || relocated || resize {
+        Win.v_rect(b.window,Rt.sel(c"setFrame:display:"),x,y,w,h+above,true)
+    }
+    // Centre the page at the upper edge even if a fresh reading arrives mid-transition.
+    let bounds = Win.rect(b.body,Rt.sel(c"bounds"))
+    Draw.frame(p.view,Rt.sel(c"setFrame:"),(bounds.w-w)/2.0,bounds.h-h-above,w,h)
+    Rt.v_i(p.view,Rt.sel(c"setAutoresizingMask:"),1 | 4 | 8)
     Rt.v_o(b.body,Rt.sel(c"addSubview:"),p.view)
+    if visible && changed { reveal_page(p.view) }
+    b.face = face
+    b.centre = centre
+    b.edge = edge
+    b.width = w
+    b.height = h+above
     Rt.v(b.window,Rt.sel(c"orderFrontRegardless"))
 }
 pub fn Island.touch(b: Island, at: (f64,f64)) needs { Rt, Win, Dials } {
