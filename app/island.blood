@@ -7,6 +7,7 @@ struct Island {
     open: bool = false
     pinned: bool = false
     section: str = "agents"
+    calendars: Vec<core.agenda.Calendar> = []
     agenda: mac.Agenda = mac.Agenda {}
     generation: i64 = 0
     reload: f64 = 0.0
@@ -151,6 +152,18 @@ fn island_command(mut a: App, f: Vec<str>) needs { mac.Mac } {
         "calendar" => { a.isle.open = true; a.isle.section = "calendar" }
         "agents" => { a.isle.open = true; a.isle.section = "agents" }
         "refresh" => { a.isle.claude.asked = -100000.0; a.isle.codex.asked = -100000.0 }
+        "calendars" => { send(a,"calendars"); return }
+        "calendarChoice" => {
+            let i = std.num.parse_u64(f[2]) ?? a.isle.calendars.len()
+            if i >= a.isle.calendars.len() || mac.calendar_access() != 3 { return }
+            let key = "notchCalendarExcluded"
+            mac.save_list(key,core.agenda.toggle(core.settings.Store.list(key),a.isle.calendars[i].id))
+            // Invalidate any outstanding query without losing the selected day.
+            a.isle.generation += 1
+            a.isle.agenda.events = []
+            a.isle.reload = 0.0
+            fill_settings(a,true)
+        }
         "access" => { mac.request_calendar(a.target); return }
         "date" => a.isle.agenda.selected = mac.agenda_day(a.isle.agenda.selected,number(f[2]))
         "today" => a.isle.agenda.selected = mac.today_number()
@@ -217,6 +230,20 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
     }
     if core.settings.on("notchCalendarEnabled") {
         p.heading("Calendar")
+        if mac.calendar_access() == 3 {
+            let items: Vec<(str,str,bool)> = []
+            let excluded = core.settings.Store.list("notchCalendarExcluded")
+            let visible: u64 = 0
+            for i in 0..a.isle.calendars.len() {
+                let cal = a.isle.calendars[i]
+                let on = !excluded.contains(cal.id)
+                if on { visible += 1 }
+                items.push((cal.name.clone(),"isle|calendarChoice|$i",on))
+            }
+            let controls = [mac.button(t,"isle|calendars",if items.is_empty() { "Choose…" } else { "Refresh" })]
+            if !items.is_empty() { controls.push(mac.picks(t,"$visible of ${items.len()}",items,120.0)) }
+            p.row("Calendars to show",controls,false)
+        } else { p.row("Calendar access",[mac.button(t,"isle|access","Allow access…")],false) }
         for (key,title) in [("notchCalendarWeekNumbers","Week numbers"),("notchCalendarCountdown","Count down to events"),("notchCalendarTimeLeft","Show time left in events")] {
             add_row(mut p,a,core.settings.Toggle { key: key.clone(), title: title.clone() })
         }

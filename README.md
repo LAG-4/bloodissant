@@ -76,7 +76,7 @@ shows no cost.
 | ![Pomodoro](docs/images/isle-pomo.png) | ![Completed countdown](docs/images/isle-done.png) |
 
 The calendar opens without permission. Choose **Allow access** to list events, then use
-the arrow beside an event to open it in Calendar. Enable countdowns in Dynamic Island settings
+the arrow beside an event to open it in Calendar. Use **Calendars to show** to choose which calendars appear. Enable countdowns in Dynamic Island settings
 to see the time until the next event or the time left in the current one.
 
 <img src="docs/images/isle-calendar.png" width="440" alt="Island calendar with sample events">

@@ -155,3 +155,20 @@ fn agenda_page(p: Page, a: Agenda, y: f64) needs { Mac } {
     place(p,scroll,26.0,bottom+19.0,398.0,88.0)
     fill(scroll,list,false)
 }
+
+/// Read names only when the person asks to choose calendars.
+pub fn calendar_choices() -> str needs { Rt } {
+    if calendar_access() != 3 { return "[]" }
+    let store = new(c"EKEventStore")
+    let list = Rt.o_i(store,Rt.sel(c"calendarsForEntityType:"),0)
+    let out: Vec<core.agenda.Calendar> = []
+    for i in 0..count(list) {
+        let cal = at(list,i)
+        let id = text(Rt.o(cal,Rt.sel(c"calendarIdentifier")))
+        let title = text(Rt.o(cal,Rt.sel(c"title")))
+        let source = text(Rt.o(Rt.o(cal,Rt.sel(c"source")),Rt.sel(c"title")))
+        if id != "" { out.push(core.agenda.Calendar { id, name: if source == "" { title } else { "$title · $source" } }) }
+    }
+    out.sort_by({ a,b => a.name.cmp(b.name) })
+    std.json.encode(out)
+}

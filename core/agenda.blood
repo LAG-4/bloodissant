@@ -37,3 +37,20 @@ test "end wins a tie, all day events stay off the clock, lead times clamp" {
     assert !intersects(list[2],61.0,92.0)
     assert clock(60.01) == "1:01" && clock(14400.0) == "240:00"
 }
+
+@derive(std.Json)
+pub struct Calendar { pub id: str, pub name: str }
+pub fn choices(data: str) -> Vec<Calendar> { std.json.decode<Vec<Calendar>>(data) ?? [] }
+pub fn toggle(excluded: Vec<str>, id: str) -> Vec<str> {
+    let next: Vec<str> = []
+    for key in excluded { if key != id { next.push(key.clone()) } }
+    if next.len() == excluded.len() { next.push(id.clone()) }
+    next
+}
+test "calendars with the same title are independent and new calendars start visible" {
+    let calendars: Vec<Calendar> = [Calendar { id: "one", name: "Work" },Calendar { id: "two", name: "Work" }]
+    let list = choices(std.json.encode(calendars))
+    let hidden = toggle(["offline"],list[1].id)
+    assert !hidden.contains(list[0].id) && hidden.contains("two")
+    assert toggle(hidden,"two") == ["offline"]
+}

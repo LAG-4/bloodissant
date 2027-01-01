@@ -100,8 +100,8 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `notch` | Working. Primary display panel that hugs the camera, hover, pin, Liquid Glass option, music, calendar, timer and AI limit pages. Play, pause and skip go to the player itself and need no permission; tried with a test player. No layout editor, lock screen or display selection. Untried with a second screen |
-| `notchCalendar` | Working. Month grid, week numbers, event list, Calendar links and countdowns. Tested with synthetic events only. No meeting join, calendar picker or individual countdowns |
+| `notch` | Working. Animated primary display panel that hugs the camera and respects Reduce Motion, hover, pin, Liquid Glass option, music, calendar, timer and AI limit pages. Play, pause and skip go to the player itself and need no permission; tried with a test player. No layout editor, lock screen or display selection. Untried with a second screen |
+| `notchCalendar` | Working. Month grid, week numbers, event list, Calendar links and countdowns. Tested with synthetic events only. Choose calendars for events and countdowns in Settings. No meeting join or individual countdowns |
 | `notchNotifications` | Not started |
 | `notchGestures` | Working. Wheel and trackpad movement opens, closes, changes panels and skips tracks. Optional haptic feedback when opening, closing or switching pages. Tested with synthetic events. Physical feedback unverified |
 | `notchTimer` | Working. Countdown, stopwatch and Pomodoro, pause, resume, manual breaks and completion. No ruler or mascot. Untried with sound and sleep |

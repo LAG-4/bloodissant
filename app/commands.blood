@@ -208,6 +208,7 @@ fn work(job: str) -> str needs { mac.Mac } {
         return "limits|${f[1]}|$began|${mac.ask_limits(f[1])}"
     }
     if f[0] == "turns" { return "turns|${std.json.encode(mac.read_turns(std.json.decode<Map<str, u64>>(job[f[0].len() + f[1].len() + 2..job.len()]) ?? Map.new(), real(f[1])))}" }
+    if job == "calendars" { return "calendars|${mac.calendar_choices()}" }
     if f[0] == "agenda" { return "agenda|${f[1]}|${mac.agenda_read(real(f[2]))}" }
     if f[0] == "sweep" { return sweep_work(job, f) }
     if f[0] == "news" { return news_work(job) }
@@ -279,6 +280,14 @@ fn work(job: str) -> str needs { mac.Mac } {
     }
 }
 fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
+    if result.starts_with("calendars|") {
+        if mac.calendar_access() == 3 && a.settings.shown() && tabs()[a.tab].title == ISLAND {
+            a.isle.calendars = core.agenda.choices(result[10..result.len()])
+            fill_settings(a,true)
+            if a.isle.calendars.is_empty() { say(mut a,"No calendars available") }
+        }
+        return
+    }
     if result.starts_with("agenda|") {
         let prefix = "agenda|${a.isle.generation}|"
         if result.starts_with(prefix) && island_enabled(a) && mac.calendar_access() == 3 {

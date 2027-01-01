@@ -497,7 +497,10 @@ pub fn message(this: mac.Obj, cmd: mac.Sel, arg: mac.Obj) {
                 hide_tune(mut a)
                 if a.dial.s.is_some() { act(mut a, "dial|outside") }
             }
-            "agendaAccess:" => island_tick(mut a,true)
+            "agendaAccess:" => {
+                island_tick(mut a,true)
+                if a.settings.shown() && tabs()[a.tab].title == ISLAND { fill_settings(a,true) }
+            }
             "isleSwipe:" => island_swipe(mut a,arg)
             "island:" => island_tick(mut a,false)
             "isleHover:" => {
