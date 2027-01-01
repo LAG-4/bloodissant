@@ -7,6 +7,8 @@ namespace core.turns
 pub struct Event {
     pub at: f64 = 0.0, pub kind: str = "", pub agent: str = "", pub key: str = "", pub sub: bool = false, pub id: str = ""
     pub model: str = "", pub project: str = "", pub tier: str = "", pub tokens: Tokens = Tokens {}
+    /// Seconds the turn took, as the log says; below 0 when it doesn't.
+    pub took: f64 = -1.0
 }
 @derive(std.Json)
 pub struct Tokens { pub input: f64 = 0.0, pub read: f64 = 0.0, pub write: f64 = 0.0, pub long: f64 = 0.0, pub output: f64 = 0.0, pub domestic: bool = false, pub searches: f64 = 0.0 }
@@ -52,7 +54,7 @@ pub fn claude(line: str, path: str) -> Vec<Event> {
         if yes(v, "isMeta") || yes(v, "isCompactSummary") { return [] }
         if v.get_view("long").is_some() { e.kind = if yes(v, "long") { "seen" } else { "open" }; return [e] }
         let (words, result) = if core.limits.part(v, "message") is .Some(m) { said(m) } else { return [] }
-        e.kind = if yes(v, "toolEndsTurn") || words.starts_with("[Request interrupted by user") || words.starts_with("<local-command-std") || words.contains("<command-name>/clear<") { "stop" } else if result { "seen" } else if words.starts_with("<bash-") { return [] } else { "open" }
+        e.kind = if words.starts_with("[Request interrupted by user") || words.starts_with("<local-command-std") || words.contains("<command-name>/clear<") { "stop" } else if yes(v, "toolEndsTurn") { "end" } else if result { "seen" } else if words.starts_with("<bash-") { return [] } else { "open" }
         return [e]
     }
     if kind != "assistant" { return [] }
@@ -104,7 +106,10 @@ pub fn codex(line: str, path: str) -> Vec<Event> {
         }
         "event_msg" => match core.limits.word(p, "type") {
             "task_started" => { e.kind = "start"; if core.limits.number(p, "started_at") > 0.0 { e.at = std.f64.min(at, core.limits.number(p, "started_at")) } }
-            "task_complete" => { e.kind = if core.limits.part(p, "error").is_some() { "stop" } else { "end" } }
+            "task_complete" => {
+                e.kind = if core.limits.part(p, "error").is_some() { "stop" } else { "end" }
+                if p.get_view("duration_ms") is .Some(ms) { e.took = (ms.as_f64() ?? -1000.0) / 1000.0 }
+            }
             "turn_aborted" => { e.kind = "stop" }
             "thread_settings_applied" => { e.kind = "tier"; e.tier = if core.limits.part(p, "thread_settings") is .Some(s) { core.limits.word(s, "service_tier") } else { "" } }
             "token_count" => {
@@ -197,6 +202,8 @@ pub struct Heard { pub seen: Map<str, u64> = Map.new(), pub events: Vec<Event> =
 pub struct Turn {
     pub agent: str = "", pub key: str = "", pub project: str = "", pub model: str = "", pub open: bool = false, pub began: f64 = 0.0, pub active: f64 = 0.0
     pub spent: f64 = 0.0, pub unknown: bool = false, tier: str = "", records: bool = false, last: Map<str, f64> = Map.new()
+    /// The latest running total in each log. It outlives the turn, as the next one can open with it again.
+    totals: Map<str, str> = Map.new()
 }
 pub struct Done { pub agent: str, pub project: str, pub seconds: f64, pub cost: Option<f64>, pub at: f64 }
 /// `names` leads from a Codex log to its session.
@@ -248,7 +255,9 @@ fn Desk.step(mut d: Desk, i: u64, e: Event, sub: bool, p: Prices) -> Option<Done
         "call" | "count" => {
             if e.kind == "call" { t.records = true }
             if !sub && e.model != "" { t.model = e.model.clone() }
-            if t.open && (e.kind == "call" || !t.records) {
+            let again = e.kind == "count" && e.id != "" && (t.totals.lookup(e.key) ?? "") == e.id
+            if e.kind == "count" { t.totals.insert(e.key.clone(), e.id.clone()) }
+            if t.open && !again && (e.kind == "call" || !t.records) {
                 let tier = if e.tier != "" { e.tier } else { t.tier }
                 let model = if e.model != "" { e.model } else { t.model }
                 if cost(p, model, e.tokens, tier) is .Some(c) {
@@ -260,7 +269,7 @@ fn Desk.step(mut d: Desk, i: u64, e: Event, sub: bool, p: Prices) -> Option<Done
         }
         "end" => if !sub && t.open {
             t.open = false
-            out = .Some(Done { agent: t.agent.clone(), project: t.project.clone(), seconds: e.at - t.began, cost: t.cost(), at: e.at })
+            out = .Some(Done { agent: t.agent.clone(), project: t.project.clone(), seconds: if e.took >= 0.0 { e.took } else { e.at - t.began }, cost: t.cost(), at: e.at })
         }
         "stop" => if !sub { t.open = false }
         _ => {}
@@ -384,6 +393,36 @@ test "a Codex turn, a helper of it and an older tool" {
     let c = "/codex/c.jsonl"
     let old = hear(mut d, [(c.clone(), note("00:00", "session_meta", "\"id\":\"three\"")), (c.clone(), note("00:01", "event_msg", "\"type\":\"task_started\"")), (c.clone(), note("00:02", "turn_context", "\"model\":\"gpt-6.3-astra\"")), (c.clone(), count.clone()), (c.clone(), count.clone()), (c.clone(), note("00:41", "event_msg", "\"type\":\"task_complete\""))])
     assert old.len() == 1 && near(old[0].cost, 1.24)
+}
+test "a Claude tool that ends the turn finishes it" {
+    let asked = say("00:00", "\"type\":\"user\",\"message\":{\"content\":\"a report\"}")
+    let result = "\"type\":\"user\",\"toolEndsTurn\":true,\"message\":{\"content\":[{\"type\":\"tool_result\",\"content\":\"ok\"}]}"
+    let d = Desk {}
+    let done = hear(mut d, [("/p/s.jsonl", asked), ("/p/s.jsonl", answer("00:10", "m1", "tool_use", false)), ("/p/s/subagents/a.jsonl", say("00:20", result)), ("/p/s.jsonl", say("00:40", result)), ("/p/s.jsonl", say("00:41", result))])
+    assert done.len() == 1 && done[0].seconds == 40.0 && !d.turns[0].open
+}
+test "a Codex turn takes as long as its log says" {
+    let d = Desk {}
+    let a = "/codex/a.jsonl"
+    let begun = note("00:01", "event_msg", "\"type\":\"task_started\"")
+    let done = hear(mut d, [(a.clone(), begun.clone()), (a.clone(), note("00:31", "event_msg", "\"type\":\"task_complete\",\"duration_ms\":29800"))])
+    assert done.len() == 1 && std.f64.abs(done[0].seconds - 29.8) < 0.00001
+    let b = "/codex/b.jsonl"
+    let done = hear(mut d, [(b.clone(), begun), (b.clone(), note("00:31", "event_msg", "\"type\":\"task_complete\",\"duration_ms\":null"))])
+    assert done.len() == 1 && done[0].seconds == 30.0
+}
+test "a running total an older Codex repeats isn't charged to the next turn" {
+    let d = Desk {}
+    let a = "/codex/a.jsonl"
+    let last = "{\"input_tokens\":100000,\"output_tokens\":10000,\"total_tokens\":110000}"
+    let first = "\"type\":\"token_count\",\"info\":{\"last_token_usage\":$last,\"total_token_usage\":$last}"
+    let second = "\"type\":\"token_count\",\"info\":{\"last_token_usage\":$last,\"total_token_usage\":{\"total_tokens\":220000}}"
+    let done = hear(mut d, [(a.clone(), note("00:01", "event_msg", "\"type\":\"task_started\"")), (a.clone(), note("00:02", "turn_context", "\"model\":\"gpt-6.3-astra\"")), (a.clone(), note("00:10", "event_msg", first)), (a.clone(), note("00:11", "event_msg", "\"type\":\"task_complete\""))])
+    assert done.len() == 1 && near(done[0].cost, 1.2)
+    let _ = hear(mut d, [(a.clone(), note("00:20", "event_msg", "\"type\":\"task_started\"")), (a.clone(), note("00:21", "event_msg", first))])
+    assert near(d.turns[0].cost(), 0.0)
+    let _ = hear(mut d, [(a.clone(), note("00:30", "event_msg", second))])
+    assert near(d.turns[0].cost(), 1.2)
 }
 test "how a turn is written" {
     assert clock(42.4) == "0:42" && clock(725.0) == "12:05" && clock(3725.0) == "1:02:05"

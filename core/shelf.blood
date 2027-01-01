@@ -512,6 +512,12 @@ fn sift(all: Vec<Item>, deep: u64, mut room: u64, mut pins: Vec<str>) -> Vec<Ite
                 room -= 1
                 out.push(Item { id: i.id.clone(), kind: .Link, title: if i.title != "" { i.title.clone() } else if host != "" { host } else { i.url.clone() }, url: i.url.clone() })
             }
+            // One that would lie too deep gives what is in it to the pile around it.
+            .Pile if deep + 1 >= DEEPEST => {
+                let loose = i.inside.clone()
+                if pins.contains(i.id) { for c in loose { if !pins.contains(c.id) { pins.push(c.id.clone()) } } }
+                for c in sift(loose, deep, mut room, mut pins) { out.push(c.clone()) }
+            }
             .Pile => {
                 let inside = sift(i.inside, deep + 1, mut room, mut pins)
                 if inside.len() == 1 {
