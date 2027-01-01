@@ -240,7 +240,7 @@ fn island_settings(mut p: mac.Page, a: App) needs { mac.Mac } {
                 if on { visible += 1 }
                 items.push((cal.name.clone(),"isle|calendarChoice|$i",on))
             }
-            let controls = [mac.button(t,"isle|calendars",if items.is_empty() { "Choose…" } else { "Refresh" })]
+            let controls: Vec<(mac.Obj,f64,f64)> = [mac.button(t,"isle|calendars",if items.is_empty() { "Choose…" } else { "Refresh" })]
             if !items.is_empty() { controls.push(mac.picks(t,"$visible of ${items.len()}",items,120.0)) }
             p.row("Calendars to show",controls,false)
         } else { p.row("Calendar access",[mac.button(t,"isle|access","Allow access…")],false) }
