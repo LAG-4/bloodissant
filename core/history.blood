@@ -4,12 +4,49 @@ namespace core.history
 /// Copies with more characters than this are not kept.
 const LARGEST: u64 = 1000000
 
-/// Adds a copy. One that is already there moves to the top.
-pub fn add(mut list: Vec<str>, s: str, limit: u64) {
+/// Keep a stable target for each menu item even while another app copies text.
+pub struct Entry { pub id: u64, pub text: str, pub pinned: bool = false }
+pub struct History { pub items: Vec<Entry> = [], serial: u64 = 0 }
+
+pub fn History.find(h: History, id: u64) -> Option<u64> {
+    for i in 0..h.items.len() { if h.items[i].id == id { return .Some(i) } }
+    .None
+}
+/// Pinned copies stay above the recent list and do not count against its limit.
+fn History.put(mut h: History, e: Entry, limit: u64) {
+    let kept: Vec<Entry> = []
+    if e.pinned { kept.push(e.clone()) }
+    for t in h.items { if t.pinned && t.id != e.id { kept.push(t.clone()) } }
+    let end = kept.len() + limit
+    if !e.pinned { kept.push(e.clone()) }
+    for t in h.items {
+        if kept.len() >= end { break }
+        if !t.pinned && t.id != e.id { kept.push(t.clone()) }
+    }
+    h.items = kept
+}
+pub fn History.add(mut h: History, s: str, limit: u64) {
     if core.scan.bare(s) == "" || (s.len() > LARGEST && length(s) > LARGEST) { return }
-    let kept: Vec<str> = [s.clone()]
-    for t in list { if t != s && kept.len() < limit { kept.push(t.clone()) } }
-    list = kept
+    let existing: Option<Entry> = .None
+    for t in h.items { if t.text == s { existing = .Some(t.clone()); break } }
+    if existing is .Some(e) { h.put(e,limit); return }
+    h.serial += 1
+    h.put(Entry { id: h.serial, text: s.clone() },limit)
+}
+pub fn History.pin(mut h: History, id: u64, limit: u64) {
+    if h.find(id) is .Some(i) {
+        let e = h.items[i].clone()
+        e.pinned = !e.pinned
+        h.put(e,limit)
+    }
+}
+pub fn History.forget(mut h: History, id: u64) {
+    if h.find(id) is .Some(i) { let _ = try h.items.remove(i) }
+}
+pub fn History.clear_recent(mut h: History) {
+    let kept: Vec<Entry> = []
+    for t in h.items { if t.pinned { kept.push(t.clone()) } }
+    h.items = kept
 }
 fn length(s: str) -> u64 {
     let n: u64 = 0

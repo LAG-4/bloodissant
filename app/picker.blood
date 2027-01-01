@@ -122,12 +122,12 @@ fn all_tools(a: App) -> Vec<mac.Offer> needs { mac.Mac } {
 fn clips(a: App, typed: str) -> Vec<mac.Offer> needs { mac.Mac } {
     let out: Vec<mac.Offer> = []
     let q = core.search.normal(typed)
-    for i in 0..a.history.len() {
+    for entry in a.history.items {
         if out.len() == 60 { break }
-        if q != "" && !core.search.normal(a.history[i]).contains(q) { continue }
-        let s = a.history[i]
+        if q != "" && !core.search.normal(entry.text).contains(q) { continue }
+        let s = entry.text
         let link = s.starts_with("http://") || s.starts_with("https://")
-        out.push(mac.Offer { title: core.history.brief(s), symbol: if link { "link" } else { "text.alignleft" }, tint: if link { "blue" } else { "gray" }, command: "clip|$i|paste" })
+        out.push(mac.Offer { title: core.history.brief(s), symbol: if link { "link" } else { "text.alignleft" }, tint: if link { "blue" } else { "gray" }, command: "clip|${entry.id}|paste", section: if entry.pinned { "Pinned" } else { "Recent" }, clip: entry.id, pinned: entry.pinned })
     }
     out
 }

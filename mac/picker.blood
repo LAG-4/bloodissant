@@ -9,7 +9,7 @@ pub extern service Pick {
 }
 
 /// One thing to choose. Its picture is `path`'s icon, an emoji in `glyph`, or a symbol on a coloured tile. `words` only help find it.
-pub struct Offer { pub title: str, pub detail: str = "", pub symbol: str = "", pub tint: str = "gray", pub path: str = "", pub glyph: str = "", pub words: str = "", pub section: str = "", pub command: str }
+pub struct Offer { pub clip: u64 = 0, pub pinned: bool = false, pub title: str, pub detail: str = "", pub symbol: str = "", pub tint: str = "gray", pub path: str = "", pub glyph: str = "", pub words: str = "", pub section: str = "", pub command: str }
 
 @derive(Copy)
 pub struct Picker { pub window: Obj = NIL, field: Obj = NIL, scroll: Obj = NIL, says: Obj = NIL }
@@ -198,8 +198,15 @@ pub fn Picker.fill(p: Picker, target: Obj, offers: Vec<Offer>, at: u64, columns:
         let d = label(o.detail, 12.0, false, soft)
         let dw = std.f64.min(label_width(d), 260.0)
         if o.detail != "" { place(list, d, PICK_W - 20.0 - dw, list.y + 12.0, dw, 16.0) } else { dw = 0.0 }
-        place(list, label(o.title, 14.0, i == at, ""), 54.0, list.y + 10.0, PICK_W - 54.0 - 30.0 - dw, 20.0)
-        cover(list, i, o.title, 10.0, list.y, PICK_W - 20.0, PICK_ROW)
+        let actions = if o.clip != 0 { 64.0 } else { 0.0 }
+        if o.clip != 0 {
+            let pin = sign(target,"clip|${o.clip}|pin",if o.pinned { "pin.fill" } else { "pin" },if o.pinned { "Unpin" } else { "Pin" }).0
+            if o.pinned { Rt.v_o(pin,Rt.sel(c"setContentTintColor:"),color("orange")) }
+            place(list,pin,PICK_W-78.0,list.y+4.0,32.0,32.0)
+            place(list,sign(target,"clip|${o.clip}|remove","xmark","Remove from history").0,PICK_W-46.0,list.y+4.0,32.0,32.0)
+        }
+        place(list, label(o.title, 14.0, i == at, ""), 54.0, list.y + 10.0, PICK_W - 54.0 - 30.0 - dw - actions, 20.0)
+        cover(list, i, o.title, 10.0, list.y, PICK_W - 20.0 - actions, PICK_ROW)
         list.y += PICK_ROW
     }
     if columns > 1 { list.y += ((offers.len() + columns - 1) / columns).to_f64() * tall }

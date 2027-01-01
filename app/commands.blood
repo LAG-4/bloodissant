@@ -146,12 +146,25 @@ fn act(mut a: App, command: str) needs { mac.Mac, Hooks } {
         "insert" => for s in all_snippets() { if s.id == f[1] { send(a, "insert|${mac.key_code(118) ?? 9}|${s.replacement}") } }
         "launch" => mac.open_app(f[1])
         "clip" => {
-            let i = std.num.parse_u64(f[1]) ?? 0
-            if i >= a.history.len() { return }
-            mac.copy_text(a.history[i])
-            if f[2] == "paste" { send(a, "put|${mac.key_code(118) ?? 9}") }
+            let id = std.num.parse_u64(f[1]) ?? 0
+            if a.history.find(id) is .Some(i) {
+                match f[2] {
+                    "pin" => a.history.pin(id,core.settings.history_limit())
+                    "remove" => a.history.forget(id)
+                    "copy" | "paste" => {
+                        mac.copy_text(a.history.items[i].text)
+                        if f[2] == "paste" { send(a, "put|${mac.key_code(118) ?? 9}") }
+                        return
+                    }
+                    _ => return
+                }
+            }
+            if a.picking == "clips" && a.picker.shown() { refresh_picker(mut a) }
         }
-        "forget" => { a.history = [] }
+        "forget" => {
+            if f.len() > 1 && f[1] == "recent" { a.history.clear_recent() } else { a.history.items = [] }
+            if a.picking == "clips" && a.picker.shown() { refresh_picker(mut a) }
+        }
         "light" => { let _ = mac.light((std.num.parse_i64(f[1]) ?? 0).to_u32(), (std.num.parse_i64(f[2]) ?? 100).to_f64() / 100.0) }
         "isle" => island_command(mut a, f)
         "record" => record_command(mut a, f[1])
@@ -301,6 +314,6 @@ fn done(mut a: App, result: str) needs { mac.Mac, Hooks } {
         let n = result.split("|")[1].clone()
         a.copies = std.num.parse_i64(n) ?? a.copies
         a.cleaning = false
-        if core.settings.on(HISTORY_ON) { core.history.add(mut a.history, result[8 + n.len()..result.len()].clone(), core.settings.history_limit()) }
+        if core.settings.on(HISTORY_ON) { a.history.add(result[8 + n.len()..result.len()].clone(), core.settings.history_limit()) }
     }
 }

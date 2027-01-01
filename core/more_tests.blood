@@ -107,9 +107,9 @@ test "recognised text reads in order" {
 }
 
 test "the clipboard history keeps each copy once, newest first" {
-    let h: Vec<str> = []
-    for s in ["a", "b", " ", "a", "c", "d"] { core.history.add(mut h, s, 3) }
-    assert h == ["d", "c", "a"]
+    let h = core.history.History {}
+    for s in ["a", "b", " ", "a", "c", "d"] { h.add(s, 3) }
+    assert h.items.len() == 3 && h.items[0].text == "d" && h.items[1].text == "c" && h.items[2].text == "a"
     assert core.history.brief("  one\n\n two ") == "one two" && core.history.private("org.nspasteboard.ConcealedType")
 }
 
@@ -159,4 +159,30 @@ test "Spaces go back to how they were" {
     assert first == .Hold { mark: "absent" } && core.order.step(true, .Off, "absent", .None) == .Nothing
     assert core.order.step(false, .Off, "absent", .None) == .Release { remove: true } && core.order.step(true, .On, "absent", .None) == .LetGo
     assert core.order.step(true, .Off, "on", .Some(false)) == .Restart
+}
+
+test "pinned copies survive trimming, duplicate copies and clearing recent text" {
+    let h = core.history.History {}
+    h.add("one",1)
+    let id = h.items[0].id
+    h.pin(id,1)
+    for s in ["two","three","one"] { h.add(s,1) }
+    assert h.items.len() == 2 && h.items[0].pinned && h.items[1].text == "three"
+    h.clear_recent()
+    assert h.items.len() == 1 && h.items[0].id == id
+    h.add("four",1)
+    h.pin(id,1)
+    assert h.items.len() == 1 && !h.items[0].pinned && h.items[0].text == "one"
+}
+test "old menu actions cannot affect newer clipboard entries" {
+    let h = core.history.History {}
+    h.add("old",2)
+    let id = h.items[0].id
+    h.add("new",2)
+    h.forget(id)
+    h.pin(id,2)
+    assert h.items.len() == 1 && h.items[0].text == "new" && !h.items[0].pinned
+    h.items = []
+    h.add("later",2)
+    assert h.find(id).is_none()
 }

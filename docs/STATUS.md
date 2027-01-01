@@ -43,7 +43,7 @@ The target is parity with the 81 features in Vorssaint's feature catalog.
 
 | Feature | Status |
 |---|---|
-| `clipboardHistory` | Basic. Remembers text until you quit, with a search panel, and can skip what looks like a password. No images, files, pins, notes or saving. Untried with the real clipboard |
+| `clipboardHistory` | Basic. Search, pin and remove copied text until you quit. Can filter sensitive text and clear recent entries separately. Tested with synthetic text. No images, files, notes or saving |
 | `pastePlain` | Working. Untried in a real app |
 | `finderCutPaste` | Working. Also saves a copied picture as a file. Moving files is checked in a test folder. Untried in the Finder itself |
 | `finderRename` | Working. F2 only; no way to pick another key. Untried in the Finder itself |

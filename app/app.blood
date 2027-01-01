@@ -114,8 +114,8 @@ linear struct App {
     dock_up: bool = false
     /// The app whose windows a Dock click minimized.
     dock_ours: i64 = 0
-    /// Copied text, newest first.
-    history: Vec<str> = []
+    /// Pinned copies, then recent text.
+    history: core.history.History = core.history.History {}
     /// Processes that focus-under-the-pointer leaves alone.
     hover_skip: Vec<i64> = []
 }
@@ -286,7 +286,7 @@ fn say(mut a: App, words: str) needs { mac.Mac } {
 /// Watches the clipboard only while links are to be cleaned or copies kept.
 fn sync_clip(mut a: App) needs { mac.Mac } {
     let on = core.settings.on("urlCleanerEnabled") || core.settings.on(HISTORY_ON)
-    if !core.settings.on(HISTORY_ON) { a.history = [] }
+    if !core.settings.on(HISTORY_ON) { a.history.items = [] }
     // What was copied before the feature was turned on stays as it is.
     if on && a.clip.seconds == 0.0 { a.copies = mac.copies(mac.clipboard()) }
     a.clip.set(if on { 0.8 } else { 0.0 }, 0.25, a.target, c"clip:")

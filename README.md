@@ -27,7 +27,7 @@ Things to do are in the menu bar item, and everything is set in one window. [Fea
 - **Window layout**: 41 layouts by shortcut or menu, with gaps and undo
 - **Keep awake**: for a set time, or while chosen apps, power, a display or an unlocked screen call for it
 - **System monitor**: CPU, GPU, memory, network, disk, battery and temperatures, with live graphs in the System menu. Blue shows downloads and disk reads, orange shows uploads and writes
-- **Clipboard**: removes trackers from copied links, pastes without formatting, and remembers copied text until you quit
+- **Clipboard**: removes trackers from copied links, pastes without formatting, and lets you search, pin and remove copied text until you quit
 - **Screen**: copies text out of anything on screen, sets the brightness, takes simple screenshots and records a window, app or display
 - **Sound**: mixes app volumes, routes apps to outputs, switches devices, mutes the microphones, and can keep your best device selected
 - **Search panel**: finds apps, tools, layouts and settings from a few typed letters, even with a slip

@@ -84,10 +84,15 @@ fn fill_sub(mut a: App, m: mac.Obj) needs { mac.Mac } {
             if !core.settings.on(HISTORY_ON) { return }
             let _ = mac.menu_item(m, "Search copied text…", t, "history", false)
             mac.menu_line(m)
-            if a.history.is_empty() { mac.menu_note(m, "Nothing copied yet") }
-            for i in 0..std.num.min(a.history.len(), 30) { let _ = mac.menu_item(m, core.history.brief(a.history[i]), t, "clip|$i|copy", false) }
-            if !a.history.is_empty() {
+            if a.history.items.is_empty() { mac.menu_note(m, "Nothing copied yet") }
+            for i in 0..std.num.min(a.history.items.len(), 30) {
+                let entry = a.history.items[i]
+                let item = mac.menu_item(m, core.history.brief(entry.text), t, "clip|${entry.id}|copy", false)
+                if entry.pinned { mac.menu_icon(item,"","pin.fill") }
+            }
+            if !a.history.items.is_empty() {
                 mac.menu_line(m)
+                if a.history.items[0].pinned { let _ = mac.menu_item(m,"Clear recent copies",t,"forget|recent",false) }
                 let _ = mac.menu_item(m, "Forget all of it", t, "forget", false)
             }
         }
